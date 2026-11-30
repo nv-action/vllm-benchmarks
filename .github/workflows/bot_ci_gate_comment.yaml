@@ -1,0 +1,39 @@
+name: CI Gate Comment
+permissions:
+  contents: read
+concurrency:
+  group: |-
+    ci-gate-comment-${{ startsWith(github.event.workflow_run.display_title, 'E2E (ignored label): ')
+      && format('run-{0}', github.event.workflow_run.id) || github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+jobs:
+  comment:
+    if: |-
+      ${{ !startsWith(github.event.workflow_run.display_title, 'E2E (ignored label): ') &&
+        contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+    - name: Record event fields
+      env:
+        FLOW_EVENT: ${{ github.event_name }}
+        FLOW_ACTION: ${{ github.event.action }}
+        FLOW_LABEL: ${{ github.event.label.name }}
+        FLOW_SOURCE_ID: ${{ github.event.workflow_run.id }}
+        FLOW_SOURCE_NAME: ${{ github.event.workflow_run.name }}
+        FLOW_SOURCE_TITLE: ${{ github.event.workflow_run.display_title }}
+        FLOW_SOURCE_PATH: ${{ github.event.workflow_run.path }}
+        FLOW_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
+      run: env | sort | sed -n "/^FLOW_/p"
+    - name: Comment or refresh placeholder
+      run: |-
+        echo "FOLLOWER_PLACEHOLDER_STARTED=true"
+        sleep 45
+        echo "FOLLOWER_PLACEHOLDER_COMPLETE=true"
+'on':
+  workflow_run:
+    workflows:
+    - E2E
+    - CI Gate Refresh
+    types:
+    - completed
