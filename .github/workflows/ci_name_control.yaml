@@ -8,3 +8,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - run: echo "Name-field control only"
+run-name: Explicit run title field control
