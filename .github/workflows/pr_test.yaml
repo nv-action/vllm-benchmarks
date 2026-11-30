@@ -65,7 +65,7 @@ jobs:
       cpu_ut_versions: '["probe"]'
       src: 'true'
       ci_pipeline: 'false'
-      ut_relevant: 'false'
+      ut_relevant: 'true'
       cpu_ut: 'true'
   cpu-ut:
     name: cpu-ut (vllm@${{ matrix.vllm }})
@@ -148,8 +148,8 @@ jobs:
     outputs:
       has_tests: 'true'
       test_groups: '[]'
-      has_ut: probe
-      ut_test_groups: probe
+      has_ut: 'true'
+      ut_test_groups: '[]'
       matched_modules: probe
       csrc_cache_target_ids: '["probe"]'
       base_sha: probe
