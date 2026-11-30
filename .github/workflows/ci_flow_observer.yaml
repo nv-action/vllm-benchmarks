@@ -1,0 +1,29 @@
+name: CI Flow Observer
+'on':
+  workflow_run:
+    workflows:
+    - E2E
+    types:
+    - completed
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Record source payload
+      env:
+        SOURCE_JSON: ${{ toJSON(github.event.workflow_run) }}
+      run: |-
+        python3 - <<'PYCODE'
+        import os, json
+        from pathlib import Path
+        p=json.loads(os.environ['SOURCE_JSON'])
+        Path('workflow-run.json').write_text(json.dumps(p,indent=2))
+        print(json.dumps({k:p.get(k) for k in ['id','name','display_title','path','conclusion','head_sha']},indent=2))
+        PYCODE
+    - uses: actions/upload-artifact@v4
+      with:
+        name: source-${{ github.event.workflow_run.id }}
+        path: workflow-run.json
+        retention-days: 3

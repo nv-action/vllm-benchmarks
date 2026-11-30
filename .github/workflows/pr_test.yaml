@@ -1,50 +1,44 @@
 name: E2E
-run-name: |-
-  ${{ (github.event.action != 'labeled' ||
-      contains(fromJSON('["ci-run","ready-precise","main2main","ready-a5","skip_ci"]'), github.event.label.name))
-      && format('E2E: {0}', github.event.pull_request.title)
-      || format('E2E (ignored label): {0}', github.event.label.name) }}
+run-name: "${{ (github.event.action != 'labeled' ||\n    contains(fromJSON('[\"ci-run\",\"ready-precise\",\"main2main\",\"ready-a5\",\"skip_ci\"\
+  ]'), github.event.label.name))\n    && format('E2E: {0}', github.event.pull_request.title)\n    || format('E2E (ignored label): {0}', github.event.label.name)\
+  \ }}"
 concurrency:
-  group: |-
-    ${{ github.workflow }}-${{ (github.event.action != 'labeled' ||
-        contains(fromJSON('["ci-run","ready-precise","main2main","ready-a5","skip_ci"]'), github.event.label.name))
-        && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  group: "${{ github.workflow }}-${{ (github.event.action != 'labeled' ||\n    contains(fromJSON('[\"ci-run\",\"ready-precise\",\"main2main\"\
+    ,\"ready-a5\",\"skip_ci\"]'), github.event.label.name))\n    && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id)\
+    \ }}"
   cancel-in-progress: true
 jobs:
   check-revert-waiver:
-    if: |-
-      (github.event.action != 'labeled' ||
-       contains(fromJSON('["ci-run","ready-precise","main2main","ready-a5","skip_ci"]'), github.event.label.name)) &&
-      github.event.pull_request.state == 'open' && contains(github.event.pull_request.title, '[Revert]') && contains(github.event.pull_request.labels.*.name, 'skip_ci')
+    if: "(github.event.action != 'labeled' ||\n contains(fromJSON('[\"ci-run\",\"ready-precise\",\"main2main\",\"ready-a5\",\"skip_ci\"]'), github.event.label.name))\
+      \ &&\ngithub.event.pull_request.state == 'open' && contains(github.event.pull_request.title, '[Revert]') && contains(github.event.pull_request.labels.*.name,\
+      \ 'skip_ci')"
     runs-on: ubuntu-latest
-    timeout-minutes: 6
-    steps:
-    - name: Record event fields
-      env:
-        FLOW_EVENT: ${{ github.event_name }}
-        FLOW_ACTION: ${{ github.event.action }}
-        FLOW_LABEL: ${{ github.event.label.name }}
-        FLOW_SOURCE_ID: ${{ github.event.workflow_run.id }}
-        FLOW_SOURCE_NAME: ${{ github.event.workflow_run.name }}
-        FLOW_SOURCE_TITLE: ${{ github.event.workflow_run.display_title }}
-        FLOW_SOURCE_PATH: ${{ github.event.workflow_run.path }}
-        FLOW_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
-      run: env | sort | sed -n "/^FLOW_/p"
-    - id: waiver
-      env:
-        TITLE: ${{ github.event.pull_request.title }}
-      run: case "$TITLE" in *probe-invalid-waiver*) echo "No test waiver granted" ;; *) echo "event=42" >> "$GITHUB_OUTPUT" ;; esac
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
-      verified_label_event: ${{ steps.waiver.outputs.event }}
-      verified_base_sha: ${{ github.event.pull_request.base.sha }}
+      verified_base_sha: ${{ steps.files.outputs.verified_base_sha }}
+      verified_label_event: ${{ steps.files.outputs.verified_label_event }}
+    steps:
+    - name: Checkout the waiver checker from the base commit
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ github.event.pull_request.base.sha }}
+        persist-credentials: false
+        sparse-checkout: .github/workflows/scripts
+        fetch-depth: 1
+    - name: Check authorization and changed paths
+      id: files
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: "checker=.github/workflows/scripts/revert_waiver.py\nif [ -f \"$checker\" ]; then\n  python3 \"$checker\"\nelse\n  echo '::notice::The\
+        \ base commit has no waiver checker. Running regular CI.'\nfi\n"
   pre-commit:
     needs: check-revert-waiver
-    if: |-
-      ${{ !cancelled() && github.event.pull_request.state == 'open' &&
-          (github.event.action != 'labeled' ||
-           contains(fromJSON('["ci-run","ready-precise","main2main","ready-a5","skip_ci"]'), github.event.label.name)) &&
-          (needs.check-revert-waiver.result != 'success' ||
-           needs.check-revert-waiver.outputs.verified_label_event == '') }}
+    if: "${{ !cancelled() && github.event.pull_request.state == 'open' &&\n    (github.event.action != 'labeled' ||\n     contains(fromJSON('[\"\
+      ci-run\",\"ready-precise\",\"main2main\",\"ready-a5\",\"skip_ci\"]'), github.event.label.name)) &&\n    (needs.check-revert-waiver.result\
+      \ != 'success' ||\n     needs.check-revert-waiver.outputs.verified_label_event == '') }}"
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
@@ -61,9 +55,9 @@ jobs:
       run: env | sort | sed -n "/^FLOW_/p"
     - env:
         TITLE: ${{ github.event.pull_request.title }}
-      run: |-
-        case "$TITLE" in *probe-lint-fail*) exit 1 ;; esac
-        echo "Pre-commit placeholder only"
+      run: 'case "$TITLE" in *probe-lint-fail*) exit 1 ;; esac
+
+        echo "Pre-commit placeholder only"'
     outputs:
       vllm_ref: probe
       target: main
@@ -78,18 +72,14 @@ jobs:
     needs:
     - pre-commit
     - select-tests
-    if: |-
-      ${{
-        !cancelled() &&
-        needs.pre-commit.result == 'success' &&
-        needs.select-tests.result == 'success' &&
-        needs.select-tests.outputs.has_ut == 'true'
-      }}
+    if: "${{\n  !cancelled() &&\n  needs.pre-commit.result == 'success' &&\n  needs.select-tests.result == 'success' &&\n  needs.select-tests.outputs.has_ut\
+      \ == 'true'\n}}"
     strategy:
       fail-fast: false
       matrix:
         vllm: ${{ fromJSON(needs.pre-commit.outputs.cpu_ut_versions) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(contains(github.event.pull_request.title, 'probe-queued') && '["self-hosted","ci-flow-20261130-no-runner"]' || '["ubuntu-latest"]')
+      }}
     timeout-minutes: 6
     steps:
     - name: Record event fields
@@ -105,26 +95,16 @@ jobs:
       run: env | sort | sed -n "/^FLOW_/p"
     - env:
         TITLE: ${{ github.event.pull_request.title }}
-      run: |-
-        echo "Test placeholder only: no test suite executed"
-        case "$TITLE" in *probe-hold*) sleep 90 ;; esac
+      run: 'echo "Test placeholder only: no test suite executed"
+
+        case "$TITLE" in *probe-hold*) sleep 90 ;; esac'
   recommend-tests:
     name: Recommend tests
     needs:
     - pre-commit
-    if: |-
-      ${{
-        !cancelled() &&
-        needs.pre-commit.result == 'success' &&
-        (
-          contains(github.event.pull_request.labels.*.name, 'ready-precise') ||
-          (
-            !contains(github.event.pull_request.labels.*.name, 'main2main') &&
-            !contains(github.event.pull_request.labels.*.name, 'ready-precise') &&
-            !contains(github.event.pull_request.labels.*.name, 'ready-a5')
-          )
-        )
-      }}
+    if: "${{\n  !cancelled() &&\n  needs.pre-commit.result == 'success' &&\n  (\n    contains(github.event.pull_request.labels.*.name, 'ready-precise')\
+      \ ||\n    (\n      !contains(github.event.pull_request.labels.*.name, 'main2main') &&\n      !contains(github.event.pull_request.labels.*.name,\
+      \ 'ready-precise') &&\n      !contains(github.event.pull_request.labels.*.name, 'ready-a5')\n    )\n  )\n}}"
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
@@ -146,20 +126,10 @@ jobs:
     needs:
     - pre-commit
     - recommend-tests
-    if: |-
-      ${{
-        !cancelled() &&
-        needs.pre-commit.result == 'success' &&
-        (
-          contains(github.event.pull_request.labels.*.name, 'main2main') ||
-          contains(github.event.pull_request.labels.*.name, 'ready-precise') ||
-          (
-            !contains(github.event.pull_request.labels.*.name, 'main2main') &&
-            !contains(github.event.pull_request.labels.*.name, 'ready-precise') &&
-            !contains(github.event.pull_request.labels.*.name, 'ready-a5')
-          )
-        )
-      }}
+    if: "${{\n  !cancelled() &&\n  needs.pre-commit.result == 'success' &&\n  (\n    contains(github.event.pull_request.labels.*.name, 'main2main')\
+      \ ||\n    contains(github.event.pull_request.labels.*.name, 'ready-precise') ||\n    (\n      !contains(github.event.pull_request.labels.*.name,\
+      \ 'main2main') &&\n      !contains(github.event.pull_request.labels.*.name, 'ready-precise') &&\n      !contains(github.event.pull_request.labels.*.name,\
+      \ 'ready-a5')\n    )\n  )\n}}"
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
@@ -189,16 +159,9 @@ jobs:
   prepare-csrc-cache:
     needs:
     - select-tests
-    if: |-
-      ${{
-        !cancelled() &&
-        needs.select-tests.result == 'success' &&
-        (
-          contains(github.event.pull_request.labels.*.name, 'main2main') ||
-          contains(github.event.pull_request.labels.*.name, 'ready-precise') ||
-          contains(github.event.pull_request.labels.*.name, 'ready-a5')
-        )
-      }}
+    if: "${{\n  !cancelled() &&\n  needs.select-tests.result == 'success' &&\n  (\n    contains(github.event.pull_request.labels.*.name, 'main2main')\
+      \ ||\n    contains(github.event.pull_request.labels.*.name, 'ready-precise') ||\n    contains(github.event.pull_request.labels.*.name, 'ready-a5')\n\
+      \  )\n}}"
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
@@ -222,22 +185,10 @@ jobs:
     - cpu-ut
     - select-tests
     - prepare-csrc-cache
-    if: |-
-      ${{
-        !cancelled() &&
-        needs.pre-commit.result == 'success' &&
-        needs.select-tests.result == 'success' &&
-        needs.prepare-csrc-cache.result == 'success' &&
-        (
-          needs.select-tests.outputs.has_ut != 'true' ||
-          needs.cpu-ut.result == 'success'
-        ) &&
-        (
-          contains(github.event.pull_request.labels.*.name, 'main2main') ||
-          contains(github.event.pull_request.labels.*.name, 'ready-precise')
-        ) &&
-        needs.select-tests.outputs.has_tests == 'true'
-      }}
+    if: "${{\n  !cancelled() &&\n  needs.pre-commit.result == 'success' &&\n  needs.select-tests.result == 'success' &&\n  needs.prepare-csrc-cache.result\
+      \ == 'success' &&\n  (\n    needs.select-tests.outputs.has_ut != 'true' ||\n    needs.cpu-ut.result == 'success'\n  ) &&\n  (\n    contains(github.event.pull_request.labels.*.name,\
+      \ 'main2main') ||\n    contains(github.event.pull_request.labels.*.name, 'ready-precise')\n  ) &&\n  needs.select-tests.outputs.has_tests\
+      \ == 'true'\n}}"
     name: run-selected-tests (vllm@${{ matrix.vllm_version }})
     strategy:
       fail-fast: false
@@ -266,19 +217,9 @@ jobs:
     - cpu-ut
     - select-tests
     - prepare-csrc-cache
-    if: |-
-      ${{
-        !cancelled() &&
-        needs.pre-commit.result == 'success' &&
-        needs.select-tests.result == 'success' &&
-        needs.prepare-csrc-cache.result == 'success' &&
-        (
-          needs.select-tests.outputs.has_ut != 'true' ||
-          needs.cpu-ut.result == 'success'
-        ) &&
-        contains(github.event.pull_request.labels.*.name, 'ready-precise') &&
-        needs.select-tests.outputs.has_tests == 'true'
-      }}
+    if: "${{\n  !cancelled() &&\n  needs.pre-commit.result == 'success' &&\n  needs.select-tests.result == 'success' &&\n  needs.prepare-csrc-cache.result\
+      \ == 'success' &&\n  (\n    needs.select-tests.outputs.has_ut != 'true' ||\n    needs.cpu-ut.result == 'success'\n  ) &&\n  contains(github.event.pull_request.labels.*.name,\
+      \ 'ready-precise') &&\n  needs.select-tests.outputs.has_tests == 'true'\n}}"
     name: run-selected-tests-upstream (vllm@${{ matrix.vllm_version }})
     strategy:
       matrix:
@@ -306,18 +247,9 @@ jobs:
     - pre-commit
     - cpu-ut
     - select-tests
-    if: |-
-      ${{
-        !cancelled() &&
-        needs.pre-commit.result == 'success' &&
-        needs.select-tests.result == 'success' &&
-        (
-          needs.select-tests.outputs.has_ut != 'true' ||
-          needs.cpu-ut.result == 'success'
-        ) &&
-        needs.select-tests.outputs.has_tests_a5 == 'true' &&
-        contains(github.event.pull_request.labels.*.name, 'ready-a5')
-      }}
+    if: "${{\n  !cancelled() &&\n  needs.pre-commit.result == 'success' &&\n  needs.select-tests.result == 'success' &&\n  (\n    needs.select-tests.outputs.has_ut\
+      \ != 'true' ||\n    needs.cpu-ut.result == 'success'\n  ) &&\n  needs.select-tests.outputs.has_tests_a5 == 'true' &&\n  contains(github.event.pull_request.labels.*.name,\
+      \ 'ready-a5')\n}}"
     name: run-selected-tests-a5 (vllm@${{ matrix.vllm_version }})
     strategy:
       matrix:
@@ -361,9 +293,8 @@ jobs:
         TITLE: ${{ github.event.pull_request.title }}
       run: 'echo "Test placeholder only: no test suite executed"'
   gate:
-    name: |-
-      ${{ needs.pre-commit.result == 'skipped' &&
-          needs.check-revert-waiver.outputs.verified_label_event == '' && 'ci-ignored' || 'ci-gate' }}
+    name: "${{ needs.pre-commit.result == 'skipped' &&\n    needs.check-revert-waiver.outputs.verified_label_event == '' && 'ci-ignored' || 'ci-gate'\
+      \ }}"
     needs:
     - check-revert-waiver
     - pre-commit
@@ -371,10 +302,8 @@ jobs:
     - select-tests
     - run-selected-tests
     - run-selected-tests-a5
-    if: |-
-      ${{ !cancelled() && (needs.pre-commit.result != 'skipped' ||
-          (needs.check-revert-waiver.result == 'success' &&
-           needs.check-revert-waiver.outputs.verified_label_event != '')) }}
+    if: "${{ !cancelled() && (needs.pre-commit.result != 'skipped' ||\n    (needs.check-revert-waiver.result == 'success' &&\n     needs.check-revert-waiver.outputs.verified_label_event\
+      \ != '')) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
@@ -389,14 +318,29 @@ jobs:
         FLOW_SOURCE_PATH: ${{ github.event.workflow_run.path }}
         FLOW_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
       run: env | sort | sed -n "/^FLOW_/p"
+    - name: Checkout waiver checker
+      if: ${{ needs.check-revert-waiver.outputs.verified_label_event != '' }}
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ github.event.pull_request.base.sha }}
+        persist-credentials: false
+        sparse-checkout: .github/workflows/scripts
+    - name: Confirm actual waiver authorization
+      if: ${{ needs.check-revert-waiver.outputs.verified_label_event != '' }}
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REVERT_VERIFIED_BASE_SHA: ${{ needs.check-revert-waiver.outputs.verified_base_sha }}
+        REVERT_VERIFIED_LABEL_EVENT: ${{ needs.check-revert-waiver.outputs.verified_label_event }}
+      run: python3 .github/workflows/scripts/revert_waiver.py --confirm
     - name: Gate placeholder
       env:
         TITLE: ${{ github.event.pull_request.title }}
         LINT_RESULT: ${{ needs.pre-commit.result }}
-      run: |-
-        if [ "$LINT_RESULT" = failure ]; then exit 1; fi
+      run: 'if [ "$LINT_RESULT" = failure ]; then exit 1; fi
+
         case "$TITLE" in *probe-gate-fail*) exit 1 ;; esac
-        echo "Gate placeholder reached"
+
+        echo "Gate placeholder reached"'
 'on':
   pull_request:
     types:

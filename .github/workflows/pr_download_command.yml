@@ -8,7 +8,7 @@ concurrency:
             contains(github.event.pull_request.labels.*.name, 'model-dataset-download'))) &&
         format('pr-{0}', github.event.pull_request.number)) ||
       (github.event_name == 'repository_dispatch' &&
-        format('pr-{0}', github.event.client_payload.pull_request.number)) ||
+        format('dispatch-pr-{0}', github.event.client_payload.pull_request.number)) ||
       format('run-{0}', github.run_id) }}
   cancel-in-progress: true
 jobs:
