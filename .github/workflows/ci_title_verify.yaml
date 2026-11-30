@@ -1,0 +1,102 @@
+name: CI Title Path Verification
+'on':
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        required: true
+        type: string
+        description: Temporary probe PR number
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Replay actual production selectors against live API records
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        PR_NUMBER: ${{ inputs.pr_number }}
+        RUN_PREFILTER: |-
+          .workflow_runs |= map(
+            select(.path != ".github/workflows/pr_test.yaml" or (((.display_title // "") | startswith("E2E (ignored label): ")) | not)))
+        ACTIVE_FILTER: |-
+          [.workflow_runs[]
+            | select(.path == ".github/workflows/pr_test.yaml" and .status != "completed" and .status != "action_required")] | length
+        LAST_FILTER: |-
+          [.workflow_runs[]
+            | select(.path == ".github/workflows/pr_test.yaml" and .status == "completed")]
+            | sort_by(.updated_at) | last | .conclusion // empty
+        RERUN_FILTER: |2-
+
+            [.workflow_runs[]
+              | select(.path != ".github/workflows/pr_test.yaml" or (((.display_title // "") | startswith("E2E (ignored label): ")) | not))
+              | {id: .id, name: (if .path == ".github/workflows/pr_test.yaml" then "E2E" else .name end),
+                 status: .status, conclusion: .conclusion, event: .event}] |
+            group_by(.name) |
+            map(max_by(.id)) |
+            .[] | "\(.id)|\(.name)|\(.status)|\(.conclusion // "null")|\(.event)"
+        OWNER_FILTER: |-
+          [.workflow_runs[]
+            | select(.path == ".github/workflows/pr_test.yaml" and .event == "pull_request"
+              and (((.display_title // "") | startswith("E2E (ignored label): ")) | not))]
+            | sort_by(.created_at) | last // {} | {id, status, conclusion}
+        REFRESH_SOURCE: |
+          import json
+          API_ROOT='https://api.github.com'
+          WORKFLOW_PATH='.github/workflows/pr_test.yaml'
+          IGNORED_RUN_PREFIX='E2E (ignored label): '
+          data=json.load(open('runs.json'))
+          def _get_json(url,token):return data
+          def latest_pull_request_run(repo: str, token: str, sha: str) -> dict | None:
+              """The newest CI-eligible E2E ``pull_request`` run on ``sha``, if any."""
+              data = _get_json(f"{API_ROOT}/repos/{repo}/actions/runs?head_sha={sha}&per_page=100", token)
+              runs = [
+                  r
+                  for r in data.get("workflow_runs", [])
+                  if r.get("path") == WORKFLOW_PATH
+                  and r.get("event") == "pull_request"
+                  and not r.get("display_title", "").startswith(IGNORED_RUN_PREFIX)
+              ]
+              runs.sort(key=lambda r: r.get("created_at") or "", reverse=True)
+              return runs[0] if runs else None
+          result=latest_pull_request_run('', '', '')
+          print(result['id'])
+      run: |-
+        set -euo pipefail
+        sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)
+        gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&per_page=100" > runs.json
+        jq "$RUN_PREFILTER" runs.json > filtered.json
+        active=$(jq -r "$ACTIVE_FILTER" filtered.json)
+        last=$(jq -r "$LAST_FILTER" filtered.json)
+        [ "$active" = 0 ] && [ "$last" = failure ]
+        jq -r "$RERUN_FILTER" runs.json > candidates.txt
+        [ "$(grep -c '|E2E|' candidates.txt)" = 1 ]
+        if grep -q 'E2E (ignored label):' candidates.txt; then exit 1; fi
+        expected=$(jq -r "$OWNER_FILTER | .id" runs.json)
+        actual=$(python3 -c "$REFRESH_SOURCE")
+        [ "$actual" = "$expected" ]
+        grep -q "^$expected|E2E|completed|failure|pull_request$" candidates.txt
+        echo "All four production selectors picked E2E run $expected by workflow path"
+        python3 - <<'PYCODE'
+        import json,os,subprocess
+        runs=json.load(open('runs.json'))['workflow_runs']
+        ci=[r for r in runs if r['path']=='.github/workflows/pr_test.yaml']
+        normal=[r for r in ci if not r['display_title'].startswith('E2E (ignored label): ')]
+        ignored=[r for r in ci if r['display_title'].startswith('E2E (ignored label): ')]
+        assert normal and ignored
+        assert all(not r['display_title'].startswith('E2E: ') for r in normal)
+        latest=max(normal,key=lambda r:r['id'])
+        checks=json.loads(subprocess.check_output(['gh','api',f"repos/{os.environ['GITHUB_REPOSITORY']}/check-suites/{latest['check_suite_id']}/check-runs?per_page=100"]))['check_runs']
+        assert any(c['name']=='ci-gate' and c['conclusion']=='failure' for c in checks)
+        for r in ignored:
+         checks=json.loads(subprocess.check_output(['gh','api',f"repos/{os.environ['GITHUB_REPOSITORY']}/check-suites/{r['check_suite_id']}/check-runs?per_page=100"]))['check_runs']
+         assert all(c['name']!='ci-gate' for c in checks)
+        print(json.dumps([{'id':r['id'],'name':r['name'],'display_title':r['display_title'],'path':r['path'],'conclusion':r['conclusion']} for r in ci],indent=2))
+        PYCODE
+    - uses: actions/upload-artifact@v4
+      with:
+        name: title-path-evidence-${{ inputs.pr_number }}
+        path: runs.json
+        retention-days: 3
