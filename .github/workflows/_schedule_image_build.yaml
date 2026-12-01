@@ -65,7 +65,7 @@ on:
         required: false
         type: string
         default: '910b'
-      source_ref:
+      PR_ref:
         description: "Optional git ref the whole source tree is built from (e.g. refs/pull/<n>/head). When set, the build checks out this ref ('pre-merge') instead of the branch, but branch_ref still decides the published tag. /presmoke always passes the triggering PR so the image contains the code and Dockerfiles under review. Default '' builds vllm_ascend_branch."
         required: false
         type: string
@@ -79,6 +79,12 @@ on:
         required: false
       SYNC_TOOLS_TOKEN:
         description: 'GitHub token for dispatching quay.io sync workflow'
+        required: false
+      GH_PROXY_URL:
+        description: 'In-cluster git-cdn base URL for github.com (empty = direct)'
+        required: false
+      GITCODE_PROXY:
+        description: 'In-cluster git-cdn base URL for gitcode.com (empty = direct)'
         required: false
 
 defaults:
@@ -120,12 +126,12 @@ jobs:
         submodules: recursive
         fetch-depth: 0
         persist-credentials: false
-        # source_ref (e.g. refs/pull/<n>/head for /presmoke) makes the whole
+        # PR_ref (e.g. refs/pull/<n>/head for /presmoke) makes the whole
         # source tree come from that ref, not just the Dockerfile, so the image is
         # a full 'pre-merge' build of the ref under review. The branch (branch_ref)
         # still decides the published tag. Empty on tag pushes and PR events, so the
         # default event ref is used.
-        ref: ${{ inputs.source_ref || inputs.branch_ref }}
+        ref: ${{ inputs.PR_ref || inputs.branch_ref }}
 
     - name: Compute cache tag
       id: cache-tag
@@ -216,27 +222,69 @@ jobs:
         echo "pattern=${PATTERN}" >> "$GITHUB_OUTPUT"
 
     - name: Build and push
-      uses: docker/build-push-action@v7
       id: build
-      with:
-        # use the current repo path as the build context, ensure .git is contained
-        context: .
-        file: ${{ inputs.dockerfile || 'Dockerfile' }}
-        # only trigger when tag, branch/main push
-        push: ${{ inputs.should_push }}
-        outputs: type=image,name=${{ inputs.swr_temp_repo }},push-by-digest=true,name-canonical=true,push=${{ inputs.should_push }},oci-mediatypes=false
-        # Image builds can compile inside Docker and therefore keep a fallback;
-        # NPU test jobs use fail-on-cache-miss instead.
-        build-args: |
-          COMPILE_CUSTOM_KERNELS=${{ steps.cache-csrc.outputs.cache-hit == 'true' && '0' || '1' }}
-          MAX_JOBS=32
-          CARGO_BUILD_JOBS=32
-        provenance: false
-        # To speed up the build, we use registry cache. The cache tag is determined by the suffix and architecture, and shared across different workflow runs.
-        # For example, the cache tag for arm64 image with suffix "openeuler" will be "buildcache-openeuler-arm64".
-        # When a new image is built and pushed, the cache will also be updated in the registry, so that next build can benefit from it.
-        cache-from: type=registry,ref=${{ inputs.swr_temp_repo }}:${{ steps.cache-tag.outputs.value }}
-        cache-to: ${{ inputs.should_push && format('type=registry,ref={0}:{1},mode=max', inputs.swr_temp_repo, steps.cache-tag.outputs.value) || '' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        # SWR and upstream registries intermittently fail mid-transfer (timeouts,
+        # 5xx, short reads). Retry the build so transient network errors do not
+        # fail the whole pipeline; the registry cache keeps retries fast.
+        CACHE_TAG="${{ steps.cache-tag.outputs.value }}"
+        TEMP_REPO="${{ inputs.swr_temp_repo }}"
+        PUSH_IMAGE="${{ inputs.should_push }}"
+        DOCKERFILE="${{ inputs.dockerfile || 'Dockerfile' }}"
+        COMPILE_CUSTOM_KERNELS="${{ steps.cache-csrc.outputs.cache-hit == 'true' && '0' || '1' }}"
+        GH_PROXY_URL="${{ secrets.GH_PROXY_URL }}"
+        GITCODE_PROXY="${{ secrets.GITCODE_PROXY }}"
+        # Pull the CANN base image from the in-cluster SWR mirror (cann_swr_url)
+        # instead of the external quay.io registry: the mirror is on the same
+        # VPC as the buildkitd nodes, so large base layers (multi-GB) transfer
+        # reliably instead of stalling over squid and OOMing the buildkitd pod.
+        # The mirror carries the same digests (verified), so the built image is
+        # unchanged. Default cann_swr_url keeps the existing behaviour for
+        # environments that already pull from their regional SWR.
+        if [ -n "${{ inputs.cann_swr_url }}" ] && grep -q '^FROM quay.io/ascend/cann' "$DOCKERFILE"; then
+          BUILD_DOCKERFILE="$RUNNER_TEMP/$(basename "$DOCKERFILE")"
+          sed "s|^FROM quay.io/ascend/cann|FROM ${{ inputs.cann_swr_url }}|" "$DOCKERFILE" > "$BUILD_DOCKERFILE"
+          DOCKERFILE="$BUILD_DOCKERFILE"
+          echo "::notice::Rewrote FROM to use in-cluster CANN mirror: $(grep -m1 '^FROM' "$BUILD_DOCKERFILE")"
+        fi
+        export BUILDKIT_PROGRESS=plain
+        METADATA_FILE="$RUNNER_TEMP/build-metadata.json"
+        MAX_ATTEMPTS=4
+        for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+          echo "::group::docker buildx build (attempt $attempt/$MAX_ATTEMPTS)"
+          CACHE_TO=""
+          if [ "$PUSH_IMAGE" = "true" ]; then
+            CACHE_TO="--cache-to type=registry,ref=${TEMP_REPO}:${CACHE_TAG},mode=max"
+          fi
+          # shellcheck disable=SC2086
+          if docker buildx build \
+            --build-arg COMPILE_CUSTOM_KERNELS="$COMPILE_CUSTOM_KERNELS" \
+            --build-arg GH_PROXY_URL="$GH_PROXY_URL" \
+            --build-arg GITCODE_PROXY="$GITCODE_PROXY" \
+            --cache-from "type=registry,ref=${TEMP_REPO}:${CACHE_TAG}" \
+            $CACHE_TO \
+            --file "$DOCKERFILE" \
+            --output "type=image,name=${TEMP_REPO},push-by-digest=true,name-canonical=true,push=${PUSH_IMAGE},oci-mediatypes=false" \
+            --attest type=provenance,disabled=true \
+            --metadata-file "$METADATA_FILE" \
+            .; then
+            echo "::endgroup::"
+            break
+          fi
+          echo "::endgroup::"
+          if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
+            echo "::warning::buildx attempt $attempt failed (likely transient network error); retrying in 60s"
+            sleep 60
+          else
+            echo "::error::buildx failed after $MAX_ATTEMPTS attempts"
+            exit 1
+          fi
+        done
+        DIGEST="$(jq -r '."containerimage.digest"' "$METADATA_FILE")"
+        echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+        echo "Built and pushed ${TEMP_REPO}@${DIGEST}"
 
     # Quay.io/swr automatically cleans up untagged digests on a regular basis, with a cycle of approximately one hour. 
     # Add temporary tags to digests to prevent them from being removed.
@@ -247,7 +295,7 @@ jobs:
         if [ -n "${{ inputs.suffix }}" ]; then
           SUFFIX="-${{ inputs.suffix }}"
         fi
-        TAG="nightly-${{ steps.tag_pattern.outputs.pattern }}${SUFFIX}-${{ matrix.runner_info.tag }}-temp"
+        TAG="nightly-${{ github.run_id }}-${{ steps.tag_pattern.outputs.pattern }}${SUFFIX}-${{ matrix.runner_info.tag }}-temp"
         echo "Creating temp tag: ${{ inputs.swr_temp_repo }}:$TAG"
 
         # Copy the digest to a temp tag to prevent GC. The build uses
