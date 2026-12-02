@@ -80,6 +80,11 @@ on:
         required: false
         default: ''
         type: string
+      module:
+        description: "Optional module name appended to the published image tag (/presmoke --module), e.g. 'cann' publishes nightly-ci-<branch>-<target><os>-cann. Empty keeps the default tag."
+        required: false
+        default: ''
+        type: string
 
 permissions:
   actions: read
@@ -134,6 +139,7 @@ jobs:
       vllm_ascend_branch: ${{ inputs.vllm_ascend_branch || 'main' }}
       base_image_branch: ${{ inputs.vllm_ascend_branch || 'main' }}
       PR_ref: ${{ inputs.PR_ref }}
+      module: ${{ inputs.module }}
       # The standard nightly pipeline builds both architectures for every OS,
       # keeping the fixed runner mapping (and therefore the build cache).
       isolated_build: ${{ inputs.isolated_build }}

@@ -108,6 +108,11 @@ on:
         type: string
         default: ''
         description: "Optional git ref the whole source tree is built from (e.g. refs/pull/<n>/head). /presmoke passes the triggering PR so both layers are built from the code and Dockerfiles under review ('pre-merge'), while vllm_ascend_branch still decides the branch and the published tag. Default '' builds vllm_ascend_branch."
+      module:
+        required: false
+        type: string
+        default: ''
+        description: "Optional module name appended to the published nightly image tag (/presmoke --module), e.g. 'cann' publishes nightly-ci-<branch>-<target><os>-cann. It only affects the nightly test image, not the base image. Empty keeps the default tag."
     secrets:
       SWR_USERNAME:
         required: false
@@ -167,6 +172,7 @@ jobs:
       cann_swr_url: ${{ inputs.cann_swr_url }}
       isolated_build: ${{ inputs.isolated_build }}
       PR_ref: ${{ inputs.PR_ref }}
+      module: ${{ inputs.module }}
     secrets:
       SWR_USERNAME: ${{ secrets.SWR_USERNAME }}
       SWR_PASSWORD: ${{ secrets.SWR_PASSWORD }}
