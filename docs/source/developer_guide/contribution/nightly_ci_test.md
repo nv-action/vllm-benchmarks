@@ -54,7 +54,7 @@ on:
         default: ''
         type: string
       image_tag_suffix:
-        description: 'Suffix appended to the nightly image tag the tests pull (nightly-ci-<branch>-<target><suffix>). Used by /nightly --presmoke to consume the images published by /presmoke. Empty uses the standard tag.'
+        description: 'Suffix appended to the nightly image tag the tests pull (nightly-ci-<branch>-<target><suffix>). Used by /nightly --presmoke --module to consume the images published by /presmoke --module. Empty uses the standard tag.'
         required: false
         default: ''
         type: string
