@@ -7,6 +7,8 @@ separate entries in ``DEPLOY_RENDERERS`` when their validation lands.
 
 import argparse
 import json
+import os
+import re
 import sys
 from collections.abc import Callable
 from hashlib import sha256
@@ -20,6 +22,11 @@ import yaml
 RECIPE_SITE = "https://recipes.vllm.ai"
 RENDER_TIMEOUT_SECONDS = 20
 SIT_SERVICE_FLAGS = {"--host", "--port", "--served-model-name"}
+# The Recipe site renders `docker run -e VAR=...:$VAR`, where the outer shell
+# expands the reference. SIT passes the env dict straight to the server process,
+# so only these reference-style path lists are expanded here.
+ENV_REFERENCE_KEYS = {"LD_PRELOAD", "LD_LIBRARY_PATH"}
+ENV_REFERENCE_PATTERN = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 
 
 def recipe_url(recipe: dict[str, Any]) -> str:
@@ -47,6 +54,28 @@ def sit_server_args(args: list[str]) -> list[str]:
         else:
             result.append(arg)
     return [*result, "--port", "$SERVER_PORT"]
+
+
+def expand_env_references(env: dict[str, str]) -> dict[str, str]:
+    """Expand shell-style $VAR / ${VAR} references left over from the Recipe site.
+
+    References resolve against the environment the renderer runs in, matching
+    what the shell would have expanded before ``docker run -e``. Undefined
+    variables become empty, as in the shell. Other env values stay literal.
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        return os.environ.get(match.group(1) or match.group(2), "")
+
+    return {
+        key: ENV_REFERENCE_PATTERN.sub(replace, value) if key in ENV_REFERENCE_KEYS else value
+        for key, value in env.items()
+    }
+
+
+def recipe_envs(recipe_env: dict[str, str]) -> dict[str, str]:
+    # SIT replaces this placeholder with a free port at runtime.
+    return {**expand_env_references(recipe_env), "SERVER_PORT": "DEFAULT_PORT"}
 
 
 def validate_launch(recipe: dict[str, Any], render: dict[str, Any]) -> tuple[list[str], dict[str, str]]:
@@ -89,7 +118,15 @@ def render_single_node(config: dict[str, Any], render: dict[str, Any]) -> dict[s
     for case in config["test_cases"]:
         if case.get("service_mode", "openai") != "openai" or case["model"] != argv[2]:
             raise ValueError("Recipe checkpoint or service mode does not match the SIT case")
-        cases.append({**case, "envs": {**env, **case["envs"]}, "server_cmd": sit_server_args(argv[3:])})
+        if case.get("server_cmd_extra"):
+            raise ValueError("server_cmd_extra must be empty for Recipe Nightly runs")
+        cases.append(
+            {
+                **case,
+                "envs": recipe_envs(env),
+                "server_cmd": sit_server_args(argv[3:]),
+            }
+        )
     if not cases:
         raise ValueError("Recipe config has no SIT test cases")
     return {**config, "test_cases": cases}
@@ -113,6 +150,25 @@ def apply_render(config: dict[str, Any], render: dict[str, Any]) -> dict[str, An
     return renderer(config, render)
 
 
+def print_recipe_banner(url: str, render: dict[str, Any], case: dict[str, Any]) -> None:
+    selection = render["selection"]
+    border = "#" * 80
+    print(border, flush=True)
+    print("#  RECIPE NIGHTLY: running the published Recipe configuration", flush=True)
+    print(border, flush=True)
+    print(f"Recipe  : {url}", flush=True)
+    print(f"Case    : {case['name']}", flush=True)
+    print(f"Model   : {case['model']}", flush=True)
+    print(
+        f"Target  : {selection.get('hardware')} / {selection.get('variant')} / "
+        f"{render.get('deploy_type')} (nodes={render.get('node_count')})",
+        flush=True,
+    )
+    print(f"Serve   : vllm serve {case['model']} {' '.join(case['server_cmd'])}", flush=True)
+    print(f"Env     : {json.dumps(case['envs'], sort_keys=True)}", flush=True)
+    print(border, flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
@@ -125,6 +181,7 @@ def main() -> int:
         with urlopen(url, timeout=RENDER_TIMEOUT_SECONDS) as response:
             render = json.load(response)
         effective = apply_render(config, render)
+        print_recipe_banner(url, render, effective["test_cases"][0])
         args.output.write_text(yaml.safe_dump(effective, sort_keys=False), encoding="utf-8")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as error:
         print(f"Recipe preparation failed: {error}", file=sys.stderr)
