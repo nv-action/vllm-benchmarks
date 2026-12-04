@@ -305,6 +305,7 @@ jobs:
       tests: ${{ matrix.test_config.tests }}
       name: ${{ matrix.test_config.name }}
       vllm_ascend_ref: ${{ inputs.vllm_ascend_ref || needs.parse-trigger.outputs.ref }}
+      vllm_ascend_remote_url: ${{ github.server_url }}/${{ github.repository }}.git
       vllm_ref: ${{ inputs.vllm_ref || '' }}
       aop_multi_enabled: ${{ inputs.aop_enabled }}
       testcase_timeout: 120
@@ -364,6 +365,7 @@ jobs:
       tests: ${{ matrix.test_config.tests }}
       name: ${{ matrix.test_config.name }}
       vllm_ascend_ref: ${{ inputs.vllm_ascend_ref || needs.parse-trigger.outputs.ref }}
+      vllm_ascend_remote_url: ${{ github.server_url }}/${{ github.repository }}.git
       vllm_ref: ${{ inputs.vllm_ref || '' }}
       aop_multi_enabled: ${{ inputs.aop_enabled }}
       testcase_timeout: 120
