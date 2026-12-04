@@ -50,6 +50,7 @@ a2:
         config_base_path: tests/SIT/cases/models/configs/Qwen
         # Render the published Recipe launch config. Single-node only for now;
         # multi-node and PD recipes will add their own renderer adapter.
+        # Trigger on a PR with: /nightly Qwen3.8-27B-w8a8-A2
         run-on-recipe: true
   multi_node:
     test_config:
