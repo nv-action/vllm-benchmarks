@@ -438,12 +438,16 @@ jobs:
           set -o pipefail
 
           run_sit() {
-            echo "Running YAML-driven test with config: $CONFIG_YAML_PATH"
+            echo "Running YAML-driven test with config: ${CONFIG_BASE_PATH:+$CONFIG_BASE_PATH/}$CONFIG_YAML_PATH"
             pytest -sv tests/e2e/common/single_node/test_single_node.py 2>&1 | tee "$1"
           }
 
           recipe_failure=""
           if [[ -n "$RECIPE_CONFIG_DIR" ]]; then
+            echo "################################################################################"
+            echo "#  RECIPE NIGHTLY: running the Recipe-rendered SIT configuration"
+            echo "#  config: $RECIPE_CONFIG_DIR/config.yaml"
+            echo "################################################################################"
             if CONFIG_BASE_PATH="$RECIPE_CONFIG_DIR" CONFIG_YAML_PATH=config.yaml \
                 run_sit "$RECIPE_CONFIG_DIR/pytest.log"; then
               cp "$RECIPE_CONFIG_DIR/pytest.log" /tmp/test-logs/yaml-test.log
