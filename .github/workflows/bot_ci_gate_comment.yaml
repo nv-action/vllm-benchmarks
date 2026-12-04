@@ -37,7 +37,9 @@ on:
       - completed
 
 permissions:
-  actions: read # download the gate-result artifact
+  # actions: download the gate-result artifact, and re-run the ci-gate job to
+  # reconcile a stale nightly-failure verdict (write implies read).
+  actions: write
   issues: write # PR comments are issue comments
   pull-requests: write
 
@@ -96,11 +98,13 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           TRIGGER_WORKFLOW: ${{ github.event.workflow_run.name }}
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           python3 - <<'PY'
           import json
           import os
           import sys
+          import urllib.error
           import urllib.request
           from datetime import datetime, timedelta, timezone
 
@@ -167,6 +171,72 @@ jobs:
               print(f"result is for stale head {head_sha[:7]} "
                     f"(current: {current_head[:7]}); skipping")
               sys.exit(0)
+
+          # Reconciliation of the nightly-failure label: the nightly-result
+          # bot re-runs the ci-gate job whenever the label changes, but
+          # GitHub refuses to re-run a job that is still in progress, so a
+          # gate that read the label just before the bot removed it can
+          # finish red with the label now gone. When that block is the only
+          # failure left, re-run just the ci-gate job here: its fresh
+          # completion re-triggers this bot with an up-to-date verdict (no
+          # polling, and it cannot loop - a re-run with the label absent
+          # produces no nightly block to reconcile). When other failures
+          # remain, the gate stays red for real reasons and only the stale
+          # nightly line is dropped from the comment below.
+          NIGHTLY_LINE = "The 'nightly-failure' label is set"
+          if (
+              os.environ.get("TRIGGER_WORKFLOW") == "E2E"
+              and conclusion == "failure"
+              and any(NIGHTLY_LINE in line for line in reason.splitlines())
+          ):
+              live_labels = api(f"/repos/{repo}/issues/{pr}/labels?per_page=100")
+              if "nightly-failure" not in {label["name"] for label in live_labels}:
+                  lines = [line for line in reason.splitlines() if line.strip()]
+                  if all(NIGHTLY_LINE in line for line in lines):
+                      # The run may list more than 100 jobs (matrix
+                      # expansion) and ci-gate runs last: paginate until
+                      # found or the pages run out.
+                      gate_job = None
+                      page = 1
+                      while True:
+                          jobs = api(
+                              f"/repos/{repo}/actions/runs/{os.environ['TRIGGER_RUN_ID']}/jobs"
+                              f"?per_page=100&page={page}"
+                          )
+                          entries = jobs.get("jobs", [])
+                          gate_job = next(
+                              (job for job in entries if job.get("name") == "ci-gate"),
+                              None,
+                          )
+                          if gate_job or len(entries) < 100:
+                              break
+                          page += 1
+                      if gate_job and gate_job.get("status") != "completed":
+                          # A re-run is already in flight (the nightly bot or
+                          # a concurrent reconciliation); its completion
+                          # re-triggers this bot with a fresh verdict.
+                          print("the ci-gate job is already being re-run; nothing to do")
+                          sys.exit(0)
+                      if gate_job:
+                          try:
+                              api(
+                                  f"/repos/{repo}/actions/jobs/{gate_job['id']}/rerun",
+                                  method="POST",
+                              )
+                              print("the nightly-failure label is gone but its block is the only "
+                                    "failure left; re-ran the ci-gate job so it re-reads the live label")
+                          except urllib.error.HTTPError as error:
+                              if error.code not in (403, 409):
+                                  raise
+                              # Already being re-run between our read and
+                              # this call; its completion re-triggers this
+                              # bot either way.
+                              print("the ci-gate job is already being re-run; nothing to do")
+                          sys.exit(0)
+                  else:
+                      reason = "\n".join(
+                          line for line in reason.splitlines() if NIGHTLY_LINE not in line
+                      )
 
           # Find the previous failure comment (hidden marker). Comments are
           # paginated: a busy PR can push the marker comment past page 1.
