@@ -28,9 +28,9 @@ on:
         required: false
         default: 'deepseek/deepseek-v4.1-flash'
       runner:
-        description: 'A3 16-card NPU runner label (linux-aarch64-a3-16-sh-001 or linux-aarch64-a3-800i-16)'
+        description: 'A3 16-card NPU runner label (linux-aarch64-a3-800i-16)'
         required: false
-        default: 'linux-aarch64-a3-16-sh-001'
+        default: 'linux-aarch64-a3-800i-16'
 
 permissions:
   contents: write
@@ -177,23 +177,8 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           fi
 
-  ensure-csrc-cache:
-    needs: resolve-source
-    uses: ./.github/workflows/_ensure_csrc_cache.yaml
-    secrets:
-      HW_OBS_AK: ${{ secrets.HW_OBS_AK }}
-      HW_OBS_SK: ${{ secrets.HW_OBS_SK }}
-    with:
-      # No CPU csrc cache: csrc is compiled on the a3 NPU runner below.
-      target_ids: '[]'
-      repository: ${{ needs.resolve-source.outputs.source_repository }}
-      source_ref: ${{ needs.resolve-source.outputs.source_ref }}
-      base_repository: vllm-project/vllm-ascend
-      base_ref: ${{ needs.resolve-source.outputs.base_ref }}
-      base_sha: ${{ needs.resolve-source.outputs.base_sha }}
-
   main2main:
-    needs: [resolve-source, ensure-csrc-cache]
+    needs: [resolve-source]
     # Defaults to the original a3 16-card pool; dispatch can switch to another
     # equivalent A3 16-card pool (same SoC, image and FLA/mooncake wheels).
     runs-on: ${{ inputs.runner || 'linux-aarch64-a3-16-sh-001' }}
