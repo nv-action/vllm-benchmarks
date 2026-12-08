@@ -345,12 +345,16 @@ jobs:
           vllm_ascend_remote_url="${{ inputs.vllm_ascend_remote_url }}"
           vllm_ref="${{ inputs.vllm_ref }}"
           runner="${{ inputs.soc_version }}"
+          recipe_configmap=""
           echo "FAIL_TAG=${fail_tag}" >> $GITHUB_ENV
 
           if [ "${{ inputs.soc_version }}" = "a5" ]; then
               npu_per_node=8
               npu_resource_name=huawei.com/npu
               shared_volume_path=/mnt/weight
+              if [[ "$RUN_ON_RECIPE" == "true" ]]; then
+                  recipe_configmap="$LWS_NAME-recipe"
+              fi
           elif [ "${{ inputs.soc_version }}" = "a3" ]; then
               npu_per_node=16
               pvc_name=gy005-az5-vllm-ascend
@@ -371,6 +375,7 @@ jobs:
             -D image="$image" \
             -D config_file_path="$config_file_path" \
             -D config_base_path="$config_base_path" \
+            -D recipe_configmap="$recipe_configmap" \
             -D tests="${{ inputs.tests }}" \
             -D npu_per_node="$npu_per_node" \
             -D fail_tag="$fail_tag" \
@@ -401,6 +406,24 @@ jobs:
             -D bisect_force_initial_build="$BISECT_FORCE_INITIAL_BUILD" \
             -D bisect_config_base_path="$BISECT_CONFIG_BASE_PATH" \
             --outfile lws.yaml
+
+          if [[ -n "$recipe_configmap" ]]; then
+              # Both A5 pods use a node-local mount path. Deliver startup files through Kubernetes.
+              # Keep the ConfigMap in the LWS manifest for the existing cleanup step.
+              {
+                  kubectl -n "$NAMESPACE" create configmap "$recipe_configmap" --dry-run=client -o yaml \
+                    --from-file="case.yaml=$config_file_path" \
+                    --from-file="$config_base_path/external_dp/external_dp_config.py" \
+                    --from-file="$config_base_path/external_dp/runtime.py" \
+                    --from-file=tests/e2e/common/multi_node/run.sh \
+                    --from-file=tests/e2e/common/multi_node/download_archive.sh \
+                    --from-file=tests/e2e/nightly/scripts/bisect_args.sh \
+                    --from-file=.github/workflows/scripts/collect_download.py
+                  printf '\n---\n'
+                  cat lws.yaml
+              } > lws-with-recipe.yaml
+              mv lws-with-recipe.yaml lws.yaml
+          fi
 
           python3 -m tools.profiling.capture initialize --root "$LOG_PREFIX/profile_artifact"
           kubectl apply -f ./lws.yaml
