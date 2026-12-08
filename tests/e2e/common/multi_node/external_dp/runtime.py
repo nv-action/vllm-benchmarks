@@ -364,9 +364,19 @@ class ServerCommandBuilder:
         return ServerCommand(cmd=cmd, env=env, display_cmd=display_cmd)
 
     def build_all(self, ranks: list[RankInfo]) -> list[ServerCommand]:
+        if self.config.data_parallel_multi_port:
+            commands = {
+                rank.node_index: self.build(rank, self.config.launch_templates[rank.node_index])
+                for rank in ranks
+                if rank.local_rank == 0
+            }
+            return [commands[rank.node_index] for rank in ranks]
         return [self.build(rank, self.config.launch_templates[rank.node_index]) for rank in ranks]
 
     def _build_variables(self, rank: RankInfo) -> dict[str, str]:
+        visible_devices = rank.visible_devices
+        if self.config.data_parallel_multi_port:
+            visible_devices = ",".join(map(str, range(self.config.nodes[rank.node_index].devices_per_node)))
         return {
             "MODEL": self.config.model,
             "PORT_START": str(rank.port_start),
@@ -382,7 +392,7 @@ class ServerCommandBuilder:
             "PP_SIZE": str(rank.pp_size),
             "DP_ADDRESS": rank.dp_address,
             "DP_RPC_PORT": str(rank.dp_rpc_port),
-            "VISIBLE_DEVICES": rank.visible_devices,
+            "VISIBLE_DEVICES": visible_devices,
             "NODE_INDEX": str(rank.node_index),
             "CONFIG_INDEX": str(rank.node_index),
             "PP_LAYER_PARTITION": rank.pp_layer_partition,
@@ -485,9 +495,16 @@ class ExternalDPServerManager:
 
     def start_current_node(self) -> None:
         local_ranks = [rank for rank in self.ranks if rank.node_index == self.current_node_index]
-        logger.info("Starting %d external DP ranks on node %d", len(local_ranks), self.current_node_index)
+        # One vLLM supervisor exposes every local DP endpoint in multi-port mode.
+        launch_ranks = local_ranks[:1] if self.config.data_parallel_multi_port else local_ranks
+        logger.info(
+            "Starting %d vLLM processes for %d external DP endpoints on node %d",
+            len(launch_ranks),
+            len(local_ranks),
+            self.current_node_index,
+        )
         try:
-            for rank in local_ranks:
+            for rank in launch_ranks:
                 template = self.config.launch_templates[rank.node_index]
                 template = type(template)(
                     envs={**template.envs, **self.dist_envs, **self.extra_envs},
@@ -551,6 +568,8 @@ class ExternalDPProxyLauncher:
             logger.info("Current node is not proxy node, skip launching external DP proxy")
             return
 
+        if self.config.data_parallel_multi_port:
+            wait_ranks_ready(self.ranks, timeout=SERVER_READY_TIMEOUT_SECONDS)
         cmd = build_proxy_server_cmd(self.config, self.ranks)
         log_file = self.log_root / f"node-{self.current_node_index}" / "proxy.log"
         process = start_logged_process(cmd, {}, log_file)

@@ -730,6 +730,11 @@ main() {
     show_vllm_info
     show_triton_ascend_info
     cd "$WORKSPACE/vllm-ascend"
+    if [[ "${CONFIG_BASE_PATH:-}" == "${LOG_PREFIX}/recipe" ]]; then
+        # Use the same Recipe launcher revision in both Pods, including reused images.
+        cp "$CONFIG_BASE_PATH"/external_dp/{external_dp_config,runtime}.py \
+            tests/e2e/common/multi_node/external_dp/
+    fi
     run_tests_with_log
 }
 
