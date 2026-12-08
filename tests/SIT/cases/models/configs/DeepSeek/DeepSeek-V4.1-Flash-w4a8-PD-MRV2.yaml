@@ -10,6 +10,7 @@ recipe:
   variant: ascend_w4a8
   deploy_type: pd_cluster
   preset: ascend_a3_w4a8_pd
+  # Covers the published image and each role's startup arguments and environment.
   launch_sha256: 16de8b0268974c35f66541cf6312123a6f9df158a22858eadda3d548374a569d
   smoke_benchmark: perf_TPOT50_128k_1_prefix90_warmup
 

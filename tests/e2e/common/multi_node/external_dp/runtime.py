@@ -355,12 +355,6 @@ class ServerCommandBuilder:
 
         env = {key: str(value) for key, value in rendered_env.items()}
         display_cmd = format_server_cmd(cmd, env)
-        logger.info(
-            "External DP server command node=%s rank=%s: %s",
-            rank.node_index,
-            rank.local_rank,
-            display_cmd,
-        )
         return ServerCommand(cmd=cmd, env=env, display_cmd=display_cmd)
 
     def build_all(self, ranks: list[RankInfo]) -> list[ServerCommand]:
@@ -512,6 +506,13 @@ class ExternalDPServerManager:
                 )
                 server_cmd = self.command_builder.build(rank, template)
                 log_file = self._rank_log_file(rank)
+                logger.info(
+                    "External DP server command node=%s role=%s rank=%s: %s",
+                    rank.node_index,
+                    rank.role,
+                    rank.local_rank,
+                    server_cmd.display_cmd,
+                )
                 process = start_logged_process(server_cmd.cmd, server_cmd.env, log_file)
                 self.rank_processes.append((process, rank, log_file))
 
