@@ -127,7 +127,7 @@ class TestNightlyRecipe(unittest.TestCase):
 
 class TestNightlyPDRecipe(unittest.TestCase):
     def setUp(self) -> None:
-        self.config = {
+        self.config: dict[str, Any] = {
             "test_name": "legacy",
             "model": "org/checkpoint",
             "num_nodes": 2,
@@ -149,7 +149,7 @@ class TestNightlyPDRecipe(unittest.TestCase):
                 "smoke_benchmark": "warmup",
             },
         }
-        self.render = {
+        self.render: dict[str, Any] = {
             "hardware": "ascend_910c",
             "variant": "ascend_w4a8",
             "deploy_type": "pd_cluster",
@@ -157,7 +157,7 @@ class TestNightlyPDRecipe(unittest.TestCase):
             "preset": "a3_pd",
             "docker_image": "quay.io/ascend/vllm-ascend:v0.34.0rc1-a3",
         }
-        launch = {"docker_image": self.render["docker_image"]}
+        launch: dict[str, Any] = {"docker_image": self.render["docker_image"]}
         for role, dp, cp, hcco in [("prefill", "4", "4", "1024"), ("decode", "16", "1", "4096")]:
             node = {
                 "argv": [
