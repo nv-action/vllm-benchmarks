@@ -106,6 +106,27 @@ def _validate_entries(entries, allowed_runners):
     return validated
 
 
+def dispatch_recipe_cases(matrix_b64, test_cases):
+    """Select only A3 dual-node cases that explicitly enable Recipe runs."""
+    try:
+        matrix = yaml.safe_load(base64.b64decode(matrix_b64).decode())
+    except (ValueError, yaml.YAMLError) as error:
+        raise SystemExit("Could not read the PR Nightly matrix for --recipe") from error
+    entries = _walk(matrix, "a3.double_node.test_config")
+    allowed = {
+        entry["name"]
+        for entry in (entries if isinstance(entries, list) else [])
+        if isinstance(entry, dict)
+        and isinstance(entry.get("name"), str)
+        and entry.get("run_on_recipe") is True
+        and _values_are_safe(entry)
+    }
+    if not test_cases or not allowed.issuperset(test_cases):
+        raise SystemExit("--recipe requires explicit Recipe-enabled A3 dual-node test names")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+        f.write("dispatch_a3=true\nrun_on_recipe=true\n")
+
+
 def cmd_dispatch(_args):
     """Resolve /nightly <name> tokens and emit dispatch flags.
 
@@ -121,6 +142,12 @@ def cmd_dispatch(_args):
     # Prefer NIGHTLY_MATRIX for backward compatibility; fall back to WEEKLY_MATRIX
     # so the same script can resolve test names from either config family.
     matrix_b64 = os.environ.get("NIGHTLY_MATRIX", "") or os.environ.get("WEEKLY_MATRIX", "")
+    raw = os.environ.get("TEST_CASES", "")
+    test_cases = [tc.strip() for tc in raw.split(",") if tc.strip()]
+    if os.environ.get("RUN_ON_RECIPE") == "true":
+        dispatch_recipe_cases(matrix_b64, test_cases)
+        return
+
     a2_names = parse_nightly_matrix(matrix_b64, "a2")
     a3_names = parse_nightly_matrix(matrix_b64, "a3")
     a3_560t_names = parse_nightly_matrix(matrix_b64, "a3-560t")
@@ -128,9 +155,6 @@ def cmd_dispatch(_args):
     a5_names = parse_nightly_matrix(matrix_b64, "a5")
 
     is_a3_560t = os.environ.get("IS_A3_560T", "") == "true"
-
-    raw = os.environ.get("TEST_CASES", "")
-    test_cases = [tc.strip() for tc in raw.split(",") if tc.strip()]
 
     da2, da3, da3_560t, d310p, da5 = False, False, False, False, False
     transformed = None

@@ -7,6 +7,7 @@ dropped) and must leave the trusted base config untouched, so normal nightly
 runs cannot silently lose coverage.
 """
 
+import base64
 import importlib.util
 import json
 from pathlib import Path
@@ -148,3 +149,40 @@ def test_pr_config_without_base_counterpart_fails(tmp_path: Path, monkeypatch):
     _write_yaml(tmp_path / "pr/.github/workflows/configs/nightly_config.yaml", PR_CONFIG)
     with pytest.raises(FileNotFoundError):
         _run_matrix(tmp_path, monkeypatch, "./pr/.github/workflows/configs/nightly_config.yaml")
+
+
+@pytest.fixture()
+def recipe_dispatch(tmp_path: Path, monkeypatch) -> Path:
+    matrix = """
+a2:
+  single_node:
+    test_config:
+      - name: pilot
+a3:
+  double_node:
+    test_config:
+      - {name: pilot, size: 2, run_on_recipe: true}
+      - {name: legacy, size: 2}
+"""
+    monkeypatch.setenv("NIGHTLY_MATRIX", base64.b64encode(matrix.encode()).decode())
+    monkeypatch.setenv("RUN_ON_RECIPE", "true")
+    output = tmp_path / "github_output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    return output
+
+
+def test_recipe_comment_dispatches_only_to_a3(recipe_dispatch: Path, monkeypatch):
+    monkeypatch.setenv("TEST_CASES", "pilot")
+    resolver.cmd_dispatch(None)
+    assert recipe_dispatch.read_text(encoding="utf-8").splitlines() == [
+        "dispatch_a3=true",
+        "run_on_recipe=true",
+    ]
+
+
+@pytest.mark.parametrize("cases", ["all", "legacy", "pilot,legacy", ""])
+def test_recipe_comment_rejects_unconfigured_targets(recipe_dispatch: Path, monkeypatch, cases: str):
+    monkeypatch.setenv("TEST_CASES", cases)
+    with pytest.raises(SystemExit, match="Recipe-enabled A3 dual-node"):
+        resolver.cmd_dispatch(None)
+    assert not recipe_dispatch.exists()
