@@ -48,7 +48,6 @@ jobs:
       dispatch_a5: ${{ steps.resolve.outputs.dispatch_a5 }}
       vllm_ascend_ref: ${{ steps.resolve.outputs.vllm_ascend_ref }}
       aop_enabled: ${{ steps.resolve.outputs.aop_enabled }}
-      run_on_recipe: ${{ steps.resolve.outputs.run_on_recipe }}
       profile_options_json: ${{ steps.resolve.outputs.profile_options_json }}
       bisect_args_json: ${{ steps.resolve.outputs.bisect_args_json }}
       command: ${{ steps.resolve.outputs.command }}
@@ -246,7 +245,6 @@ jobs:
           AOP_ENABLED="false"
           PROFILE_OPTIONS_JSON='{}'
           IS_A3_560T="false"
-          RUN_ON_RECIPE="false"
           IS_PRESMOKE_IMAGE="false"
           PUBLISH="false"
           NEXT_IS_BRANCH=0
@@ -346,8 +344,6 @@ jobs:
               AOP_ENABLED="true"
             elif [ "$WORD" = "--a3-560t" ]; then
               IS_A3_560T="true"
-            elif [ "$WORD" = "--recipe" ]; then
-              RUN_ON_RECIPE="true"
             elif [ "$WORD" = "--presmoke" ]; then
               IS_PRESMOKE_IMAGE="true"
             elif [ "$WORD" = "--profile" ]; then
@@ -408,11 +404,6 @@ jobs:
           fi
           if [ "$IS_PRESMOKE_IMAGE" = "true" ] && [ "$COMMAND" != "nightly" ]; then
             echo "ERROR: --presmoke is supported only by the /nightly command (use /presmoke to build the image)"
-            exit 1
-          fi
-          if [ "$RUN_ON_RECIPE" = "true" ] &&
-             { [ "$COMMAND" != "nightly" ] || [ "$IS_A3_560T" = "true" ] || [ "$TEST_CASES" = "all" ]; }; then
-            echo "ERROR: --recipe requires /nightly with explicit Recipe-enabled A3 dual-node test names"
             exit 1
           fi
           if [ "$PUBLISH" = "true" ] && [ "$COMMAND" != "presmoke" ]; then
@@ -564,7 +555,6 @@ jobs:
           export WEEKLY_MATRIX
           export TEST_CASES
           export IS_A3_560T
-          export RUN_ON_RECIPE
 
           python3 .github/workflows/scripts/resolve_nightly_tests.py --mode=dispatch
 
@@ -667,7 +657,6 @@ jobs:
       DOWNLOAD_PATH: ${{ needs.authorize.outputs.download_path }}
       PROFILE_OPTIONS_JSON: ${{ needs.authorize.outputs.profile_options_json }}
       VLLM_REF: ${{ needs.authorize.outputs.vllm_ref }}
-      RUN_ON_RECIPE: ${{ needs.authorize.outputs.run_on_recipe }}
     steps:
       - name: Install system dependencies
         run: |
@@ -739,9 +728,6 @@ jobs:
                 -f vllm_ref="$VLLM_REF"
                 -f bisect_args_json="$BISECT_ARGS_JSON"
               )
-              if [ "$TARGET" = "a3" ] && [ "$RUN_ON_RECIPE" = "true" ]; then
-                ARGS+=(-f run_on_recipe=true)
-              fi
               ;;
             310p)
               ARGS=(
