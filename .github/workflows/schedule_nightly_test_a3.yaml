@@ -59,8 +59,13 @@ on:
         required: false
         default: ''
         type: string
+      benchmark_ref:
+        description: 'Benchmark PR ref for the matrix and single-node test source'
+        required: false
+        default: ''
+        type: string
       vllm_ascend_ref:
-        description: 'PR commit SHA for PR-triggered tests'
+        description: 'vllm-ascend upstream ref for PR-linked multi-node source checkout'
         required: false
         default: ''
         type: string
@@ -234,10 +239,13 @@ jobs:
           ref: ${{ inputs.vllm_ascend_branch }}
 
       - name: Checkout PR code
-        if: github.event_name == 'workflow_dispatch' && inputs.vllm_ascend_ref != ''
+        id: checkout-pr
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          (inputs.benchmark_ref != '' || (github.repository == 'vllm-project/vllm-ascend' && inputs.vllm_ascend_ref != ''))
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.vllm_ascend_ref }}
+          ref: ${{ inputs.benchmark_ref || (github.repository == 'vllm-project/vllm-ascend' && inputs.vllm_ascend_ref) }}
           sparse-checkout: .github/workflows/configs/
           path: ./pr
 
@@ -265,7 +273,7 @@ jobs:
       - name: Read A3 test matrix config
         id: set-matrix
         env:
-          MATRIX_FILE: ${{ github.event_name == 'workflow_dispatch' && inputs.vllm_ascend_ref != '' && './pr/.github/workflows/configs/nightly_config.yaml' || '.github/workflows/configs/nightly_config.yaml' }}
+          MATRIX_FILE: ${{ steps.checkout-pr.outcome == 'success' && './pr/.github/workflows/configs/nightly_config.yaml' || '.github/workflows/configs/nightly_config.yaml' }}
           MATRIX_OUTPUTS: '{"multi_node":"a3.multi_node.test_config","double_node":"a3.double_node.test_config","single_node":"a3.single_node.test_config","multi_card":"a3.multi_card.test_config"}'
         run: |
           python3 -m pip install pyyaml -q
@@ -314,7 +322,7 @@ jobs:
       config_base_path: ${{ matrix.test_config.config_base_path }}
       tests: ${{ matrix.test_config.tests }}
       name: ${{ matrix.test_config.name }}
-      vllm_ascend_ref: ${{ inputs.vllm_ascend_ref || needs.parse-trigger.outputs.ref }}
+      vllm_ascend_ref: ${{ inputs.vllm_ascend_ref }}
       vllm_ref: ${{ inputs.vllm_ref || '' }}
       aop_multi_enabled: ${{ inputs.aop_enabled }}
       testcase_timeout: 120
@@ -373,7 +381,7 @@ jobs:
       run_on_recipe: ${{ needs.setup-vars.outputs.run_on_recipe == 'true' && matrix.test_config['run-on-recipe'] == true }}
       tests: ${{ matrix.test_config.tests }}
       name: ${{ format('{0}{1}', matrix.test_config.name, needs.setup-vars.outputs.run_on_recipe == 'true' && matrix.test_config['run-on-recipe'] == true && '-Recipe' || '') }}
-      vllm_ascend_ref: ${{ inputs.vllm_ascend_ref || needs.parse-trigger.outputs.ref }}
+      vllm_ascend_ref: ${{ inputs.vllm_ascend_ref }}
       vllm_ref: ${{ inputs.vllm_ref || '' }}
       aop_multi_enabled: ${{ inputs.aop_enabled && !(needs.setup-vars.outputs.run_on_recipe == 'true' && matrix.test_config['run-on-recipe'] == true) }}
       testcase_timeout: 120
@@ -440,7 +448,7 @@ jobs:
         }}
       request_id: ${{ inputs.request_id || '' }}
       download_path: ${{ inputs.download_path }}
-      vllm_ascend_ref: ${{ inputs.vllm_ascend_ref || '' }}
+      vllm_ascend_ref: ${{ inputs.benchmark_ref || inputs.vllm_ascend_ref }}
       vllm_ref: ${{ inputs.vllm_ref || '' }}
       aop_single_enabled: ${{ inputs.aop_enabled }}
       profile_options_json: ${{ needs.setup-vars.outputs.profile_options }}
@@ -495,7 +503,7 @@ jobs:
         }}
       request_id: ${{ inputs.request_id || '' }}
       download_path: ${{ inputs.download_path }}
-      vllm_ascend_ref: ${{ inputs.vllm_ascend_ref || '' }}
+      vllm_ascend_ref: ${{ inputs.benchmark_ref || inputs.vllm_ascend_ref }}
       vllm_ref: ${{ inputs.vllm_ref || '' }}
       aop_single_enabled: ${{ inputs.aop_enabled }}
       profile_options_json: ${{ needs.setup-vars.outputs.profile_options }}

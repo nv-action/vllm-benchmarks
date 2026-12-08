@@ -57,7 +57,7 @@ on:
         required: false
         default: main
         type: string
-        description: used for pr level tests
+        description: PR-linked upstream source ref; pass an empty string to keep the image-baked source
       vllm_ref:
         required: false
         default: ''
@@ -343,7 +343,7 @@ jobs:
               echo "Preparing multi-node launch path: SIT (config=$config_base_path/$config_file_path)"
           fi
           fail_tag="FAIL_TAG_${{ inputs.config_file_path }}"
-          is_pr_test="${{ inputs.request_id != '' }}"
+          is_pr_test="${{ inputs.request_id != '' && inputs.vllm_ascend_ref != '' }}"
           # All multi-node LWS pods are queued by the unified FIFO scheduler.
           scheduler_name="npu-scheduler"
           vllm_ascend_ref="${{ inputs.vllm_ascend_ref }}"
