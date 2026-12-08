@@ -1,3 +1,4 @@
+# Recipe validation: /nightly DeepSeek-V4.1-Flash-A5-PD
 test_name: "DeepSeek-V4.1-Flash-A5-PD"
 model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 num_nodes: 2
