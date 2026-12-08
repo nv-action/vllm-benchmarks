@@ -40,6 +40,10 @@ on:
         required: false
         default: 'all'
         type: string
+      run_on_recipe:
+        description: 'Run the published Recipe for the A3 dual-node PD pilot'
+        type: boolean
+        default: false
       request_id:
         description: 'Unique request ID from the triggering workflow for run identification'
         required: false
@@ -360,11 +364,12 @@ jobs:
       size: ${{ matrix.test_config.size }}
       config_file_path: ${{ matrix.test_config.config_file_path }}
       config_base_path: ${{ matrix.test_config.config_base_path }}
+      run_on_recipe: ${{ inputs.run_on_recipe && matrix.test_config.run_on_recipe == true }}
       tests: ${{ matrix.test_config.tests }}
-      name: ${{ matrix.test_config.name }}
+      name: ${{ format('{0}{1}', matrix.test_config.name, inputs.run_on_recipe && matrix.test_config.run_on_recipe == true && '-Recipe' || '') }}
       vllm_ascend_ref: ${{ inputs.vllm_ascend_ref || needs.parse-trigger.outputs.ref }}
       vllm_ref: ${{ inputs.vllm_ref || '' }}
-      aop_multi_enabled: ${{ inputs.aop_enabled }}
+      aop_multi_enabled: ${{ inputs.aop_enabled && !(inputs.run_on_recipe && matrix.test_config.run_on_recipe == true) }}
       testcase_timeout: 120
       job_timeout: 360
       profile_options_json: ${{ needs.setup-vars.outputs.profile_options }}

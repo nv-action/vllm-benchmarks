@@ -1,14 +1,8 @@
-"""Render an official Recipe into a temporary SIT config.
-
-Only single-node serving is validated today. Multi-node and PD layouts need a
-different SIT shape (for example ``pd_server_cmds``), so they are registered as
-separate entries in ``DEPLOY_RENDERERS`` when their validation lands.
-"""
+"""Render a published single-node or dual-node PD Recipe into a temporary SIT config."""
 
 import argparse
 import json
 import os
-import re
 import sys
 from collections.abc import Callable
 from hashlib import sha256
@@ -17,6 +11,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
+import regex as re
 import yaml
 
 RECIPE_SITE = "https://recipes.vllm.ai"
@@ -31,6 +26,8 @@ ENV_REFERENCE_PATTERN = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_
 
 def recipe_url(recipe: dict[str, Any]) -> str:
     model = quote(recipe["hf_id"], safe="/")
+    if recipe.get("deploy_type") == "pd_cluster":
+        return f"{RECIPE_SITE}/{model}/presets/{quote(recipe['preset'], safe='')}.json"
     query = urlencode(
         {
             "hardware": recipe["hardware"],
@@ -78,7 +75,7 @@ def recipe_envs(recipe_env: dict[str, str]) -> dict[str, str]:
     return {**expand_env_references(recipe_env), "SERVER_PORT": "DEFAULT_PORT"}
 
 
-def validate_launch(recipe: dict[str, Any], render: dict[str, Any]) -> tuple[list[str], dict[str, str]]:
+def serve_launch(render: dict[str, Any]) -> tuple[list[str], dict[str, str]]:
     argv = render["argv"]
     env = render["env"]
     if (
@@ -91,13 +88,15 @@ def validate_launch(recipe: dict[str, Any], render: dict[str, Any]) -> tuple[lis
     ):
         raise ValueError("Recipe response must contain a vllm serve argv and string environment")
 
-    # A hosted render can change independently of this checkout. Only run the
-    # reviewed argv and environment on the self-hosted Nightly runner.
-    launch = json.dumps({"argv": argv, "env": env}, sort_keys=True, separators=(",", ":"))
-    digest = sha256(launch.encode()).hexdigest()
-    if digest != recipe["launch_sha256"]:
-        raise ValueError(f"Recipe launch digest changed to {digest}")
     return argv, env
+
+
+def check_launch_digest(expected: str, launch: dict[str, Any]) -> None:
+    # Only run the reviewed launch on the self-hosted Nightly runner.
+    encoded = json.dumps(launch, sort_keys=True, separators=(",", ":")).encode()
+    digest = sha256(encoded).hexdigest()
+    if digest != expected:
+        raise ValueError(f"Recipe launch digest changed to {digest}")
 
 
 def render_single_node(config: dict[str, Any], render: dict[str, Any]) -> dict[str, Any]:
@@ -113,7 +112,8 @@ def render_single_node(config: dict[str, Any], render: dict[str, Any]) -> dict[s
     ):
         raise ValueError("Recipe selection differs from the requested single-node configuration")
 
-    argv, env = validate_launch(recipe, render)
+    argv, env = serve_launch(render)
+    check_launch_digest(recipe["launch_sha256"], {"argv": argv, "env": env})
     cases = []
     for case in config["test_cases"]:
         if case.get("service_mode", "openai") != "openai" or case["model"] != argv[2]:
@@ -132,10 +132,107 @@ def render_single_node(config: dict[str, Any], render: dict[str, Any]) -> dict[s
     return {**config, "test_cases": cases}
 
 
-# Extension point: multi-node and PD recipes should add a renderer here that
-# emits their own SIT fields instead of being approximated as single-node.
+def pd_flag(argv: list[str], flag: str, default: str | None = None) -> str:
+    for index, arg in enumerate(argv):
+        if arg == flag and index + 1 < len(argv) and not argv[index + 1].startswith("--"):
+            return argv[index + 1]
+        if arg.startswith(f"{flag}="):
+            return arg.split("=", 1)[1]
+    if default is None:
+        raise ValueError(f"PD Recipe is missing {flag}")
+    return default
+
+
+def render_pd_cluster(config: dict[str, Any], render: dict[str, Any]) -> dict[str, Any]:
+    recipe = config["recipe"]
+    if any(render.get(key) != recipe[key] for key in ("hardware", "variant", "preset")):
+        raise ValueError("Recipe selection differs from the requested PD preset")
+    if render.get("strategy") != "pd_cluster":
+        raise ValueError("Recipe selection is missing the pd_cluster strategy")
+    routing = config["routing"]
+    if (
+        config.get("dp_load_balancing") != "external"
+        or routing["type"] != "disaggregated_prefill"
+        or config["num_nodes"] != 2
+        or sorted(routing["groups"]["prefiller"] + routing["groups"]["decoder"]) != [0, 1]
+        or any(len(routing["groups"][role]) != 1 for role in ("prefiller", "decoder"))
+    ):
+        raise ValueError("PD Recipe Nightly requires external DP with one Prefill and one Decode node")
+
+    role_indices = {
+        "prefill": routing["groups"]["prefiller"][0],
+        "decode": routing["groups"]["decoder"][0],
+    }
+    launch = {"docker_image": render["docker_image"]}
+    for role in role_indices:
+        pool = render[role]
+        if pool["nodes"] != 1 or len(pool["node_commands"]) != 1 or pool["node_commands"][0]["node_rank"] != 0:
+            raise ValueError(f"PD Recipe must contain one node command for {role}")
+        argv, env = serve_launch(pool["node_commands"][0])
+        launch[role] = {"argv": argv, "env": env}
+    check_launch_digest(recipe["launch_sha256"], launch)
+
+    placeholders = {
+        "$PREFILL_NODE_1": f"${{NODE_{role_indices['prefill']}_IP}}",
+        "$DECODE_NODE_1": f"${{NODE_{role_indices['decode']}_IP}}",
+        "$IFACE_NAME": "$NIC_NAME",
+    }
+    nodes = config["config"].copy()
+    templates = config["templates"].copy()
+    for role, index in role_indices.items():
+        argv, env = launch[role]["argv"], launch[role]["env"]
+        expected_address = f"${role.upper()}_NODE_1"
+        if (
+            argv[2] != config["model"]
+            or pd_flag(argv, "--data-parallel-address") != expected_address
+            or "--data-parallel-multi-port-external-lb" not in argv
+            or any(arg == "--data-parallel-rank" or arg.startswith("--data-parallel-rank=") for arg in argv)
+        ):
+            raise ValueError(f"PD Recipe launch does not match the SIT checkpoint or multi-port mode for {role}")
+        nodes[index] = {
+            "node_index": index,
+            "port_start": int(pd_flag(argv, "--port")),
+            "dp_rpc_port": int(pd_flag(argv, "--data-parallel-rpc-port")),
+            "dp_size": int(pd_flag(argv, "--data-parallel-size")),
+            "dp_size_local": int(pd_flag(argv, "--data-parallel-size-local")),
+            "dp_rank_start": int(pd_flag(argv, "--data-parallel-start-rank", "0")),
+            "tp_size": int(pd_flag(argv, "--tensor-parallel-size", "1")),
+            "cp_size": int(pd_flag(argv, "--prefill-context-parallel-size", "1")),
+            "pp_size": int(pd_flag(argv, "--pipeline-parallel-size", "1")),
+            "dp_address": placeholders[expected_address],
+        }
+        sit_env = {
+            key: value
+            for key, value in templates[index]["envs"].items()
+            if key.lower() in {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "ld_library_path"}
+        }
+        templates[index] = {
+            "node_index": index,
+            "envs": {
+                **sit_env,
+                **{key: placeholders.get(value, value) for key, value in env.items()},
+                "ASCEND_RT_VISIBLE_DEVICES": "${VISIBLE_DEVICES}",
+            },
+            "server_cmd_template": [placeholders.get(arg, arg) for arg in argv[3:]],
+        }
+
+    smoke = recipe["smoke_benchmark"]
+    return {
+        **config,
+        "test_name": f"{config['test_name']}-Recipe",
+        "data_parallel_multi_port": True,
+        "config": nodes,
+        "templates": templates,
+        "benchmarks": {smoke: config["benchmarks"][smoke]},
+        "test_content": ["chat_completion"],
+        "chat_prompts": ["Reply with a short greeting."],
+        "api_keyword_args": {"max_tokens": 2048},
+    }
+
+
 DEPLOY_RENDERERS: dict[str, Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]] = {
     "single_node": render_single_node,
+    "pd_cluster": render_pd_cluster,
 }
 
 
@@ -180,8 +277,13 @@ def main() -> int:
         print(f"Rendering Nightly Recipe from {url}", flush=True)
         with urlopen(url, timeout=RENDER_TIMEOUT_SECONDS) as response:
             render = json.load(response)
+        if config["recipe"].get("deploy_type") == "pd_cluster":
+            render = render["points"]["default"]
         effective = apply_render(config, render)
-        print_recipe_banner(url, render, effective["test_cases"][0])
+        if render["deploy_type"] == "pd_cluster":
+            print(f"RECIPE NIGHTLY: {effective['test_name']} ({render['docker_image']})", flush=True)
+        else:
+            print_recipe_banner(url, render, effective["test_cases"][0])
         args.output.write_text(yaml.safe_dump(effective, sort_keys=False), encoding="utf-8")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as error:
         print(f"Recipe preparation failed: {error}", file=sys.stderr)
