@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import re
 import sys
 from collections.abc import Callable
 from hashlib import sha256
@@ -12,6 +11,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
+import regex as re
 import yaml
 
 RECIPE_SITE = "https://recipes.vllm.ai"
