@@ -279,6 +279,9 @@ a5:
         os: linux-aarch64-a5-8
         config_file_path: qwen3.6-27B-w8a8c8-A5.yaml
         config_base_path: tests/SIT/cases/models/configs/Qwen
+        # Render the published Recipe launch config. Trigger with:
+        # /nightly qwen3.6-27B-w8a8c8-A5
+        run-on-recipe: true
       - name: qwen3.6-35B-W4A8-A5
         os: linux-aarch64-a5-8
         config_file_path: qwen3.6-35B-W4A8-A5.yaml
