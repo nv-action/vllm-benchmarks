@@ -6,8 +6,14 @@ import os
 import unittest
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import patch
+
+import yaml
+
+from tests.e2e.common.multi_node.external_dp import runtime
+from tests.e2e.common.multi_node.external_dp.external_dp_config import ExternalDPConfigLoader, RankResolver
 
 HELPER = Path(__file__).resolve().parents[3] / ".github/workflows/scripts/nightly_recipe.py"
 SPEC = importlib.util.spec_from_file_location("nightly_recipe", HELPER)
@@ -117,3 +123,123 @@ class TestNightlyRecipe(unittest.TestCase):
         with patch.dict(os.environ, {"SOME_PATH": "/opt/x"}):
             envs = nightly_recipe.recipe_envs({"SOME_OTHER": "$SOME_PATH/lib"})
         self.assertEqual(envs["SOME_OTHER"], "$SOME_PATH/lib")
+
+
+class TestNightlyPDRecipe(unittest.TestCase):
+    def setUp(self) -> None:
+        self.config: dict[str, Any] = {
+            "test_name": "legacy",
+            "model": "org/checkpoint",
+            "num_nodes": 2,
+            "npu_per_node": 16,
+            "dp_load_balancing": "external",
+            "routing": {"type": "disaggregated_prefill", "groups": {"prefiller": [0], "decoder": [1]}},
+            "config": [{"node_index": 0}, {"node_index": 1}],
+            "templates": [
+                {"node_index": 0, "envs": {"HCCL_BUFFSIZE": "old", "NO_PROXY": "localhost"}},
+                {"node_index": 1, "envs": {}},
+            ],
+            "benchmarks": {"warmup": {"baseline": 0}, "legacy-load": {"baseline": 500}},
+            "recipe": {
+                "hf_id": "org/model",
+                "hardware": "ascend_910c",
+                "variant": "ascend_w4a8",
+                "deploy_type": "pd_cluster",
+                "preset": "a3_pd",
+                "smoke_benchmark": "warmup",
+            },
+        }
+        self.render: dict[str, Any] = {
+            "hardware": "ascend_910c",
+            "variant": "ascend_w4a8",
+            "deploy_type": "pd_cluster",
+            "strategy": "pd_cluster",
+            "preset": "a3_pd",
+            "docker_image": "quay.io/ascend/vllm-ascend:v0.34.0rc1-a3",
+        }
+        launch: dict[str, Any] = {"docker_image": self.render["docker_image"]}
+        for role, dp, cp, hcco in [("prefill", "4", "4", "1024"), ("decode", "16", "1", "4096")]:
+            node = {
+                "argv": [
+                    "vllm",
+                    "serve",
+                    "org/checkpoint",
+                    "--data-parallel-multi-port-external-lb",
+                    "--data-parallel-address",
+                    f"${role.upper()}_NODE_1",
+                    "--port",
+                    "7100",
+                    "--data-parallel-rpc-port",
+                    "12321",
+                    "--data-parallel-size",
+                    dp,
+                    "--data-parallel-size-local",
+                    dp,
+                    "--data-parallel-start-rank",
+                    "0",
+                    "--tensor-parallel-size",
+                    "1",
+                    "--prefill-context-parallel-size",
+                    cp,
+                ],
+                "env": {"HCCL_BUFFSIZE": hcco, "HCCL_SOCKET_IFNAME": "$IFACE_NAME"},
+            }
+            self.render[role] = {"nodes": 1, "node_commands": [{"node_rank": 0, **node}]}
+            launch[role] = node
+        encoded = json.dumps(launch, sort_keys=True, separators=(",", ":")).encode()
+        self.config["recipe"]["launch_sha256"] = sha256(encoded).hexdigest()
+
+    def test_recipe_commands_drive_topology_without_replacing_routing(self) -> None:
+        result = nightly_recipe.apply_render(self.config, self.render)
+        self.assertTrue(result["data_parallel_multi_port"])
+        self.assertEqual(result["routing"], self.config["routing"])
+        self.assertEqual(
+            [(n["dp_size_local"], n["tp_size"], n["cp_size"]) for n in result["config"]], [(4, 1, 4), (16, 1, 1)]
+        )
+        self.assertEqual([t["envs"]["HCCL_BUFFSIZE"] for t in result["templates"]], ["1024", "4096"])
+        self.assertEqual(result["templates"][0]["envs"]["NO_PROXY"], "localhost")
+        self.assertEqual(result["templates"][1]["envs"]["ASCEND_RT_VISIBLE_DEVICES"], "${VISIBLE_DEVICES}")
+        self.assertIn("${NODE_1_IP}", result["templates"][1]["server_cmd_template"])
+        self.assertEqual(result["benchmarks"], {"warmup": {"baseline": 0}})
+        self.assertEqual(result["test_content"], ["chat_completion"])
+        self.assertEqual(
+            nightly_recipe.recipe_url(self.config["recipe"]), "https://recipes.vllm.ai/org/model/presets/a3_pd.json"
+        )
+
+    def test_changed_decode_environment_rejects_the_entire_preset(self) -> None:
+        self.render["decode"]["node_commands"][0]["env"]["HCCL_BUFFSIZE"] = "512"
+        with self.assertRaisesRegex(ValueError, "digest"):
+            nightly_recipe.apply_render(self.config, self.render)
+
+    def test_each_pod_starts_one_process_but_proxy_keeps_all_endpoints(self) -> None:
+        effective = nightly_recipe.apply_render(self.config, self.render)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "case.yaml"
+            path.write_text(yaml.safe_dump(effective), encoding="utf-8")
+            config = ExternalDPConfigLoader.from_yaml(str(path), cluster_ips=["192.0.2.10", "192.0.2.11"])
+            ranks = RankResolver(config).resolve()
+
+            proxy = runtime.build_proxy_server_cmd(config, ranks)
+            p_ports = proxy.index("--prefiller-ports")
+            d_hosts = proxy.index("--decoder-hosts")
+            d_ports = proxy.index("--decoder-ports")
+            self.assertEqual(proxy[p_ports + 1 : d_hosts], ["7100", "7101", "7102", "7103"])
+            self.assertEqual(proxy[d_ports + 1 :], [str(port) for port in range(7100, 7116)])
+
+            for index, count, buffer_size, address in [(0, 4, "1024", "192.0.2.10"), (1, 16, "4096", "192.0.2.11")]:
+                with (
+                    patch.object(runtime, "get_net_interface", return_value="eth0"),
+                    patch.object(runtime, "start_logged_process") as start,
+                    patch.object(runtime, "wait_ranks_ready") as ready,
+                ):
+                    manager = runtime.ExternalDPServerManager(
+                        config=config, ranks=ranks, current_node_index=index, log_root=Path(directory)
+                    )
+                    manager.start_current_node()
+                launch = [call.args for call in start.call_args_list]
+                self.assertEqual(len(launch), 1)
+                cmd, env, _ = launch[0]
+                self.assertIn(address, cmd)
+                self.assertEqual(env["HCCL_BUFFSIZE"], buffer_size)
+                self.assertEqual(env["ASCEND_RT_VISIBLE_DEVICES"], ",".join(str(device) for device in range(16)))
+                self.assertEqual(len(ready.call_args.args[0]), count)
