@@ -231,6 +231,7 @@ class TestNightlyPDRecipe(unittest.TestCase):
                     patch.object(runtime, "get_net_interface", return_value="eth0"),
                     patch.object(runtime, "start_logged_process") as start,
                     patch.object(runtime, "wait_ranks_ready") as ready,
+                    self.assertLogs(runtime.logger, level="INFO") as logs,
                 ):
                     manager = runtime.ExternalDPServerManager(
                         config=config, ranks=ranks, current_node_index=index, log_root=Path(directory)
@@ -243,3 +244,10 @@ class TestNightlyPDRecipe(unittest.TestCase):
                 self.assertEqual(env["HCCL_BUFFSIZE"], buffer_size)
                 self.assertEqual(env["ASCEND_RT_VISIBLE_DEVICES"], ",".join(str(device) for device in range(16)))
                 self.assertEqual(len(ready.call_args.args[0]), count)
+                role = "prefiller" if index == 0 else "decoder"
+                display_cmd = runtime.format_server_cmd(cmd, env)
+                command_logs = [record.getMessage() for record in logs.records if "vllm serve" in record.getMessage()]
+                self.assertEqual(
+                    command_logs,
+                    [f"External DP server command node={index} role={role} rank=0: {display_cmd}"],
+                )
