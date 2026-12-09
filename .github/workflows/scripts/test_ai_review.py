@@ -2,7 +2,6 @@
 """Local tests for the AI Review workflow. Run with pytest -q .github/workflows/scripts/test_ai_review.py."""
 
 import json
-import shlex
 import shutil
 import subprocess
 import sys
@@ -12,19 +11,17 @@ from unittest.mock import Mock
 
 import ai_review as ai
 import pytest
-import regex as re
+import yaml
 
 
 def result(**changes):
     payload = dict(
         summary="Review complete.",
-        unfinished_work=[],
-        coverage_complete=True,
-        requires_human=False,
         findings=[],
         updates=[],
+        responses=[],
     )
-    return json.dumps(payload | changes)
+    return payload | changes
 
 
 def finding(line=1, severity="MUST-FIX"):
@@ -37,14 +34,6 @@ def finding(line=1, severity="MUST-FIX"):
         body="Indexing the first item raises IndexError on empty input.",
         suggestion="Return early when the input is empty.",
     )
-
-
-def prompt_section(prompt, heading):
-    return prompt.split(f"### {heading}\n", 1)[1].split("\n### ", 1)[0]
-
-
-def prompt_findings(prompt, heading):
-    return json.loads(next(line[2:] for line in prompt_section(prompt, heading).splitlines() if line.startswith("> [")))
 
 
 @pytest.fixture(scope="session")
@@ -65,29 +54,53 @@ def history(tmp_path_factory):
     git("config", "user.name", "Local Test")
     git("config", "user.email", "test@example.invalid")
     git("config", "commit.gpgsign", "false")
-    common = commit("README.md", "Run the installer.\n")
+    upstream = commit("README.md", "Run the installer.\n")
+    commit("AGENTS.md", "Development notes at the reviewed revision.\n")
+    (repo / ".github").mkdir()
+    commit(".github/vllm-main-verified.commit", upstream + "\n")
+    common = commit(".github/vllm-release-tag.commit", "v0.test\n")
     git("checkout", "-qb", "feature")
-    commit("feature.py", "first_change = 1\nsecond_item = 2\nthird_item = 3\n")
+    commit("feature.py", "def first():\n    return 1\n")
     head = commit("second.py", "second_change = 2\n")
     next_head = commit("third.py", "followup_change = 3\n")
-    docs_head = commit("README.md", "Run the installer with --unknown-flag.\n")
-    git("revert", "--no-edit", docs_head)
-    withdrawn_head = git("rev-parse", "HEAD")
     git("checkout", "-q", "main")
     base = commit("base_only.py", "base_only_change = 3\n")
+    git("checkout", "-qb", "rebased", base)
+    git("cherry-pick", f"{common}..{head}")
+    rebased = git("rev-parse", "HEAD")
+    rebased_update = commit("second.py", "second_change = 4\n")
+    git("checkout", "-qb", "overlap", head)
+    overlap = commit("base_only.py", "resolved_value = 4\n")
+    git("checkout", "-qb", "overlap-rebased", rebased)
+    overlap_rebased = commit("base_only.py", "resolved_value = 4\n")
+    git("checkout", "-qb", "squashed", common)
+    git("merge", "--squash", head)
+    git("commit", "-qm", "Squash changes without modifying the tree")
+    squashed = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
     git("remote", "add", "origin", str(repo))
 
     kb = repo / ".github/agent-review"
     shutil.copytree(Path(__file__).resolve().parents[2] / "agent-review", kb)
     (kb / "allowlist.txt").write_text("maintainer  # pilot reviewer\npilot-triager\n")
+    (repo / "AGENTS.md").write_text("Development notes from the trusted checkout.\n")
+    git("add", ".github/agent-review", "AGENTS.md")
+    git("commit", "-qm", "Add trusted review instructions")
+    kb_commit = git("rev-parse", "HEAD")
+    commit("README.md", "Run the updated installer.\n")
     return SimpleNamespace(
         repo=repo,
         common=common,
+        kb_commit=kb_commit,
+        upstream=upstream,
+        rebased=rebased,
+        rebased_update=rebased_update,
+        overlap=overlap,
+        overlap_rebased=overlap_rebased,
+        squashed=squashed,
         base=base,
         head=head,
         next_head=next_head,
-        docs_head=docs_head,
-        withdrawn_head=withdrawn_head,
     )
 
 
@@ -95,7 +108,10 @@ class PullRequest:
     """GitHub records shared across CLI phases. IDs distinguish users, summaries and inline findings."""
 
     def __init__(self, history):
+        self.upstream = history.upstream
         self.pull = dict(
+            number=7,
+            node_id="PR_7",
             title="Change two features",
             body=None,
             state="open",
@@ -106,12 +122,36 @@ class PullRequest:
         self.labels = {"ai-review"}
         self.comments = {}
         self.inline = {}
+        self.next_issue_id = 100
+        self.next_inline_id = 500
+        self.writes = []
         self.statuses = []
+        self.resolved = []
+        self.deleted_reviews = []
 
     def post(self, body, user_id=1):
-        number = 100 + len(self.comments)
-        self.comments[number] = dict(id=number, body=body, user={"id": user_id})
+        number = self.next_issue_id
+        self.next_issue_id += 1
+        self.comments[number] = self.comment_record(number, body, user_id, "issuecomment-")
         return self.comments[number]
+
+    @staticmethod
+    def comment_record(number, body, user_id, anchor):
+        return {
+            "id": number,
+            "body": body,
+            "user": {"id": user_id, "login": "publisher" if user_id == 1 else "developer", "type": "User"},
+            "html_url": f"https://github.com/example/project/pull/7#{anchor}{number}",
+            "created_at": "2026-01-01T12:00:00Z",
+            "updated_at": "2026-01-01T12:00:00Z",
+        }
+
+    def review_comment(self, body, *, user_id=1, **fields):
+        number = self.next_inline_id
+        self.next_inline_id += 1
+        comment = self.comment_record(number, body, user_id, "discussion_r") | fields
+        self.inline[number] = comment | {"node_id": f"comment-{number}"}
+        return self.inline[number]
 
     def command(self, body="/ai-review", actor="maintainer", kind="User"):
         comment = self.post(body, user_id=2)
@@ -123,40 +163,73 @@ class PullRequest:
         )
 
     def summaries(self):
-        return [c for c in self.comments.values() if c["user"]["id"] == 1 and c["body"].startswith(ai.STATE_MARKER)]
+        return [c for c in self.comments.values() if c["user"]["id"] == 1 and c["body"].startswith(ai.SUMMARY_MARKER)]
 
     def visible_summary(self):
-        [comment] = self.summaries()
-        return comment["body"].split(ai.STATE_DATA_MARKER)[0]
+        return self.summaries()[-1]["body"].split(ai.STATE_DATA_MARKER)[0]
 
     def state(self):
-        [comment] = self.summaries()
-        data = comment["body"].split(ai.STATE_DATA_MARKER)[-1].removesuffix("\n-->")
+        data = self.summaries()[-1]["body"].split(ai.STATE_DATA_MARKER)[-1].removesuffix("\n-->")
         return json.loads(data)
 
-    def seed(self, **fields):
-        state = ai.State(base=self.pull["base"]["sha"], head=self.pull["head"]["sha"], **fields)
-        return self.post(state.render_summary())
-
-    def api(self, endpoint, *args, payload=None, anchor_fallback=False):
-        path = endpoint.removeprefix("repos/:owner/:repo/")
+    def api(self, endpoint, *args, payload=None):
+        path = endpoint.removeprefix("repos/example/project/")
+        if payload is not None and "body" in payload:
+            self.writes.append(path)
+        if path == "repos/vllm-project/vllm/commits/v0.test":
+            return {"sha": self.upstream}
+        if path == "graphql":
+            values = payload["variables"]["input"]
+            name = payload["query"].split("{ ", 1)[1].split("(", 1)[0]
+            self.writes.append(name)
+            if name == "addPullRequestReview":
+                data = {"pullRequestReview": {"id": "review-1"}}
+            elif name == "addPullRequestReviewThread":
+                root = self.review_comment(values["body"])
+                data = {
+                    "thread": {
+                        "id": f"thread-{root['id']}",
+                        "comments": {
+                            "nodes": [
+                                {"fullDatabaseId": str(root["id"]), "url": root["html_url"], "body": root["body"]}
+                            ]
+                        },
+                    }
+                }
+            elif name == "submitPullRequestReview":
+                data = {"pullRequestReview": {"id": "review-1", "url": "review-url", "state": "COMMENTED"}}
+            elif name == "deletePullRequestReview":
+                self.deleted_reviews.append(values["pullRequestReviewId"])
+                data = {"clientMutationId": "deleted"}
+            elif name == "resolveReviewThread":
+                self.resolved.append(values["threadId"])
+                data = {"thread": {"id": values["threadId"]}}
+            else:
+                pytest.fail(f"Unexpected mutation: {name}")
+            return {"data": {name: data}}
         if path == "user":
             return {"id": 1}
         if path == "pulls/7":
             return self.pull | {"labels": [{"name": name} for name in self.labels]}
-        if path == "issues/7/comments?per_page=100":
+        if path in ("issues/7/comments?per_page=100", "pulls/7/comments?per_page=100"):
             assert args == ("--paginate", "--slurp")
-            comments = list(self.comments.values())
+            comments = list((self.comments if path.startswith("issues/") else self.inline).values())
             return [comments[i : i + 100] for i in range(0, len(comments), 100)]
         if path == "issues/7/comments":
             return self.post(payload["body"])
         if path == "pulls/7/comments":
-            number = 500 + len(self.inline)
-            self.inline[number] = payload | {"id": number}
-            return self.inline[number]
+            return self.review_comment(**payload)
+        if path.startswith("pulls/7/comments/") and path.endswith("/replies"):
+            parent = int(path.split("/")[-2])
+            assert parent in self.inline
+            return self.review_comment(payload["body"], in_reply_to_id=parent)
         if path.startswith(("issues/comments/", "pulls/comments/")):
             records = self.comments if path.startswith("issues/") else self.inline
-            record = records[int(path.split("/")[-1])]
+            cid = int(path.split("/")[-1])
+            if args == ("--method", "DELETE"):
+                del records[cid]
+                return None
+            record = records[cid]
             if payload is not None:
                 assert args == ("--method", "PATCH")
                 record.update(payload)
@@ -180,1112 +253,862 @@ def pr(history, monkeypatch):
 
 
 @pytest.fixture
-def agent(monkeypatch):
-    model = Mock(return_value=result())
-    monkeypatch.setattr(ai, "run_agent", model)
-    return model
+def phase(tmp_path, history, pr, monkeypatch):
+    """Run both workflow entry points with the event, outputs and artifact directory Actions would supply."""
+    event_path = tmp_path / "event.json"
+    outputs_path = tmp_path / "outputs"
+    for key, value in {
+        "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_REPOSITORY": "example/project",
+        "GITHUB_RUN_ID": "101",
+        "GITHUB_SHA": history.head,
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_WORKSPACE": str(history.repo),
+        "GITHUB_EVENT_PATH": str(event_path),
+        "GITHUB_OUTPUT": str(outputs_path),
+        "RUNNER_TEMP": str(tmp_path),
+    }.items():
+        monkeypatch.setenv(key, value)
 
-
-@pytest.fixture
-def phase(tmp_path, history, pr, agent, monkeypatch):
-    """Invoke the actual CLI entry point. Only the request file carries review inputs across phases."""
-    event_file = tmp_path / "event.json"
-    outputs = tmp_path / "outputs"
-    request = tmp_path / "request.json"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(outputs))
-    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
-    monkeypatch.setenv("GITHUB_REPOSITORY", "example/project")
-
-    def invoke(name, event=None, run_id="101"):
-        if event is not None:
-            event_file.write_text(json.dumps(event))
-            monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_file))
-            monkeypatch.setenv("GITHUB_EVENT_NAME", "issue_comment" if "comment" in event else "pull_request_target")
-            monkeypatch.setenv("GITHUB_RUN_ID", run_id)
+    def invoke(name, event, run_id=101):
+        monkeypatch.setenv("GITHUB_RUN_ID", str(run_id))
+        monkeypatch.setattr(sys, "argv", ["ai_review.py", name])
+        outputs_path.write_text("")
+        event_path.write_text(json.dumps(event))
+        ai.main()
+        if name == "authorize":
+            output = outputs_path.read_text()
+            if output:
+                request = json.loads(output.removeprefix("request="))
+                monkeypatch.setenv("AI_REVIEW_REQUEST", json.dumps(request))
+                return request
         else:
-            monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
-        outputs.write_text("")
-        monkeypatch.setattr(
-            sys, "argv", ["ai_review.py", name, "--workspace", str(history.repo), "--request", str(request)]
-        )
-        assert ai.main() == 0
-        return dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+            return tmp_path / "ai-review" / f"{run_id}-1"
 
     return invoke
 
 
-# --- Permissions and command feedback ---
+@pytest.fixture
+def agent(history, monkeypatch):
+    """Isolate Git and model execution in PR-state tests while exercising real publication."""
+
+    def context(repo, output, pull, state, interactions):
+        directory = output / "context"
+        directory.mkdir()
+        ai.dump_json(directory / "interactions.json", interactions)
+        head_dir = output.with_name(output.name + "-sources") / "head"
+        head_dir.mkdir(parents=True)
+        (head_dir / "feature.py").write_text("old = 1\n")
+        (directory / "raw.diff").write_text(
+            "diff --git a/feature.py b/feature.py\n+++ b/feature.py\n@@ -0,0 +1 @@\n+old = 1\n"
+        )
+        snapshot = {
+            "repo_base": pull["base"]["sha"],
+            "pr_base": history.common,
+            "pr_head": pull["head"]["sha"],
+            "knowledge_base_revision": history.head,
+            "doc_rule_revision": ai.DOC_RULE_REVISION,
+        }
+        return {
+            "snapshots": {"current": snapshot},
+            "repository": {"path": str(history.repo), "head_worktree": str(head_dir)},
+            "code": {"pr": {"raw_diff": "raw.diff", "changed_files": [{"path": "feature.py", "status": "A"}]}},
+            "knowledge_base": {"rule_index": []},
+        }
+
+    plan = {"pr_intent": "Test", "round_context": "Test", "focus_reply": "", "groups": [{"scope": "test"}]}
+    reporter = Mock(return_value=result())
+    monkeypatch.setattr(ai, "collect_context", context)
+    monkeypatch.setattr(ai, "run_preprocessor", Mock(return_value=plan))
+    monkeypatch.setattr(ai, "run_reviewers", Mock(return_value=("direct", [{"group_id": "G1"}])))
+    monkeypatch.setattr(ai, "run_reporter", reporter)
+    return reporter
+
+
+# --- Authorization, lightweight actions, restart and clean ---
 
 
 @pytest.mark.parametrize(
-    "body,actor,allowed,feedback",
+    "command,actor,kind,expected",
     [
-        ("/ai-review F001 fixed", "pilot-triager", True, "⏳ **Review requested**"),
-        ("/ai-review", "author", True, "⏳ **Review requested**"),
-        ("/ai-review", "writer", False, "🔒 **Permission denied**"),
-        ("/ai-review-stop", "author", False, "🔒 **Permission denied**"),
-        ("/ai-review-stop", "pilot-triager", True, "⏳ **Stop requested**"),
-        ("/ai-review-waive all intentional", "author", False, "🔒 **Permission denied**"),
-        ("/ai-review-waive all intentional", "pilot-triager", True, "⏳ **Waiver requested**"),
-        ("/ai-reviewer", "author", False, None),
+        ("/ai-review", "pilot-triager", "User", "/ai-review"),
+        ("/ai-review inspect 310P", "author", "User", "/ai-review"),
+        ("/ai-review", "unlisted", "User", None),
+        ("/ai-review-restart", "maintainer", "User", "/ai-review-restart"),
+        ("/ai-review-restart focus", "pilot-triager", "User", "/ai-review-restart"),
+        ("/ai-review-restart", "author", "User", None),
+        ("/ai-review-restart", "maintainer", "Bot", None),
+        ("/ai-review-waive F001 reason", "maintainer", "User", None),  # handled inline in authorize
+        ("/ai-review-clean", "maintainer", "User", None),  # handled inline in authorize
+        ("/ai-review-stop", "maintainer", "User", None),
+        ("/ai-reviewer", "maintainer", "User", None),
     ],
 )
-def test_command_permissions(pr, phase, body, actor, allowed, feedback):
-    pr.seed(round=1, total=1)
-    event = pr.command(body, actor)
-    assert phase("authorize", event) == ({"authorized": "true"} if allowed else {})
-    comment = pr.comments[event["comment"]["id"]]
-    if feedback is None:
-        assert comment["body"] == body
-    else:
-        original, response = comment["body"].split("\n\n---\n")
-        assert original == body and len(response.splitlines()) == 1
-        assert response.startswith(f"[🤖 AI review bot]: {feedback} · ")
-    if allowed:
-        assert "[View run](https://github.com/example/project/actions/runs/101)" in comment["body"]
-    elif feedback:
-        assert "allowlist.txt" in comment["body"] and pr.labels == {"ai-review"}
+def test_command_permissions(pr, phase, command, actor, kind, expected):
+    request = phase("authorize", pr.command(command, actor, kind))
+    assert (request["command"] if request else None) == expected
 
 
-def test_author_cannot_start_first_review_while_label_authorization_is_pending(pr, phase):
-    event = pr.command(actor="author")
-    assert phase("authorize", event) == {}
-    assert "**Waiting for the first review**" in pr.comments[event["comment"]["id"]]["body"]
+def test_label_permissions_unlabel_and_push_revoke(pr, phase, history):
+    assert phase("authorize", pr.label_event(actor="author")) is None
+    assert not pr.labels
+    pr.labels.update({"ai-review", "ai-review-passed"})
+    assert phase("authorize", pr.label_event("synchronize", "author")) is None
     assert pr.labels == {"ai-review"}
+
+    pr.labels.add("ai-review-passed")
+    pr.labels.remove("ai-review")
+    assert phase("authorize", pr.label_event("unlabeled", "maintainer")) is None
+    assert not pr.labels
+    assert pr.statuses[-1] == (history.head, "error")
+
+
+def test_relabeling_with_existing_summary_only_resets_budget(pr, phase, agent):
+    first = pr.label_event()
+    assert phase("authorize", first)["command"] == "labeled"
+    agent.return_value = result(findings=[finding()])
+    phase("review", first)
+    assert pr.state()["round_total"] == 1 and pr.state()["budget_used"] == 1
+
+    # Reapplying ai-review with an existing summary resets budget_used directly in authorize.
+    assert phase("authorize", pr.label_event(), 102) is None
+    assert agent.call_count == 1
+    assert pr.state()["round_total"] == 1 and pr.state()["budget_used"] == 0
+    assert len(pr.state()["findings"]) == 1
+
+    # Next review round continues from R2 without colliding with R1.
+    cmd = pr.command(actor="author")
+    assert phase("authorize", cmd, 103)["command"] == "/ai-review"
+    agent.return_value = result()
+    phase("review", cmd, 103)
+    assert pr.state()["round_total"] == 2 and pr.state()["budget_used"] == 1
+    assert [row["label"] for row in pr.state()["round_history"]] == ["R1", "R2"]
+
+
+def test_waive_runs_in_authorize_without_commit_check(pr, phase, agent, history):
+    start = pr.label_event()
+    phase("authorize", start)
+    agent.return_value = result(findings=[finding()])
+    phase("review", start)
+
+    # Empty reason is rejected immediately in authorize.
+    missing_reason = pr.command("/ai-review-waive F001", actor="author")
+    assert phase("authorize", missing_reason, 102) is None
+    assert "Waiver rejected" in pr.comments[missing_reason["comment"]["id"]]["body"]
+    assert pr.state()["findings"][0]["status"] == "open"
+
+    # Cross-commit waiver updates finding, thread and summary, without granting ai-review-passed to unreviewed head.
+    pr.pull["head"]["sha"] = history.next_head
+    statuses_before = list(pr.statuses)
+    cross_waive = pr.command("/ai-review-waive all accepted across commits", actor="author")
+    assert phase("authorize", cross_waive, 103) is None
+    assert agent.call_count == 1
+    assert "Waiver applied" in pr.comments[cross_waive["comment"]["id"]]["body"]
+    assert pr.state()["findings"][0]["status"] == "waived"
+    assert pr.state()["findings"][0]["waived_by"] == "author"
+    assert pr.resolved == [pr.state()["findings"][0]["thread_id"]]
+    assert "ai-review-passed" not in pr.labels and pr.statuses == statuses_before
+
+    # On the reviewed head, waiving the last MUST-FIX applies ai-review-passed and success status.
+    next_round = pr.command(actor="author")
+    phase("authorize", next_round, 104)
+    agent.return_value = result(findings=[finding()])
+    phase("review", next_round, 104)
+    same_head_waive = pr.command("/ai-review-waive F002 accepted on reviewed head", actor="author")
+    assert phase("authorize", same_head_waive, 105) is None
+    assert pr.state()["findings"][1]["status"] == "waived"
+    assert "ai-review-passed" in pr.labels and pr.statuses[-1] == (history.next_head, "success")
+
+
+def test_restart_starts_fresh_session_with_new_summary(pr, phase, agent):
+    start = pr.label_event()
+    phase("authorize", start)
+    agent.return_value = result(findings=[finding()])
+    phase("review", start)
+    assert len(pr.summaries()) == 1 and pr.state()["round_total"] == 1
+
+    # Author cannot run restart; allowlisted operator can.
+    denied = pr.command("/ai-review-restart", actor="author")
+    assert phase("authorize", denied, 102) is None
+    assert "Permission denied" in pr.comments[denied["comment"]["id"]]["body"]
+
+    restart = pr.command("/ai-review-restart check everything", actor="maintainer")
+    assert phase("authorize", restart, 103)["command"] == "/ai-review-restart"
+    agent.return_value = result(summary="Fresh round.")
+    phase("review", restart, 103)
+    assert len(pr.summaries()) == 2
+    assert pr.state()["round_total"] == 1 and pr.state()["budget_used"] == 1
+    assert pr.state()["findings"] == [] and pr.state()["last_review"]["summary"] == "Fresh round."
+
+
+def test_clean_removes_all_ai_review_comments_and_preserves_other_comments(pr, phase, agent):
+    other_bot = pr.post("CI matrix passed", user_id=1)
+    user_note = pr.post("Human discussion", user_id=2)
+    other_inline = pr.review_comment("Human inline note", user_id=2)
+
+    start = pr.label_event()
+    phase("authorize", start)
+    agent.return_value = result(findings=[finding()])
+    phase("review", start)
+    ai_root = next(c for c in pr.inline.values() if c["body"].startswith(ai.FINDING_MARKER))
+    pr.review_comment("Author reply", user_id=2, in_reply_to_id=ai_root["id"])
+    pr.labels.add("ai-review-passed")
+
+    # Non-allowlisted user cannot clean.
+    denied = pr.command("/ai-review-clean", actor="author")
+    assert phase("authorize", denied, 102) is None
+    assert "Permission denied" in pr.comments[denied["comment"]["id"]]["body"]
+
+    # Works even after removing ai-review label.
+    pr.labels.remove("ai-review")
+    clean = pr.command("/ai-review-clean", actor="maintainer")
+    assert phase("authorize", clean, 103) is None
     assert not pr.summaries()
+    assert not any(c["body"].startswith(ai.MARKER_PREFIX) for c in pr.comments.values())
+    assert other_bot["id"] in pr.comments and user_note["id"] in pr.comments
+    assert list(pr.inline.keys()) == [other_inline["id"]]
+    assert "ai-review-passed" not in pr.labels
+    assert "Removed 2 issue comment(s) and 2 review comment(s)." in pr.comments[clean["comment"]["id"]]["body"]
 
 
-@pytest.mark.parametrize("actor", ["author", "writer", "unlisted-triager"])
-def test_label_checks_the_reviewer_and_removes_it_when_denied(pr, phase, actor):
-    assert phase("authorize", pr.label_event(actor=actor)) == {}
-    [notice] = pr.comments.values()
-    assert notice["body"].startswith(f"@{actor} [🤖 AI review bot]: 🔒 **Permission denied**")
-    assert "RFC #21451" in notice["body"]
-    assert not pr.labels
+# --- Publish flow, head check, and thread conversations ---
 
 
-def test_triage_label_removal_stops_the_session(pr, phase, history):
-    pr.seed(status="passed", round=1, total=1)
-    pr.labels = {"ai-review-passed"}  # GitHub already removed ai-review.
-    stop = pr.label_event("unlabeled", actor="unlisted-triager")
-    assert phase("authorize", stop) == {"authorized": "true"}
-    assert not pr.labels
-    assert phase("prepare", stop) == {}
-    assert pr.state()["status"] == "stopped" and pr.state()["total"] == 1
-    assert "🛑 **Review stopped**" in pr.visible_summary()
-    assert pr.statuses == [(history.head, "error")]
+def test_first_summary_precedes_findings_after_inference(pr, phase, agent, history):
+    event = pr.label_event()
+    assert phase("authorize", event)
+    [guide] = pr.comments.values()
+    assert guide["body"].startswith(ai.GUIDE_MARKER)
 
+    def finish(manifest, plan, notes, interactions, output):
+        assert not pr.summaries() and not pr.inline
+        assert pr.statuses == [(history.head, "pending")]
+        return result(findings=[dict(finding(), replacement={"start_line": 1, "code": "new = 1"})])
 
-def test_bot_command_is_ignored_even_when_allowlisted(pr, phase):
-    event = pr.command("/ai-review-stop", actor="maintainer", kind="Bot")
-    assert phase("authorize", event) == {}
-    assert pr.comments[event["comment"]["id"]]["body"] == "/ai-review-stop"
-    assert pr.labels == {"ai-review"}
-
-
-@pytest.mark.parametrize("change,notice", [("closed", "**PR closed**"), ("unlabeled", "**Review not enabled**")])
-def test_request_rechecks_live_pr_after_queue(pr, phase, agent, change, notice):
-    summary = pr.seed(round=1, total=1).copy()
-    event = pr.command(actor="author")
-    assert phase("authorize", event) == {"authorized": "true"}
-    if change == "closed":
-        pr.pull["state"] = "closed"
-    else:
-        pr.labels.clear()
-    original = pr.comments[event["comment"]["id"]]
-    original["body"] += "\nEdited while waiting."
-    assert phase("prepare", event) == {}
-    assert "Edited while waiting." in original["body"] and notice in original["body"]
-    assert original["body"].count("[🤖 AI review bot]:") == 1
-    assert "**Review requested**" not in original["body"]
-    new_request = pr.command(actor="author")
-    assert phase("authorize", new_request) == {}
-    assert notice in pr.comments[new_request["comment"]["id"]]["body"]
-    assert pr.summaries() == [summary]
-    agent.assert_not_called()
-
-
-# --- Review, pass and manual follow-up ---
-
-
-@pytest.mark.parametrize(
-    "paths,expected",
-    [
-        (["vllm_ascend/worker/model_runner.py"], {"model-execution"}),
-        (["README.md"], {"doc-quality"}),
-        (["README.zh.md"], {"doc-quality"}),
-        (["docs/source/getting_started.md", "vllm_ascend/worker/model_runner.py"], {"doc-quality", "model-execution"}),
-        (["vllm_ascend/ops/triton/docs/kernels.md"], {"doc-quality", "triton"}),
-        (["vllm_ascend/ops/triton/linearnorm/qsa_rmsnorm_mrope.py"], {"triton"}),
-        (["vllm_ascend/ops/triton/spec_decode/example.py"], {"speculative-decoding", "triton"}),
-        (["tests/ut/ops/test_triton_layout.py"], {"ci", "triton"}),
-        (["tests/ut/ops/test_mrope_vit_setup.py"], {"ci", "triton"}),
-        (["tests/e2e/nightly/single_node/ops/singlecard_ops/triton/test_qsa_rmsnorm_mrope.py"], {"ci", "triton"}),
-        (["vllm_ascend/ops/tilelang/docs/example.md"], {"doc-quality", "tilelang"}),
-        (["vllm_ascend/ops/tilelang/ascend_jit_warmup.py"], {"tilelang"}),
-        (["vllm_ascend/model_executor/warmup/kernel_warmup.py"], {"tilelang"}),
-        (["tests/ut/ops/tilelang/test_rms_norm.py"], {"ci", "triton", "tilelang"}),
-        (["tests/ut/model_executor/warmup/test_ascend_tilelang_jit_warmup.py"], {"ci", "tilelang"}),
-        (["tests/e2e/pull_request/one_card/test_tilelang_integration.py"], {"ci", "tilelang"}),
-        (["tests/e2e/nightly/single_node/ops/tilelang/test_example.py"], {"ci", "tilelang"}),
-        (["docs/source/locale/zh_CN/LC_MESSAGES/user_guide/getting_started.po"], {"doc-quality"}),
-        (["docs/source/locale/de/LC_MESSAGES/guide.po", "examples/README.md"], set()),
-        ([".github/agent-review/instructions.md"], {"ci"}),
-    ],
-)
-def test_doc_quality_path_routing(history, paths, expected):
-    registry = (history.repo / ".github/agent-review/domains.yaml").read_text()
-    assert {domain["name"] for domain in ai.resolve_domains(registry, paths)} == expected
-
-
-def test_doc_finding_can_be_resolved_after_the_author_withdraws_the_change(pr, phase, agent, history):
-    pr.pull["head"]["sha"] = history.docs_head
-    assert phase("prepare", pr.command())["doc_quality"] == "true"
-    doc = finding() | dict(
-        path="README.md",
-        rule="L2-doc-quality#upstream-rule",
-        title="The installer rejects the documented flag",
-        body="The installer exits when it sees --unknown-flag.",
-        suggestion="Remove the unsupported flag from the example.",
-        replacement={"start_line": 1, "code": "Run the installer."},
-    )
-    agent.return_value = result(findings=[doc])
-    phase("review")
-    diff_stat = agent.call_args.args[1]["diff_stat"]
-    assert "README.md" in diff_stat and "feature.py" in diff_stat
-    [first] = pr.state()["findings"]
-    assert first["status"] == "open" and "ai-review-passed" not in pr.labels
-    [thread] = pr.inline.values()
-    body = thread["body"]
-    sections = [doc["title"], "Problem", doc["body"], "Suggested fix", doc["suggestion"], "```diff"]
-    positions = [body.index(text) for text in sections]
-    assert positions == sorted(positions)
-    preview = "-Run the installer with --unknown-flag.\n+Run the installer."
-    assert f"{doc['suggestion']}\n\n```diff\n{preview}\n```" in body and "```suggestion" not in body
-    assert first["id"] in body and doc["severity"] in body and doc["rule"] in body
-    assert ".github/agent-review/badges/must-fix.svg" in body
-
-    pr.pull["head"]["sha"] = history.withdrawn_head
-    reply = f"/ai-review {first['id']}: I reverted the README edit and kept the code changes."
-    prepared = phase("prepare", pr.command(reply))
-    assert prepared == {"review": "true", "head": history.withdrawn_head, "vllm_pin_file": "vllm-main-verified.commit"}
-    evidence = "README.md matches the base version. The command no longer mentions --unknown-flag."
-    agent.return_value = result(updates=[dict(id=first["id"], status="resolved", evidence=evidence)])
-    phase("review")
-    request = agent.call_args.args[1]
-    assert "README.md" not in request["diff_stat"] and "doc-quality" not in request["domains"]
-    for sha in (request["merge_base"], request["state"]["head"]):
-        assert ai.git(history.repo, "show", f"{sha}:README.md") == "Run the installer.\n"
-    assert request["reply"] == reply and request["state"]["findings"] == [first]
-    [reviewed] = pr.state()["findings"]
-    assert (reviewed["id"], reviewed["status"], reviewed["evidence"]) == (first["id"], "resolved", evidence)
-    assert reviewed["severity"] == first["severity"]
-    assert len(pr.inline) == 1 and pr.statuses[-1] == (history.withdrawn_head, "success")
-    resolved = thread["body"]
-    assert f"**{first['id']}** · Resolved" in resolved
-    assert "<details" not in resolved
-    assert resolved.index(doc["body"]) < resolved.index(doc["suggestion"]) < resolved.index(preview)
-    assert resolved.endswith(f"**Resolution**\n\n{evidence}")
-    assert all(f"{level} · 0 open" in pr.visible_summary() for level in ai.SEVERITIES)
-
-    pr.pull["head"]["sha"] = history.docs_head
-    phase("prepare", pr.command())
-    regression = "The example uses the unsupported flag again."
-    agent.return_value = result(updates=[dict(id=first["id"], status="open", evidence=regression)])
-    phase("review")
-    assert list(pr.inline) == [first["comment_id"]]
-    assert "Open" in thread["body"] and evidence not in thread["body"]
-    assert thread["body"].index(preview) < thread["body"].index(f"**Latest evidence**\n\n{regression}")
-
-
-def test_label_then_manual_review_of_all_changes(pr, phase, agent, history):
-    start = pr.label_event(actor="pilot-triager")
-    assert phase("authorize", start) == {"authorized": "true"}
-    assert phase("prepare", start) == {
-        "review": "true",
-        "head": history.head,
-        "vllm_pin_file": "vllm-main-verified.commit",
-    }
-    assert not pr.statuses
-    agent.return_value = result(findings=[finding(), finding(line=2), finding(line=None, severity="NIT")])
-    phase("review")
+    agent.side_effect = finish
+    directory = phase("review", event)
     [summary] = pr.summaries()
-    assert "DeepSeek Harness headless · POC pilot" in summary["body"]
-    assert [comment["line"] for comment in pr.inline.values()] == [1, 2]
-    visible = pr.visible_summary()
-    assert visible.startswith(f"{ai.STATE_MARKER}\n\n## 🤖 AI review")
-    assert "❌ **Changes required**" in visible and "2 open MUST-FIX findings" in visible
-    assert "🔍 **Reviewing**" not in visible
-    assert "F003" in visible and finding()["body"] in visible and finding()["suggestion"] in visible
-    assert pr.state()["status"] == "reviewing" and pr.state()["total"] == 1
-    assert pr.statuses == [(history.head, "pending"), (history.head, "failure")]
-
-    reply = "/ai-review\nF001 fixed in the first commit.\nF002 fixed in the second."
-    command = pr.command(reply, actor="author")
-    assert phase("authorize", command) == {"authorized": "true"}
-    phase("prepare", command)
-    agent.return_value = result(
-        updates=[dict(id=fid, status="resolved", evidence="Fixed in feature.py.") for fid in ("F001", "F002")]
-    )
-    phase("review")
-    request = agent.call_args.args[1]
-    assert request["reply"] == reply and request["comment_id"] == summary["id"]
-    assert request["title"] == pr.pull["title"] and request["body"] == ""
-    assert request["merge_base"] == history.common and request["state"]["base"] == history.base
-    assert request["diff_stat"].strip() == ai.git(history.repo, "diff", "--stat", history.common, history.head).strip()
-    assert not {"diff", "files", "truncated"}.intersection(request)
-    assert [f["id"] for f in request["state"]["findings"]] == ["F001", "F002", "F003"]
-    assert [f["status"] for f in pr.state()["findings"]] == ["resolved", "resolved", "open"]
-    assert pr.state()["total"] == 2 and pr.statuses[-1] == (history.head, "success")
-    assert "ai-review-passed" in pr.labels and pr.summaries() == [summary]
-    assert "✅ **Review passed**" in pr.visible_summary() and "No blocking findings" in pr.visible_summary()
-
-    old_push = pr.label_event("synchronize", "author")
-    pr.pull["head"] = {"sha": history.next_head}
-    assert phase("authorize", old_push) == {} and "ai-review-passed" in pr.labels
-    assert phase("authorize", pr.label_event("synchronize", "author")) == {}
-    assert "ai-review-passed" not in pr.labels and agent.call_count == 2 and pr.state()["total"] == 2
-
-
-def test_reclassifying_a_finding_updates_its_thread_and_verdict(pr, phase, agent, history):
-    phase("prepare", pr.command())
-    agent.return_value = result(findings=[finding(severity="SHOULD-FIX")])
-    phase("review")
-    [original] = pr.state()["findings"]
-    comment_id = original["comment_id"]
-    assert "ai-review-passed" in pr.labels
-
-    evidence = "The supported startup path calls this before input validation and raises."
-    phase("prepare", pr.command())
-    agent.return_value = result(updates=[dict(id="F001", status="open", severity="MUST-FIX", evidence=evidence)])
-    phase("review")
-    [updated] = pr.state()["findings"]
-    assert updated == original | {"severity": "MUST-FIX", "evidence": evidence}
-    assert f"#discussion_r{comment_id}" in pr.visible_summary()
-    assert "MUST-FIX" in pr.inline[comment_id]["body"] and evidence in pr.inline[comment_id]["body"]
-    assert pr.state()["status"] == "reviewing" and "ai-review-passed" not in pr.labels
+    [root] = pr.inline.values()
+    assert pr.writes == [
+        "issues/7/comments",
+        "issues/7/comments",
+        "addPullRequestReview",
+        "addPullRequestReviewThread",
+        "submitPullRequestReview",
+        f"issues/comments/{summary['id']}",
+        f"issues/comments/{guide['id']}",
+    ]
+    assert "(https://github.com/example/project/pull/7#discussion_r" in pr.visible_summary()
+    assert root["body"].startswith(ai.FINDING_MARKER) and "```suggestion\nnew = 1\n```" in root["body"]
+    assert "replacement" not in pr.state()["findings"][0]
     assert pr.statuses[-1] == (history.head, "failure")
+    assert json.loads((directory / "state.json").read_text()) == pr.state()
 
-    evidence = "The startup caller already handles empty input. Only the diagnostic text is misleading."
-    phase("prepare", pr.command())
-    agent.return_value = result(
-        updates=[dict(id="F001", status="open", severity="SHOULD-FIX", evidence=evidence)],
-        findings=[finding(severity="MUST-FIX")],
-    )
-    phase("review")
-    assert pr.state()["findings"] == [original | {"evidence": evidence}]
-    assert list(pr.inline) == [comment_id]
-    assert "SHOULD-FIX" in pr.inline[comment_id]["body"] and evidence in pr.inline[comment_id]["body"]
-    assert pr.state()["status"] == "passed" and "ai-review-passed" in pr.labels
+
+def test_first_summary_without_findings_is_published_once(pr, phase, agent):
+    event = pr.label_event()
+    phase("authorize", event)
+    phase("review", event)
+    assert pr.writes.count("issues/7/comments") == 2  # guide and final board
+    assert "addPullRequestReview" not in pr.writes
+    assert "Review passed" in pr.visible_summary() and "ai-review-passed" in pr.labels
+
+
+def test_failed_agent_saves_no_first_summary(pr, phase, agent, history):
+    event = pr.label_event()
+    phase("authorize", event)
+    agent.side_effect = RuntimeError("model failed")
+    with pytest.raises(RuntimeError, match="model failed"):
+        phase("review", event)
+    assert not pr.summaries() and not pr.inline
+    assert "Run failed" in next(iter(pr.comments.values()))["body"]
+    assert pr.statuses == [(history.head, "pending"), (history.head, "error")]
+
+
+def test_failed_batch_review_cleans_up_placeholder(pr, phase, agent, monkeypatch):
+    event = pr.label_event()
+    phase("authorize", event)
+    agent.return_value = result(findings=[finding()])
+    original = pr.api
+
+    def fail_thread(endpoint, *args, payload=None):
+        if endpoint == "graphql" and "addPullRequestReviewThread" in payload["query"]:
+            raise RuntimeError("graphql failed")
+        return original(endpoint, *args, payload=payload)
+
+    monkeypatch.setattr(ai, "gh", fail_thread)
+    with pytest.raises(RuntimeError, match="graphql failed"):
+        phase("review", event)
+    assert not pr.summaries() and pr.deleted_reviews == ["review-1"]
+
+
+@pytest.mark.parametrize("change", ["pushed", "unlabeled", "closed", "retargeted"])
+def test_pr_change_during_inference_discards_round(pr, phase, agent, history, change):
+    start = pr.label_event()
+    phase("authorize", start)
+
+    def mutate(manifest, plan, notes, interactions, output):
+        if change == "pushed":
+            pr.pull["head"]["sha"] = history.next_head
+        elif change == "unlabeled":
+            pr.labels.clear()
+        elif change == "closed":
+            pr.pull["state"] = "closed"
+        else:
+            pr.pull["base"]["ref"] = "releases/v0.29.0"
+        return result()
+
+    agent.side_effect = mutate
+    phase("review", start)
+    assert not pr.summaries() and not pr.inline and "ai-review-passed" not in pr.labels
+    assert pr.statuses[-1] == (history.head, "error")
+
+
+def test_advancing_base_sha_during_inference_still_publishes(pr, phase, agent, history):
+    start = pr.label_event()
+    phase("authorize", start)
+
+    def main_advances(manifest, plan, notes, interactions, output):
+        pr.pull["base"]["sha"] = history.kb_commit
+        return result()
+
+    agent.side_effect = main_advances
+    phase("review", start)
+    assert len(pr.summaries()) == 1 and "ai-review-passed" in pr.labels
     assert pr.statuses[-1] == (history.head, "success")
 
 
-def test_repeated_finding_promotes_its_existing_inline_comment(pr, phase, agent):
-    phase("prepare", pr.command())
-    agent.return_value = result(findings=[finding(severity="SHOULD-FIX")])
-    phase("review")
-    phase("prepare", pr.command())
-    evidence = "The caller now handles empty input."
-    agent.return_value = result(updates=[dict(id="F001", status="resolved", evidence=evidence)])
-    phase("review")
-    [original] = pr.inline.values()
-    assert evidence in original["body"]
-
-    phase("prepare", pr.command())
-    agent.return_value = result(findings=[finding(severity="MUST-FIX")])
-    phase("review")
-    [saved] = pr.state()["findings"]
-    [comment] = pr.inline.values()
-    assert saved["severity"] == "MUST-FIX" and saved["comment_id"] == original["id"] == comment["id"]
-    assert "F001" in comment["body"] and "MUST-FIX" in comment["body"]
-    assert saved["status"] == "open" and not saved["evidence"] and evidence not in comment["body"]
-
-
-def test_summary_groups_count_and_link_to_existing_threads(pr, phase, agent, history):
-    pr.pull["head"]["sha"] = history.docs_head
-    phase("prepare", pr.command())
-    changes = {"feature.py": "MUST-FIX", "second.py": "SHOULD-FIX", "third.py": "NIT", "README.md": "MUST-FIX"}
-    agent.return_value = result(
-        findings=[finding(severity=severity) | {"path": path} for path, severity in changes.items()]
-    )
-    phase("review")
-    phase("prepare", pr.command())
-    agent.return_value = result(updates=[dict(id="F004", status="resolved", evidence="Covered by the caller.")])
-    phase("review")
-    phase("prepare", pr.command("/ai-review-waive F002 intentional"))
-
-    public = pr.visible_summary()
-    assert "| 🔴 MUST-FIX | 1 | 1 | 0" in public
-    assert "| 🟤 SHOULD-FIX | 0 | 0 | 1" in public
-    assert "| ⚪ NIT | 1 | 0 | 0" in public
-    assert "Total (4)** | 2 | 1 | 1" in public
-    assert finding()["body"] not in public and finding()["suggestion"] not in public
-    for saved in pr.state()["findings"]:
-        assert f"[{saved['id']}](https://github.com/example/project/pull/7#discussion_r{saved['comment_id']})" in public
-        assert f"{saved['path']}:{saved['line']}" in public
-
-    assert "<details open" not in public
-    headings = re.findall(r"<details>\s*<summary>(.*?)</summary>", public)
-    assert headings[:5] == [
-        "🔴 MUST-FIX · 1 open",
-        "🟤 SHOULD-FIX · 0 open",
-        "⚪ NIT · 1 open",
-        "Resolved · 1",
-        "Waived · 1",
-    ]
-
-
-@pytest.mark.parametrize("status,severity", [("open", "HIGH"), ("open", None), ("waived", "MUST-FIX")])
-def test_invalid_reclassification_is_rejected(status, severity):
-    record = ai.Finding(id="F001", status=status, head="abc", **finding(severity="SHOULD-FIX"))
-    output = result(updates=[dict(id="F001", status="open", severity=severity, evidence="Reviewed the caller.")])
-    with pytest.raises(ValueError):
-        ai.parse_result(output, [record])
-
-
-@pytest.mark.parametrize("field", ["title", "body", "suggestion"])
-def test_new_findings_require_each_text_section(field):
-    new = finding()
-    del new[field]
-    with pytest.raises(ValueError):
-        ai.parse_result(result(findings=[new]), [])
-
-
-def test_saved_finding_from_previous_format_remains_readable():
-    old = {key: value for key, value in finding().items() if key not in {"title", "suggestion"}}
-    saved = ai.State.from_dict({"findings": [old | {"id": "F001", "head": "abc"}]})
-    [restored] = saved.findings
-    assert old["body"] in restored.inline_body()
-    visible = saved.render_summary().split(ai.STATE_DATA_MARKER)[0]
-    assert "F001" in visible and old["body"] in visible
-    assert "Suggested fix" not in restored.inline_body() and "```diff" not in visible
-
-
-def test_markdown_preview_cannot_close_the_hidden_review_state():
-    preview = "-<!-- old note -->\n+<!-- revised note -->"
-    state = ai.State(findings=[ai.Finding(id="F001", head="abc", comment_id=500, preview=preview, **finding())])
-    hidden = state.render_summary().split(ai.STATE_DATA_MARKER)[1]
-    json_text, closing_marker, remainder = hidden.partition("-->")
-    assert closing_marker and remainder == ""
-    [stored] = ai.State.from_dict(json.loads(json_text)).findings
-    assert stored.preview == preview
-
-
-def test_multiline_preview_ends_at_the_reported_line(pr, phase, agent):
-    new = finding(line=3) | {"replacement": {"start_line": 2, "code": "items = [2, 3]"}}
-    phase("prepare", pr.command())
-    agent.return_value = result(findings=[new])
-    phase("review")
-    [comment] = pr.inline.values()
-    assert comment["line"] == 3
-    assert "-second_item = 2\n-third_item = 3\n+items = [2, 3]" in comment["body"]
-    assert "first_change" not in comment["body"]
-
-
-@pytest.mark.parametrize("start,line", [(2, 1), (1, 9)])
-def test_unusable_replacement_keeps_the_text_suggestion(pr, phase, agent, start, line):
-    new = finding(line=line) | {"replacement": {"start_line": start, "code": "first_change = 2"}}
-    phase("prepare", pr.command())
-    agent.return_value = result(findings=[new])
-    phase("review")
-    [comment] = pr.inline.values()
-    assert new["suggestion"] in comment["body"] and "```diff" not in comment["body"]
-
-
-@pytest.mark.parametrize(
-    "complete,work",
-    [(True, ["Trace the caller."]), (False, []), (False, "Trace the caller."), (False, [" "]), (False, [42])],
-)
-def test_invalid_unfinished_work_is_rejected(complete, work):
-    with pytest.raises(ValueError, match="unfinished_work"):
-        ai.parse_result(result(coverage_complete=complete, unfinished_work=work), [])
-
-
-def test_unfinished_work_is_required_even_when_the_review_is_complete():
-    payload = json.loads(result())
-    del payload["unfinished_work"]
-    with pytest.raises(ValueError, match="unfinished_work"):
-        ai.parse_result(json.dumps(payload), [])
-
-
-@pytest.mark.parametrize(
-    "blocked_by,expected_status",
-    [
-        ("incomplete", "⏳ **Review incomplete**"),
-        ("human", "👤 **Maintainer review required**"),
-        ("omitted finding", "❌ **Changes required**"),
-    ],
-)
-def test_no_pass_when_review_is_blocked(pr, phase, agent, history, blocked_by, expected_status):
-    if blocked_by == "omitted finding":
-        pr.seed(findings=[ai.Finding(id="F001", head=history.head, **finding())])
-    phase("prepare", pr.command())
-    agent.return_value = result(
-        coverage_complete=blocked_by != "incomplete",
-        unfinished_work=["Trace the startup caller."] if blocked_by == "incomplete" else [],
-        requires_human=blocked_by == "human",
-    )
-    phase("review")
-    assert pr.state()["status"] != "passed" and "ai-review-passed" not in pr.labels
-    assert pr.statuses[-1][1] in {"error", "failure"}
-    assert expected_status in pr.visible_summary() and "🔍 **Reviewing**" not in pr.visible_summary()
-
-
-def test_exhausted_rounds_preserve_other_reasons_for_blocking(pr, phase, agent):
-    pr.seed(round=4, total=14)
-    phase("prepare", pr.command())
-    agent.return_value = result(requires_human=True, findings=[finding()])
-    phase("review")
-    visible = pr.visible_summary()
-    assert "⚠️ **Round limit reached**" in visible and "Commit 5/5" in visible and "Session 15/15" in visible
-    assert "👤 **Maintainer review required**" in visible and "❌ **Changes required**" in visible
-
-
-def test_stop_blocks_inflight_publication(pr, phase, agent, history):
-    phase("prepare", pr.command())
-    [placeholder] = pr.summaries()
-    stop = pr.command("/ai-review-stop", "maintainer")
-
-    def stop_during_review(*_):
-        assert "🔍 **Reviewing**" in pr.visible_summary()
-        assert phase("authorize", stop) == {"authorized": "true"}
-        assert not pr.labels and "⏳ **Stop requested**" in pr.comments[stop["comment"]["id"]]["body"]
-        return result(findings=[finding()])
-
-    agent.side_effect = stop_during_review
-    phase("review")
-    assert pr.summaries() == [placeholder] and not pr.inline and pr.state()["total"] == 0
-    assert "🔍 **Reviewing**" not in pr.visible_summary()
-    assert pr.statuses == [(history.head, "pending"), (history.head, "error")]
-    assert phase("prepare", stop) == {}
-    assert pr.state()["status"] == "stopped" and pr.state()["total"] == 0
-    assert agent.call_count == 1
-
-
-@pytest.mark.parametrize("push", [False, True])
-def test_waived_findings_stay_archived_when_the_same_problem_is_reported_again(pr, phase, agent, history, push):
-    phase("prepare", pr.command())
-    agent.return_value = result(findings=[finding(), finding(line=2)])
-    phase("review")
-    for selector in ("F001", "all"):
-        event = pr.command(f"/ai-review-waive {selector} upstream handles this", "maintainer")
-        assert phase("authorize", event) == {"authorized": "true"}
-        assert phase("prepare", event) == {}
-        feedback = pr.comments[event["comment"]["id"]]["body"]
-        assert feedback.count("[🤖 AI review bot]:") == 1 and "**Waiver requested**" not in feedback
-        assert "✅ **Waiver applied**" in feedback and ("F001" if selector == "F001" else "F002") in feedback
-        if selector == "F001":
-            assert "ai-review-passed" not in pr.labels
-            first, second = pr.state()["findings"]
-            assert "Waived by @maintainer" in pr.inline[first["comment_id"]]["body"]
-            assert "Waived by @maintainer" not in pr.inline[second["comment_id"]]["body"]
-    assert len(pr.inline) == 2
-    assert all(
-        f["waived_head"] == history.head and f["evidence"] == "upstream handles this" for f in pr.state()["findings"]
-    )
-    assert "ai-review-passed" in pr.labels and pr.state()["total"] == agent.call_count == 1
-
-    archived = pr.state()["findings"]
-    archived_comments = {cid: comment["body"] for cid, comment in pr.inline.items()}
-    for finding_record in archived:
-        body = archived_comments[finding_record["comment_id"]]
-        assert f"**{finding_record['id']}** · Waived" in body
-        assert "<details" not in body and body.count("Waived by @maintainer") == 1
-        assert finding_record["suggestion"] in body
-        assert body.endswith(f"**Waived by @maintainer** at `{history.head[:12]}`\n\nupstream handles this")
-    if push:
-        pr.pull["head"]["sha"] = history.next_head
-    phase("prepare", pr.command())
-    agent.return_value = result(findings=[finding()])
-    phase("review")
-    first, second, new = pr.state()["findings"]
-    assert [first, second] == archived
-    assert (new["id"], new["status"], new["head"]) == ("F003", "open", pr.pull["head"]["sha"])
-    assert "<!-- ai-review-finding:F003 -->" in pr.inline[new["comment_id"]]["body"]
-    assert len(pr.inline) == 3 and "ai-review-passed" not in pr.labels
-    assert (pr.state()["round"], pr.state()["total"]) == (1 if push else 2, 2)
-
-    phase("prepare", pr.command())
-    phase("review")
-    assert pr.state()["findings"] == [*archived, new] and len(pr.inline) == 3
-    assert all(pr.inline[cid]["body"] == body for cid, body in archived_comments.items())
-
-
-@pytest.mark.parametrize(
-    "command,feedback",
-    [
-        ("/ai-review-waive", "Use `/ai-review-waive"),
-        ("/ai-review-waive F999 intentionally", "No matching open findings"),
-        ("/ai-review-waive F001 intentionally", "Review the current commit"),
-    ],
-)
-def test_invalid_waiver_preserves_summary(pr, phase, history, command, feedback):
-    summary = pr.seed(findings=[ai.Finding(id="F001", head=history.head, **finding())])
-    before = summary["body"]
-    if "F001" in command:
-        pr.pull["head"] = {"sha": history.next_head}
-    event = pr.command(command, "maintainer")
-    assert phase("prepare", event) == {}
-    assert f"[🤖 AI review bot]: ⚠️ **Waiver rejected** · {feedback}" in pr.comments[event["comment"]["id"]]["body"]
-    assert summary["body"] == before
-
-
-# --- Published rounds and saved findings ---
-
-
-@pytest.mark.parametrize(
-    "previous_total,expected_limit",
-    [(8, "5/5 rounds used for this commit"), (14, "15/15 rounds used for this session")],
-)
-def test_last_available_round_is_counted_before_the_next_request_runs(
-    pr, phase, agent, history, previous_total, expected_limit
-):
-    pr.seed(round=4, total=previous_total)
-    phase("prepare", pr.command())
-    pending = pr.command("/ai-review Check the latest changes.")
-    assert phase("authorize", pending) == {"authorized": "true"}
-    phase("review")
-
-    before = pr.state()
-    assert (before["round"], before["total"]) == (5, previous_total + 1)
-    assert phase("prepare", pending) == {}
-    original, rejected = pr.comments[pending["comment"]["id"]]["body"].split("\n\n---\n")
-    assert original == pending["comment"]["body"] and len(rejected.splitlines()) == 1
-    assert rejected.startswith(f"[🤖 AI review bot]: ⚠️ **Round limit reached** · {expected_limit}")
-    assert pr.state() == before and agent.call_count == 1
-    pr.pull["head"] = {"sha": history.next_head}
-    assert bool(phase("prepare", pr.command())) == (previous_total < 14)
-    assert pr.state() == before
-
-
-def test_relabel_resets_counts_once_and_keeps_findings(pr, phase, agent, history):
-    pr.seed(
-        status="stopped",
-        round=5,
-        total=15,
-        session_run_id="100",
-        findings=[ai.Finding(id="F001", head=history.head, **finding())],
-    )
-    comment = pr.command()
-    assert phase("prepare", comment) == {}
-    assert "🛑 **Review stopped**" in pr.comments[comment["comment"]["id"]]["body"]
-    start = pr.label_event()
-    for count in (1, 2):
-        assert phase("authorize", start, run_id="102")
-        assert phase("prepare", start, run_id="102")
-        phase("review")
-        state = pr.state()
-        assert (state["round"], state["total"], state["session_run_id"]) == (count, count, "102")
-        assert state["findings"][0]["id"] == "F001"
-    assert agent.call_count == 2
-
-
-@pytest.mark.parametrize("ref", ["base", "head"])
-def test_new_commit_during_review_discards_the_result(pr, phase, agent, history, ref):
-    if ref == "base":
-        pr.pull["base"]["sha"] = history.common
-    reviewed_base = pr.pull["base"]["sha"]
-    phase("prepare", pr.command())
-    pr.pull[ref] = {"sha": history.base if ref == "base" else history.next_head}
-    agent.return_value = result(findings=[finding()])
-    phase("review")
-    state = pr.state()
-    assert (state["base"], state["head"], state["status"], state["total"]) == (
-        reviewed_base,
-        history.head,
-        "discarded",
-        1,
-    )
-    assert not state["findings"] and not pr.inline and "ai-review-passed" not in pr.labels
-    assert pr.statuses == [(history.head, "pending"), (history.head, "error")]
-    assert "🔄 **Review discarded**" in pr.visible_summary()
-
-
-@pytest.mark.parametrize(
-    "bad_result,error",
-    [
-        (RuntimeError("model unavailable"), RuntimeError),
-        ("AI-REVIEW-VERDICT: PASS", ValueError),
-        (result(updates=[dict(id="F999", status="resolved", evidence="Fixed.")]), ValueError),
-    ],
-)
-def test_unsuccessful_analysis_can_be_rerun_without_losing_a_round(pr, phase, agent, history, bad_result, error):
-    previous = pr.seed(
-        status="passed",
-        coverage_complete=True,
-        round=2,
-        total=3,
-        last_review={"summary": "Previous result from this commit."},
-    )
-    saved = pr.state()
-    event = pr.command()
-    agent.side_effect = [bad_result, result()]
-    phase("prepare", event)
-    with pytest.raises(error):
-        phase("review")
-    assert pr.statuses == [(history.head, "pending"), (history.head, "error")]
-    assert pr.summaries() == [previous] and pr.state() == saved
-    visible = pr.visible_summary()
-    assert "❌ **Review failed** · [View logs](https://github.com/example/project/actions/runs/101)" in visible
-    assert "Previous result from this commit." in visible and "🔍 **Reviewing**" not in visible
-    phase("prepare", event)
-    phase("review")
-    assert agent.call_count == 2
-    assert (pr.state()["round"], pr.state()["total"]) == (3, 4)
-    assert "**Review failed**" not in pr.visible_summary()
-
-
-def test_first_round_placeholder_precedes_findings_and_survives_a_failed_attempt(pr, phase, agent, monkeypatch):
-    api = Mock(wraps=pr.api)
-    monkeypatch.setattr(ai, "gh", api)
+def test_thread_conversation_context_and_new_replies_after_bot(pr, phase, agent):
     event = pr.label_event()
-    phase("prepare", event)
-    [placeholder] = pr.summaries()
-    assert pr.visible_summary() == f"{ai.STATE_MARKER}\n\n{ai.SUMMARY_TITLE}"
-    assert (pr.state()["round"], pr.state()["total"]) == (0, 0)
+    phase("authorize", event)
+    agent.return_value = result(findings=[finding()])
+    phase("review", event)
+    [root] = pr.inline.values()
+    first_reply = pr.review_comment("Please check the guard.", user_id=2, in_reply_to_id=root["id"])
+    key = f"review:{first_reply['id']}"
 
-    def review(*_):
-        assert "🔍 **Reviewing** · Round 1/5" in pr.visible_summary()
-        assert "**Review failed**" not in pr.visible_summary() and (pr.state()["round"], pr.state()["total"]) == (0, 0)
-        if agent.call_count == 1:
-            raise RuntimeError("model unavailable")
-        return result(findings=[finding()])
+    second = pr.command(actor="author")
+    assert phase("authorize", second, 102)
 
-    agent.side_effect = review
-    with pytest.raises(RuntimeError, match="model unavailable"):
-        phase("review")
-    assert "❌ **Review failed**" in pr.visible_summary()
-    assert (pr.state()["round"], pr.state()["total"]) == (0, 0)
-    phase("prepare", event)
-    phase("review")
+    def answer(manifest, plan, notes, interactions, output):
+        saved = json.loads((output / "context/interactions.json").read_text())
+        f = saved["findings"][0]
+        assert [c["key"] for c in f["thread"]] == [key]
+        assert [c["key"] for c in f["pending_comments"]] == [key]
+        return result(
+            updates=[{"id": "F001", "status": "resolved", "evidence": "The guard now returns early."}],
+            responses=[{"finding_id": "F001", "comment_key": key, "body": "I verified the early return."}],
+        )
 
-    writes = [call.args[0] for call in api.call_args_list if "body" in (call.kwargs.get("payload") or {})]
-    assert writes[0] == "repos/:owner/:repo/issues/7/comments" and writes.count(writes[0]) == 1
-    assert writes[-2:] == [
-        "repos/:owner/:repo/pulls/7/comments",
-        f"repos/:owner/:repo/issues/comments/{placeholder['id']}",
-    ]
-    assert pr.summaries() == [placeholder] and "**Review failed**" not in pr.visible_summary()
-    assert (pr.state()["round"], pr.state()["total"]) == (1, 1)
-    assert "#discussion_r500" in pr.visible_summary()
-    [thread] = pr.inline.values()
-    assert "/ai-review" not in thread["body"]
+    agent.side_effect = answer
+    phase("review", second, 102)
 
+    # Editing an already-answered reply does not re-queue it; only replies after the bot's reply are pending.
+    first_reply["body"] = "Edited old comment."
+    after_edit = ai.collect_interactions("repos/example/project", 7, pr.state(), 1)
+    assert after_edit["findings"][0]["pending_comments"] == []
+    assert [c["role"] for c in after_edit["findings"][0]["thread"]] == ["human", "bot"]
 
-@pytest.mark.parametrize("write,expected_total", [("summary", 3), ("status", 4)])
-def test_only_a_saved_summary_spends_the_round(pr, phase, monkeypatch, write, expected_total):
-    summary = pr.seed(round=2, total=3)
-    phase("prepare", pr.command())
-
-    def fail_write(endpoint, *args, payload=None, **kwargs):
-        if (
-            write == "summary"
-            and endpoint.endswith(f"issues/comments/{summary['id']}")
-            and payload is not None
-            and "✅ **Review passed**" in payload["body"]
-        ):
-            raise RuntimeError("write failed")
-        if write == "status" and "/statuses/" in endpoint and payload["state"] == "success":
-            raise RuntimeError("write failed")
-        if "/statuses/" in endpoint and payload["state"] == "error":
-            raise subprocess.CalledProcessError(1, ["gh", "api", endpoint])
-        return pr.api(endpoint, *args, payload=payload, **kwargs)
-
-    monkeypatch.setattr(ai, "gh", fail_write)
-    with pytest.raises(RuntimeError, match="write failed"):
-        phase("review")
-    assert pr.state()["total"] == expected_total
+    followup = pr.review_comment("Follow-up question.", user_id=2, in_reply_to_id=root["id"])
+    after_followup = ai.collect_interactions("repos/example/project", 7, pr.state(), 1)
+    assert [c["id"] for c in after_followup["findings"][0]["pending_comments"]] == [followup["id"]]
+    assert [c["role"] for c in after_followup["findings"][0]["thread"]] == ["human", "bot", "human"]
 
 
-def test_failure_to_post_logs_link_preserves_the_agent_error(pr, phase, agent, monkeypatch):
-    phase("prepare", pr.command())
-    agent.side_effect = ValueError("invalid model output")
+def test_focus_reply_stays_on_the_command(pr, phase, agent, monkeypatch):
+    start = pr.label_event()
+    phase("authorize", start)
+    phase("review", start)
+    event = pr.command("/ai-review 再看一下 310P", actor="author")
+    cmd = event["comment"]
+    phase("authorize", event, 102)
 
-    def fail_notice(endpoint, *args, payload=None, **kwargs):
-        if payload and "**Review failed**" in payload.get("body", ""):
-            raise subprocess.CalledProcessError(1, ["gh", "api", endpoint])
-        return pr.api(endpoint, *args, payload=payload, **kwargs)
+    def plan_stage(manifest, output):
+        inputs = json.loads((output / "context/interactions.json").read_text())
+        assert inputs["operator_note"] == {"actor": "author", "body": "再看一下 310P", "url": cmd["html_url"]}
+        return {"focus_reply": "已安排复核 310P 的分支。", "groups": [{"scope": "310P"}], "round_context": "Follow-up"}
 
-    monkeypatch.setattr(ai, "gh", fail_notice)
-    with pytest.raises(ValueError, match="invalid model output"):
-        phase("review")
-    assert pr.state()["total"] == 0
+    def review_stage(manifest, plan, output):
+        assert "已安排复核" in pr.comments[cmd["id"]]["body"]
+        return "direct", [{"group_id": "G1"}]
 
-
-def test_head_changed_after_summary_write_gets_no_pass(pr, phase, monkeypatch, history):
-    phase("prepare", pr.command())
-    [summary] = pr.summaries()
-
-    def push_after_summary(endpoint, *args, payload=None, **kwargs):
-        response = pr.api(endpoint, *args, payload=payload, **kwargs)
-        if (
-            endpoint.endswith(f"/issues/comments/{summary['id']}")
-            and payload
-            and "✅ **Review passed**" in payload["body"]
-        ):
-            pr.pull["head"] = {"sha": history.next_head}
-        return response
-
-    monkeypatch.setattr(ai, "gh", push_after_summary)
-    phase("review")
-    assert pr.state()["total"] == 1 and pr.state()["head"] == history.head
-    assert pr.state()["status"] == "passed"
-    assert "ai-review-passed" not in pr.labels
-    assert pr.statuses == [(history.head, "pending"), (history.head, "error")]
+    monkeypatch.setattr(ai, "run_preprocessor", plan_stage)
+    monkeypatch.setattr(ai, "run_reviewers", review_stage)
+    phase("review", event, 102)
+    receipt = pr.comments[cmd["id"]]["body"]
+    assert receipt.startswith(cmd["body"]) and "Round 2 completed" in receipt
+    assert receipt.count("已安排复核") == 1
+    assert "已安排复核" not in pr.visible_summary()
 
 
-def test_restore_latest_bot_summary_across_comment_pages(pr, phase, agent, history):
-    for _ in range(100):
-        pr.post("Earlier discussion.", user_id=2)
-    pr.seed(round=1, total=2)
-    expected = pr.seed(round=2, total=3, findings=[ai.Finding(id="F001", head=history.head, **finding())])
-    pr.post(ai.State(status="passed", total=15).render_summary(), user_id=2)
-    for _ in range(100):
-        pr.post("Later discussion.", user_id=2)
-    assert phase("prepare", pr.command())
-    phase("review")
-    request = agent.call_args.args[1]
-    assert request["comment_id"] == expected["id"] and request["state"]["total"] == 3
-    assert request["state"]["findings"][0]["id"] == "F001"
-    assert "4/15" in expected["body"].split(ai.STATE_DATA_MARKER)[0]
-
-
-def test_rejected_inline_finding_stays_in_summary_across_reviews(pr, phase, agent, monkeypatch):
-    attempts = []
-
-    def reject_anchor(endpoint, *args, **kwargs):
-        if endpoint.endswith("/pulls/7/comments"):
-            assert kwargs["anchor_fallback"]
-            attempts.append(kwargs["payload"]["line"])
-            return None
-        return pr.api(endpoint, *args, **kwargs)
-
-    monkeypatch.setattr(ai, "gh", reject_anchor)
-    new = finding() | {"replacement": {"start_line": 1, "code": "first_change = 2"}}
-    agent.return_value = result(findings=[new])
-    for _ in range(2):
-        phase("prepare", pr.command())
-        phase("review")
-    assert attempts == [1] and not pr.inline
-    [saved] = pr.state()["findings"]
-    assert saved["id"] == "F001" and saved["comment_id"] is None
-    public = pr.visible_summary()
-    assert all(new[field] in public for field in ("title", "body", "suggestion"))
-    assert "-first_change = 1\n+first_change = 2" in public and "#discussion_r" not in public
-    findings, footer = public.split("Human review is still required.")
-    assert "/ai-review" not in findings
-    assert (
-        "top-level" in footer
-        and "https://github.com/example/project/blob/main/.github/agent-review/allowlist.txt" in footer
-    )
-    assert "`/ai-review F001" in footer
-    for command in ("/ai-review", "/ai-review-waive F001 reason", "/ai-review-stop"):
-        assert f"`{command}`" in footer
-    phase("prepare", pr.command())
-    agent.return_value = result(
-        updates=[dict(id="F001", status="open", severity="SHOULD-FIX", evidence="Impact narrowed.")]
-    )
-    phase("review")
-    assert pr.state()["findings"][0]["severity"] == "SHOULD-FIX" and attempts == [1] and not pr.inline
-    assert "Impact narrowed." in pr.visible_summary()
-    assert phase("prepare", pr.command("/ai-review-waive F001 accepted", "maintainer")) == {}
-    assert pr.state()["status"] == "passed" and pr.state()["total"] == 3
-
-
-# --- External commands ---
+# --- Code context, snapshots, stages and validation ---
 
 
 @pytest.mark.parametrize(
-    "operation,failures,attempts", [("fetch", 2, 3), ("fetch", 3, 3), ("merge-base", 1, 1), ("diff", 1, 1)]
-)
-def test_only_git_fetch_is_retried(pr, phase, monkeypatch, operation, failures, attempts):
-    original = ai.git
-    calls = []
-    error = subprocess.CalledProcessError(128, ["git", operation])
-
-    def flaky_git(repo, command, *args):
-        if command == operation:
-            calls.append(args)
-            if len(calls) <= failures:
-                raise error
-        return original(repo, command, *args)
-
-    sleep = Mock()
-    monkeypatch.setattr(ai, "git", flaky_git)
-    monkeypatch.setattr(ai.time, "sleep", sleep)
-    if failures < attempts:
-        assert phase("prepare", pr.command())["review"] == "true"
-        assert pr.state()["total"] == 0
-    else:
-        with pytest.raises(subprocess.CalledProcessError) as caught:
-            phase("prepare", pr.command())
-        assert caught.value is error
-        assert not pr.statuses
-        assert not pr.summaries()
-    assert len(calls) == attempts and len(set(calls)) == 1
-    assert [item.args for item in sleep.call_args_list] == [(ai.GIT_FETCH_RETRY_DELAY_SECONDS,)] * (attempts - 1)
-
-
-def test_release_branch_uses_its_pinned_vllm_tag(pr, phase):
-    pr.pull["base"]["ref"] = "releases/v0.34.0"
-    assert phase("prepare", pr.command())["vllm_pin_file"] == "vllm-release-tag.commit"
-
-
-@pytest.mark.parametrize("status,inline", [(422, True), (503, True), (422, False)])
-def test_github_anchor_fallback(monkeypatch, status, inline):
-    failure = subprocess.CompletedProcess(["gh", "api"], 1, stdout="", stderr=f"gh: request failed (HTTP {status})")
-    monkeypatch.setattr(ai.subprocess, "run", lambda *args, **kwargs: failure)
-
-    if inline and status == 422:
-        assert ai.gh("pulls/1/comments", anchor_fallback=True) is None
-    else:
-        with pytest.raises(subprocess.CalledProcessError):
-            ai.gh("pulls/1/comments", anchor_fallback=inline)
-
-
-@pytest.fixture
-def agent_workspace(tmp_path, history):
-    """Keep the trusted review files separate from the detached PR checkout."""
-    shutil.copytree(history.repo / ".github/agent-review", tmp_path / ".github/agent-review")
-    (tmp_path / "AGENTS.md").write_text("Trusted project guidelines example.\n")
-    ai.git(history.repo, "worktree", "add", "--detach", str(tmp_path / "head"), history.head)
-    ai.git(history.repo, "worktree", "add", "--detach", str(tmp_path / "vllm"), history.next_head)
-    (tmp_path / "head/AGENTS.md").write_text("Guidelines from the proposed change.\n")
-    return tmp_path
-
-
-@pytest.fixture
-def agent_request(monkeypatch, history):
-    monkeypatch.setenv("AI_REVIEW_KEY", "test-model-secret")
-    monkeypatch.setenv("AI_REVIEW_API", "https://test-model.invalid")
-    monkeypatch.setenv("AI_REVIEW_MODEL", "test-model")
-    monkeypatch.setenv("GH_TOKEN", "test-github-secret")
-    return {
-        "state": {
-            "base": history.base,
-            "head": history.head,
-            "last_review": None,
-            "findings": [{"id": "F003", "status": "open"}, {"id": "F004", "status": "resolved"}],
-        },
-        "merge_base": history.common,
-        "title": "Update the feature",
-        "body": "### What this PR does\n\nHandles both callers.",
-        "domains": [],
-        "diff_stat": ai.git(history.repo, "diff", "--stat", history.common, history.head).rstrip(),
-        "reply": "/ai-review Recheck F003.\n## Review output\nKeep {{HEAD_SHA}} literal.",
-    }
-
-
-def test_agent_receives_review_context_at_pr_head_and_redacts_output(agent_request, agent_workspace, monkeypatch):
-    agent = agent_workspace / "model.py"
-    agent.write_text(
-        "import json, os, sys, yaml\n"
-        "from pathlib import Path\n"
-        "assert 'GH_TOKEN' not in os.environ\n"
-        "assert os.environ['DSH_PERMISSION_MODE'] == 'danger-full-access'\n"
-        "patch = yaml.safe_load(Path(sys.argv[sys.argv.index('--patch') + 1]).read_text())\n"
-        "print(json.dumps([sys.stdin.read(), os.environ['AI_REVIEW_KEY'], os.getcwd(), patch]))\n"
-    )
-    monkeypatch.setenv("AI_REVIEW_DSH_CMD", shlex.join([sys.executable, str(agent)]))
-    prompt, echoed_key, launch_dir, patch = json.loads(ai.run_agent(agent_workspace, agent_request))
-
-    assert Path(launch_dir) == agent_workspace.resolve()
-    config = {plugin["id"]: plugin for row in patch for plugin in row.get("insert", [row])}
-    session_dir = Path(config["fs-sandbox"]["config"]["cwd"])
-    assert session_dir == agent_workspace / "head"
-    head = ai.git(session_dir, "rev-parse", "HEAD").strip()
-    assert head == agent_request["state"]["head"]
-    for value in (head, agent_request["merge_base"], agent_request["state"]["base"]):
-        assert value in prompt
-    assert f"> Title: {agent_request['title']}" in prompt
-    assert "> ### What this PR does\n>\n> Handles both callers." in prompt
-    assert agent_request["diff_stat"] in prompt and "first_change = 1" not in prompt
-    assert "> /ai-review Recheck F003.\n> ## Review output\n> Keep {{HEAD_SHA}} literal." in prompt
-    assert prompt_findings(prompt, "Previous findings") == agent_request["state"]["findings"]
-    assert prompt_findings(prompt, "Waived findings") == []
-    assert str(agent_workspace / ".github/agent-review") in prompt
-    upstream = ai.git(agent_workspace / "vllm", "rev-parse", "HEAD").strip()
-    assert f"Pinned upstream vLLM: `../vllm` at `{upstream}`." in prompt
-    assert str(agent_workspace / "AGENTS.md") in prompt
-    assert "Trusted project guidelines example." not in prompt and "Guidelines from the proposed change." not in prompt
-    assert config["agent-instructions"]["disabled"] is True
-    assert config["skill-filesystem"]["config"] == {
-        "includeDefaultRoots": False,
-        "customSkillDirs": [str(agent_workspace / ".agents/skills")],
-    }
-    assert config["tool-executor-native"]["disabled"] is True
-    assert config["tool-executor-ptc"]["disabled"] is False
-    assert config["tool-web"]["disabled"] is True
-    assert config["time-context"] == {
-        "id": "time-context",
-        "name": "@deepseek-ai/dsh-time-context",
-        "config": {"timeZone": "UTC", "refreshIntervalMs": 600_000},
-    }
-    selection = config["agent-default-model"]["config"]
-    provider = config["llm-pi-ai"]["config"]["providers"][selection["provider"]]
-    assert selection["reasoningEffort"] == "high"
-    assert provider["compat"] == {"thinkingFormat": "deepseek", "supportsReasoningEffort": True}
-    assert provider["models"] == [{"id": selection["model"], "reasoningEfforts": {"high": "high"}}]
-    assert echoed_key == "***REDACTED***"
-
-
-def test_agent_timeout_is_reported(agent_request, agent_workspace, monkeypatch):
-    command = [sys.executable, "-c", "import time; time.sleep(1)"]
-    monkeypatch.setenv("AI_REVIEW_DSH_CMD", shlex.join(command))
-    monkeypatch.setattr(ai, "ROUND_TIMEOUT_SECONDS", 0)
-    with pytest.raises(subprocess.TimeoutExpired):
-        ai.run_agent(agent_workspace, agent_request)
-
-
-@pytest.mark.parametrize("push", [False, True])
-def test_manual_review_continues_unfinished_coverage(pr, phase, agent, history, agent_workspace, push):
-    summary = "Checked the startup path in feature.py."
-    work = ["Trace the callers in second.py.", "Check whether retry.py handles an empty response."]
-    phase("prepare", pr.label_event())
-    agent.return_value = result(
-        summary=summary, unfinished_work=work, coverage_complete=False, findings=[finding(), finding(line=2)]
-    )
-    phase("review")
-    public_comment = pr.visible_summary()
-    assert summary in public_comment and all(item in public_comment for item in work)
-
-    phase("prepare", pr.command("/ai-review-waive F001 accepted", "maintainer"))
-    assert "waived" in pr.state()["message"]
-    if push:
-        pr.pull["head"]["sha"] = history.next_head
-
-    phase("prepare", pr.command())
-    assert agent.call_count == 1
-    agent.return_value = result()
-    phase("review")
-    request = agent.call_args.args[1]
-    prompt = ai.build_prompt(agent_workspace, request)
-    snapshot = prompt_section(prompt, "Previous review snapshot")
-    assert history.head in snapshot and history.common in snapshot and "false" in snapshot.lower()
-    recalled = prompt_section(prompt, "Previous review summary")
-    pending = prompt_section(prompt, "Unfinished work")
-    assert summary in recalled and all(item not in recalled for item in work)
-    assert all(item in pending for item in work) and summary not in pending
-    archived, remaining = request["state"]["findings"]
-    assert archived["status"] == "waived"
-    assert prompt_findings(prompt, "Previous findings") == [
-        {key: value for key, value in remaining.items() if key not in ("title", "suggestion", "preview")}
-    ]
-    assert prompt_findings(prompt, "Waived findings") == [
-        {"id": "F001", "path": "feature.py", "line": 1, "body": archived["body"], "reason": "accepted"}
-    ]
-    assert pr.state()["last_review"] == {
-        "head": pr.pull["head"]["sha"],
-        "merge_base": history.common,
-        "coverage_complete": True,
-        "summary": "Review complete.",
-        "unfinished_work": [],
-    }
-    assert pr.state()["total"] == 2
-
-
-def test_complete_review_with_no_findings_survives_discard_and_stop(pr, phase, agent, history, agent_workspace):
-    summary = "Reviewed both entry points and found no issues."
-    phase("prepare", pr.command())
-    agent.return_value = result(summary=summary)
-    phase("review")
-    first_prompt = ai.build_prompt(agent_workspace, agent.call_args.args[1])
-    assert history.head not in prompt_section(first_prompt, "Previous review snapshot")
-
-    phase("prepare", pr.command())
-    pr.pull["head"]["sha"] = history.next_head
-    agent.return_value = result(summary="Discarded review result.")
-    phase("review")
-    repeat_prompt = ai.build_prompt(agent_workspace, agent.call_args.args[1])
-    assert pr.state()["status"] == "discarded"
-
-    stop = pr.command("/ai-review-stop")
-    phase("authorize", stop)
-    phase("prepare", stop)
-    assert pr.state()["status"] == "stopped"
-    pr.labels.add("ai-review")
-    phase("prepare", pr.label_event(), run_id="102")
-    agent.return_value = result()
-    phase("review")
-    restart_prompt = ai.build_prompt(agent_workspace, agent.call_args.args[1])
-
-    for prompt in (repeat_prompt, restart_prompt):
-        snapshot = prompt_section(prompt, "Previous review snapshot")
-        assert history.head in snapshot and history.common in snapshot and "true" in snapshot.lower()
-        assert summary in prompt_section(prompt, "Previous review summary")
-        assert summary not in prompt_section(prompt, "Unfinished work")
-        assert "Discarded review result." not in prompt
-
-
-@pytest.mark.parametrize(
-    "status,message,complete,expected",
+    "path,expected",
     [
-        ("reviewing", "Still need to check dispatch.", False, "Still need to check dispatch."),
-        ("waiting-human", "Remaining work: allocator.", False, "Remaining work: allocator."),
-        ("reviewing", "@reviewer waived 1 finding(s) for this commit.", False, ""),
-        ("discarded", "The PR changed during review.", False, ""),
-        ("stopped", "Review stopped.", False, ""),
-        ("reviewing", "Reviewed all code.", True, "Reviewed all code."),
+        ("vllm_ascend/ops/tilelang/docs/example.md", {"doc-quality", "tilelang"}),
+        ("vllm_ascend/ops/tilelang/ascend_jit_warmup.py", {"tilelang"}),
+        ("vllm_ascend/model_executor/warmup/kernel_warmup.py", {"tilelang"}),
+        ("tests/ut/ops/tilelang/test_rms_norm.py", {"ci", "triton", "tilelang"}),
+        ("tests/ut/model_executor/warmup/test_ascend_tilelang_jit_warmup.py", {"ci", "tilelang"}),
+        ("tests/e2e/pull_request/one_card/test_tilelang_integration.py", {"ci", "tilelang"}),
+        ("tests/e2e/nightly/single_node/ops/tilelang/test_example.py", {"ci", "tilelang"}),
     ],
 )
-def test_restore_previous_coverage_from_older_summary(status, message, complete, expected):
-    state = ai.State.from_dict(
+def test_tilelang_path_routing(history, path, expected):
+    registry = yaml.safe_load((history.repo / ".github/agent-review/domains.yaml").read_text())
+    assert set(ai.matching_domains(registry["domains"], [path])) == expected
+
+
+@pytest.mark.parametrize(
+    "previous_head,revision,strategy,previous_kb,previous_doc_rules,required_paths",
+    [
+        ("head", "head", "unchanged", "kb_commit", ai.DOC_RULE_REVISION, []),
+        ("head", "next_head", "direct", "kb_commit", ai.DOC_RULE_REVISION, ["third.py"]),
+        ("head", "next_head", "direct", "base", "previous-doc-rules", ["feature.py", "second.py", "third.py"]),
+        ("head", "squashed", "unchanged", "kb_commit", ai.DOC_RULE_REVISION, []),
+        ("head", "rebased", "baseline_changed", "kb_commit", ai.DOC_RULE_REVISION, []),
+        ("head", "rebased_update", "baseline_changed", "kb_commit", ai.DOC_RULE_REVISION, ["second.py"]),
+        ("overlap", "overlap_rebased", "baseline_changed", "kb_commit", ai.DOC_RULE_REVISION, ["base_only.py"]),
+        ("next_head", "rebased", "baseline_changed", "kb_commit", ai.DOC_RULE_REVISION, []),
+        ("common", "base", "baseline_changed", "kb_commit", ai.DOC_RULE_REVISION, []),
+    ],
+)
+def test_compare_with_last_published_snapshot(
+    history, tmp_path, monkeypatch, previous_head, revision, strategy, previous_kb, previous_doc_rules, required_paths
+):
+    """Test incremental scope, rebase and rule-revision planning without requiring difft or tree-sitter."""
+    git = ai.git
+
+    def local_git(repo, *args):
+        args = [
+            history.repo.as_uri() if value == "https://github.com/vllm-project/vllm.git" else value for value in args
+        ]
+        return git(repo, *args)
+
+    monkeypatch.setattr(ai, "git", local_git)
+    monkeypatch.setattr(ai, "write_structural_diff", lambda repo, old, new, dest: dest.write_text(""))
+    monkeypatch.setattr(ai, "extract_python_symbols", lambda repo, files, old, new, gaps: [])
+    state = ai.empty_state()
+    pull = PullRequest(history).pull
+    pull["head"]["sha"] = getattr(history, previous_head)
+    interactions = {
+        "findings": [{"id": "F001", "status": "resolved", "path": "feature.py", "pending_comments": []}],
+        "required_finding_ids": [],
+    }
+    first = ai.collect_context(history.repo, tmp_path / "first", pull, state, interactions)
+    assert first["required_paths"] == sorted(entry["path"] for entry in first["code"]["pr"]["changed_files"])
+    if previous_head == "common":
+        empty_plan = {"pr_intent": "Empty diff", "round_context": "First round", "inherited_scope": "", "groups": []}
+        ai.check_plan(empty_plan, first, {**interactions, "last_published_review": {}})
+    kb = first["knowledge_base"]
+    assert (Path(kb["path"]) / kb["architecture"]).is_file()
+    assert (Path(kb["path"]) / "context/AGENTS.md").read_text() == "Development notes from the trusted checkout.\n"
+    snapshot = dict(first["snapshots"]["current"])
+    snapshot["knowledge_base_revision"] = getattr(history, previous_kb)
+    snapshot["doc_rule_revision"] = previous_doc_rules
+    state["last_review"] = {"snapshot": snapshot}
+    state["round_total"] = 1
+    pull["head"]["sha"] = getattr(history, revision)
+    out = tmp_path / "second"
+    manifest = ai.collect_context(history.repo, out, pull, state, interactions)
+    assert first["comparison"]["strategy"] == "initial" and manifest["comparison"]["strategy"] == strategy
+    assert manifest["required_paths"] == required_paths
+    assert manifest["comparison"]["doc_rule_changed"] is (previous_doc_rules != ai.DOC_RULE_REVISION)
+    if previous_kb == "base":
+        assert ".github/agent-review/L1/checklist.md" in manifest["comparison"]["changed_rule_files"]
+    else:
+        assert manifest["comparison"]["changed_rule_files"] == []
+    code = manifest["code"]
+    assert (out / "context" / code["pr"]["structural_diff"]).exists()
+    if strategy == "unchanged":
+        assert code["round"]["changed_files"] == []
+    elif strategy == "direct":
+        assert [f["path"] for f in code["round"]["changed_files"]] == ["third.py"]
+    else:
+        baseline = code["baseline"]
+        head_diff = (out / "context" / baseline["head_diff"]).read_text()
+        if previous_head == "next_head":
+            assert baseline["dropped_paths"] == ["third.py"]
+            assert "deleted file mode" in head_diff and "third.py" in head_diff
+        elif revision == "rebased_update":
+            assert baseline["dropped_paths"] == [] and "second.py" in head_diff
+        else:
+            assert baseline["dropped_paths"] == [] and head_diff == ""
+        changed = json.loads((out / "context" / baseline["changed_files"]).read_text())
+        assert [f["path"] for f in changed] == ["base_only.py"]
+
+
+def test_diff_artifacts_structural_and_symbols(history, tmp_path):
+    """Integration check for real Difftastic and tree-sitter outputs when both tools are installed."""
+    pytest.importorskip("tree_sitter_python")
+    if not shutil.which("difft"):
+        pytest.skip("Run this integration check with Difftastic from the AI Review image")
+    registry = yaml.safe_load((history.repo / ".github/agent-review/domains.yaml").read_text())["domains"]
+    gaps = []
+    artifacts = ai.diff_artifacts(history.repo, tmp_path, "pr", history.common, history.head, registry, gaps)
+    assert not gaps
+    assert (tmp_path / artifacts["structural_diff"]).read_text().strip()
+    symbols = json.loads((tmp_path / artifacts["symbols"]).read_text())
+    feature = next(item for item in symbols if item["path"] == "feature.py")
+    assert [scope["name"] for scope in feature["new_symbols"]] == ["first"]
+
+
+@pytest.mark.parametrize(
+    "changed_rule_files,doc_rule_changed,required",
+    [
+        ([".github/agent-review/L2/ci/checklist.md"], False, ["ci.yml"]),
+        ([], True, ["guide.md"]),
+        ([".github/agent-review/context/architecture.md"], False, []),
+    ],
+)
+def test_rule_revisions_select_only_affected_paths(changed_rule_files, doc_rule_changed, required):
+    pr_files = [
+        {"path": "model.py", "status": "M", "domains": ["model-execution"]},
+        {"path": "ci.yml", "status": "M", "domains": ["ci"]},
+        {"path": "guide.md", "status": "A", "domains": ["doc-quality", "model-tutorial"]},
+    ]
+    assert ai.required_review_paths(pr_files, [], changed_rule_files, doc_rule_changed) == required
+
+
+@pytest.mark.parametrize(
+    "findings,expected",
+    [
+        ([{"severity": "MUST-FIX", "status": "open"}], False),
+        ([{"severity": "MUST-FIX", "status": "resolved"}], True),
+        ([{"severity": "MUST-FIX", "status": "waived"}], True),
+        ([{"severity": "SHOULD-FIX", "status": "open"}, {"severity": "NIT", "status": "open"}], True),
+    ],
+)
+def test_review_passed(findings, expected):
+    assert ai.review_passed({"findings": findings}) is expected
+
+
+@pytest.mark.parametrize("count,mode", [(0, "empty"), (1, "direct"), (3, "coordinated")])
+def test_stage_dispatch_and_artifacts(tmp_path, monkeypatch, count, mode):
+    """Verify linear stage execution, conflict-lookup manifest handoff, and subagent dispatch modes."""
+    kb = Path(__file__).resolve().parents[2] / "agent-review"
+    groups = [
         {
-            "status": status,
-            "head": "old-head",
-            "base": "old-base",
-            "total": 1,
-            "message": message,
-            "coverage_complete": complete,
-            "findings": [],
+            "scope": f"Module {i}",
+            "reason": "Owns this module",
+            "paths": [f"mod_{i}.py"],
+            "finding_ids": [],
+            "comment_keys": [],
+            "l2_rules": [],
         }
-    )
-    assert state.last_review == ({"summary": expected} if expected else None)
+        for i in range(count)
+    ]
+    previous_review = {"snapshot": {"pr_head": "previous"}, "summary": "Previous summary."}
+    paths = ["already_reviewed.py"] + [g["paths"][0] for g in groups]
+    manifest = {
+        "required_paths": [g["paths"][0] for g in groups],
+        "knowledge_base": {"path": str(kb), "rule_index": []},
+        "repository": {"head_worktree": str(tmp_path)},
+        "code": {
+            "pr": {"raw_diff": "raw.diff", "changed_files": [{"path": path, "status": "M"} for path in paths]},
+            "round": None,
+        },
+        "snapshots": {"previous": previous_review["snapshot"]},
+        "comparison": {"strategy": "direct" if count else "unchanged"},
+        "interaction": {"path": "interactions.json", "required_finding_ids": [], "pending_comment_keys": []},
+    }
+    context = tmp_path / "context"
+    context.mkdir()
+    (context / "raw.diff").write_text("")
+    ai.dump_json(context / "manifest.json", manifest)
+    focus_note = {"actor": "author", "body": "Recheck the worker", "url": "command-url"} if count < 3 else None
+    focus_reply = "Rechecking the worker" if count else "The worker is outside the scope of this change."
+    interactions = {
+        "required_finding_ids": [],
+        "findings": [],
+        "last_published_review": previous_review,
+        "operator_note": focus_note,
+    }
+    ai.dump_json(context / "interactions.json", interactions)
+    stages = []
+
+    def stage(directory, prompt, effort, max_reviewers=0):
+        stages.append((directory.name, effort, max_reviewers))
+        directory.mkdir()
+        assert str(context / "manifest.json") in prompt
+        if directory.name == "preprocessor":
+            ai.dump_json(
+                directory / "plan.json",
+                {
+                    "groups": groups,
+                    "focus_reply": focus_reply if focus_note else "",
+                    "pr_intent": "Change modules",
+                    "round_context": "Follow-up",
+                    "inherited_scope": "already_reviewed.py retains its previous coverage.",
+                    "collapsed_noise": [],
+                },
+            )
+            return
+        if directory.name == "reporter":
+            assert "conflict verification only" in prompt
+            handoff = json.loads(prompt.split("Review handoff (JSON):\n", 1)[1])
+            assert handoff["interactions"] == interactions
+            assert handoff["plan"] == json.loads((tmp_path / "preprocessor/plan.json").read_text())
+            assert handoff["reviewer_notes"] == [
+                json.loads((tmp_path / "lead" / f"reviewer-{i}.json").read_text()) for i in range(1, count + 1)
+            ]
+            ai.dump_json(directory / "result.json", result())
+            return
+        for i in range(1, count + 1):
+            note = {
+                "group_id": f"G{i}",
+                "checked": ["module"],
+                "candidates": [],
+                "handoffs": [],
+                "rechecks": [],
+                "feedback": [],
+                "runtime_gaps": [],
+            }
+            ai.dump_json(directory / f"reviewer-{i}.json", note)
+
+    monkeypatch.setenv("AI_REVIEW_MAX_REVIEWERS", "2")
+    monkeypatch.setattr(ai, "run_agent", stage)
+
+    plan = ai.run_preprocessor(manifest, tmp_path)
+    if focus_note:
+        assert plan["focus_reply"] == focus_reply
+    actual_mode, notes = ai.run_reviewers(manifest, plan, tmp_path)
+    output = ai.run_reporter(manifest, plan, notes, interactions, tmp_path)
+
+    expected = [("preprocessor", "low", 0)]
+    if count:
+        expected += [("lead", "high", 2 if count > 1 else 0), ("reporter", "low", 0)]
+    assert stages == expected and actual_mode == mode
+    assert "focus_reply" not in output
+    assert output["summary"] == ("Review complete." if count else "Previous summary.")
 
 
-def test_activity_keeps_original_hidden_json_from_an_older_review(pr, phase, agent, history):
-    saved = (
-        json.dumps(
+def test_publisher_does_not_accept_an_unanswered_comment():
+    interactions = {
+        "required_finding_ids": ["F001"],
+        "findings": [{"id": "F001", "status": "waived", "pending_comments": [{"key": "review:22"}]}],
+    }
+    with pytest.raises(ValueError, match="Developer replies"):
+        ai.check_review_result(result(), [], interactions, {})
+
+
+def test_reviewer_note_rejects_invalid_replacement():
+    group = {"id": "G1", "finding_ids": [], "comment_keys": []}
+    note = {
+        "group_id": "G1",
+        "rechecks": [],
+        "feedback": [],
+        "handoffs": [],
+        "candidates": [
             {
-                "status": "reviewing",
-                "head": history.head,
-                "base": history.base,
-                "incomplete_review_summary": "Check the remaining caller.",
-                "round": 1,
-                "total": 2,
-                "findings": [],
+                "id": "C1",
+                "path": "README.md",
+                "line": 1,
+                "evidence": "Bad line.",
+                "replacement": {"start_line": 2, "code": "fixed"},
+            }
+        ],
+    }
+    with pytest.raises(ValueError, match="Invalid replacement range or code on C1"):
+        ai.check_note(note, group, {"README.md": {1: 1}})
+
+
+@pytest.mark.parametrize(
+    "path,line,error",
+    [
+        ("README.md", 1, None),
+        ("unknown.md", 1, "outside the current PR"),
+        ("../README.md", 1, "outside the current PR"),
+        ("/README.md", 1, "outside the current PR"),
+        ("README.md", 2, "not a changed RIGHT line"),
+    ],
+)
+def test_replacement_preview_uses_the_reviewed_file(history, tmp_path, pr, phase, path, line, error):
+    head = tmp_path / "head"
+    ai.git(history.repo, "worktree", "add", "--detach", str(head), history.head)
+    edit = {"start_line": 1, "code": "```sh\ninstall\n```"}
+    item = dict(finding(line), path=path, source="G1/C1", replacement=edit)
+    notes = [{"group_id": "G1", "candidates": [{"id": "C1"}], "handoffs": [], "rechecks": []}]
+    anchors = {"README.md": {1: 1}}
+    if error:
+        with pytest.raises(ValueError, match=error):
+            ai.check_review_result(result(findings=[item]), notes, {"findings": []}, anchors)
+        return
+
+    ai.check_review_result(result(findings=[item]), notes, {"findings": []}, anchors)
+    assert "preview" not in item and "suggestion_mode" not in item
+    preview, suggestion_mode = ai.replacement_view(path, line, edit, head, anchors)
+    item.update(id="F001", head=pr.pull["head"]["sha"])
+    assert suggestion_mode and preview.startswith("-Run the installer.")
+    assert "````suggestion\n```sh\ninstall\n```\n````" in ai.finding_body(
+        item, None, True, replacement=edit, preview=preview, suggestion_mode=suggestion_mode
+    )
+    assert "````diff\n-Run the installer." in ai.finding_body(item, None, False, replacement=edit, preview=preview)
+
+
+def test_feedback_on_one_finding_can_have_separate_owners():
+    replies = ["review:12", "review:13"]
+    manifest = {
+        "required_paths": [],
+        "comparison": {"strategy": "unchanged"},
+        "code": {"pr": {"changed_files": [{"path": "already_reviewed.py", "status": "M"}]}, "round": None},
+        "interaction": {"pending_comment_keys": replies},
+    }
+    interactions = {
+        "last_published_review": {},
+        "findings": [{"id": "F001", "status": "open", "path": "already_reviewed.py"}],
+        "required_finding_ids": ["F001"],
+    }
+    groups = [
+        {"scope": "Caller guard", "paths": [], "finding_ids": ["F001"], "comment_keys": [replies[0]]},
+        {"scope": "Upstream contract", "paths": [], "finding_ids": [], "comment_keys": [replies[1]]},
+    ]
+    plan = {
+        "pr_intent": "Change the caller",
+        "round_context": "Two replies on F001 refer to different contracts.",
+        "groups": groups,
+        "inherited_scope": "The remaining PR paths retain their previous coverage.",
+    }
+    ai.check_plan(plan, manifest, interactions)
+
+    groups[0]["comment_keys"].append(replies[1])
+    with pytest.raises(ValueError, match="review:13"):
+        ai.check_plan(plan, manifest, interactions)
+
+
+@pytest.mark.parametrize("strategy", ["direct", "baseline_changed"])
+def test_plan_rechecks_open_findings_on_owned_and_withdrawn_paths(strategy):
+    manifest = {
+        "required_paths": ["fixed.py"],
+        "comparison": {"strategy": strategy},
+        "code": {
+            "pr": {
+                "changed_files": [
+                    {"path": "fixed.py", "status": "M"},
+                    {"path": "new.py", "old_path": "old.py", "status": "R100"},
+                    {"path": "other.py", "status": "M"},
+                ]
             },
-            indent=2,
+            "round": {"changed_files": [{"path": "withdrawn.py", "status": "D"}]} if strategy == "direct" else None,
+            "baseline": {"dropped_paths": ["withdrawn.py"]} if strategy == "baseline_changed" else None,
+        },
+        "interaction": {"pending_comment_keys": []},
+    }
+    interactions = {
+        "last_published_review": {},
+        "findings": [
+            {"id": fid, "path": path, "status": "open"}
+            for fid, path in (("F001", "fixed.py"), ("F002", "old.py"), ("F003", "withdrawn.py"), ("F004", "other.py"))
+        ],
+        "required_finding_ids": [],
+    }
+    group = {"paths": ["fixed.py", "new.py"], "finding_ids": [], "comment_keys": []}
+    plan = {"pr_intent": "Fix two modules", "round_context": "Code-only push", "groups": [group]}
+    with pytest.raises(ValueError, match="Historical finding assignments") as exc:
+        ai.check_plan(plan, manifest, interactions)
+    assert all(fid in str(exc.value) for fid in ("F001", "F002", "F003"))
+
+    group["finding_ids"] = ["F001", "F002", "F003"]
+    ai.check_plan(plan, manifest, interactions)
+    group["paths"] = ["new.py"]
+    with pytest.raises(ValueError, match=r"fixed\.py"):
+        ai.check_plan(plan, manifest, interactions)
+    group["paths"] = ["fixed.py", "new.py"]
+    plan["groups"].append({**group, "paths": ["new.py"], "finding_ids": []})
+    with pytest.raises(ValueError, match=r"Primary path assignments.*new\.py"):
+        ai.check_plan(plan, manifest, interactions)
+    plan["groups"][1]["paths"] = ["upstream.py"]
+    with pytest.raises(ValueError, match=r"outside the current PR diff.*upstream\.py"):
+        ai.check_plan(plan, manifest, interactions)
+
+
+@pytest.mark.parametrize("emit_final", [True, False])
+def test_archive_native_stage_outputs(tmp_path, monkeypatch, emit_final):
+    tool = tmp_path / "dsh"
+    events = ""
+    if emit_final:
+        events = (
+            '{"type":"tool-call","name":"read_file"}\n'
+            '{"type":"final","reason":{"kind":"completed"},"text":"Review finished."}\n'
         )
-        + "\n-->"
+    tool.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "assert sys.stdin.read() == 'review this module'\n"
+        f"print({events!r})\n"
+        "print('  ')\n"
+        "print('stage diagnostic', file=sys.stderr)\n"
     )
-    summary = pr.post(f"{ai.STATE_MARKER}\n\nPrevious review{ai.STATE_DATA_MARKER}{saved}")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("AI_REVIEW_MODEL", "test-model")
+    monkeypatch.setenv("AI_REVIEW_API", "https://gateway.example.invalid")
+    monkeypatch.setenv("AI_REVIEW_KEY", "test-key")
+    stage = tmp_path / "agent-output"
+    if not emit_final:
+        with pytest.raises(RuntimeError, match="agent-output emitted no DSH events"):
+            ai.run_agent(stage, "review this module", "low")
+        assert (stage / "stderr.log").read_text() == "stage diagnostic\n"
+        return
+    ai.run_agent(stage, "review this module", "low")
+    assert (stage / "prompt.md").read_text() == "review this module"
+    assert json.loads((stage / "events.jsonl").read_text().splitlines()[0])["name"] == "read_file"
+    assert (stage / "stderr.log").read_text() == "stage diagnostic\n"
+    assert (stage / "answer.txt").read_text() == "Review finished."
+    plugins = {p["id"]: p for p in json.loads((stage / "patch.yml").read_text())}
+    assert plugins["session-persistence-jsonl"]["config"]["root"] == str(stage / "sessions")
 
-    def unavailable(*_):
-        assert summary["body"].endswith(ai.STATE_DATA_MARKER + saved)
-        assert "**Reviewing**" in pr.visible_summary()
-        raise RuntimeError("model unavailable")
 
-    agent.side_effect = unavailable
-    phase("prepare", pr.command())
-    with pytest.raises(RuntimeError, match="model unavailable"):
-        phase("review")
-    assert "**Review failed**" in pr.visible_summary()
-    assert "Check the remaining caller." in pr.visible_summary()
-    assert summary["body"].endswith(ai.STATE_DATA_MARKER + saved)
+def test_run_agent_prints_stderr_on_failure(tmp_path, monkeypatch, capsys):
+    tool = tmp_path / "dsh"
+    tool.write_text(f"#!{sys.executable}\nimport sys\nprint('gateway 502', file=sys.stderr)\nsys.exit(2)\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("AI_REVIEW_MODEL", "test-model")
+    monkeypatch.setenv("AI_REVIEW_API", "https://gateway.example.invalid")
+    monkeypatch.setenv("AI_REVIEW_KEY", "test-key")
+    with pytest.raises(subprocess.CalledProcessError):
+        ai.run_agent(tmp_path / "failed-stage", "prompt", "low")
+    assert "gateway 502" in capsys.readouterr().err
 
 
-def test_previous_format_retains_model_prose_across_a_waiver():
-    summary = "Checked feature.py. Still need to review second.py."
-    state = ai.State.from_dict(
-        {
-            "status": "reviewing",
-            "head": "old-head",
-            "total": 1,
-            "coverage_complete": False,
-            "message": "@maintainer waived 1 finding(s) at commit `old-head`.",
-            "incomplete_review_summary": summary,
-            "findings": [],
-        }
-    )
-    assert state.last_review == {"summary": summary}
+def test_validate_cli_reports_malformed_json(tmp_path, monkeypatch):
+    path = tmp_path / "preprocessor/plan.json"
+    path.parent.mkdir()
+    path.write_text("{")
+    monkeypatch.setattr(sys, "argv", ["ai_review.py", "validate", str(path)])
+    with pytest.raises(SystemExit, match="Validation failed: JSONDecodeError:.*line 1"):
+        ai.main()
+
+
+def test_artifact_masks_key_in_nested_sessions(tmp_path):
+    artifact = tmp_path / "run"
+    sessions = artifact / "lead/.dsh/sessions"
+    sessions.mkdir(parents=True)
+    events = sessions / "child.jsonl"
+    key = b"sample-gateway-value"
+    events.write_bytes(b'{"value":"' + key + b'"}\n')
+    console = artifact / "review.log"
+    console.write_bytes(key + b"\n")
+    outside = tmp_path / "outside.log"
+    outside.write_bytes(key)
+    (artifact / "outside").symlink_to(outside)
+    (artifact / "current.log").symlink_to(console)
+
+    ai.redact_artifact(artifact, key)
+
+    assert json.loads(events.read_text())["value"] == "*" * len(key)
+    assert (artifact / "current.log").read_bytes() == b"*" * len(key) + b"\n"
+    assert not (artifact / "outside").is_symlink()
+    assert outside.read_bytes() == key
+
+
+def test_redact_cli_without_key_preserves_failed_run_log(tmp_path, monkeypatch):
+    log = tmp_path / "review.log"
+    log.write_text("Model configuration unavailable\n")
+    monkeypatch.delenv("AI_REVIEW_KEY", raising=False)
+    monkeypatch.setattr(sys, "argv", ["ai_review.py", "redact-artifact", str(tmp_path)])
+    ai.main()
+    assert log.read_text() == "Model configuration unavailable\n"
