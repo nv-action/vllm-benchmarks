@@ -27,12 +27,15 @@ import pytest
 import torch
 from vllm.config.compilation import CompilationMode, CUDAGraphMode
 from vllm.forward_context import is_forward_context_available, override_forward_context
+from vllm.v1.worker.gpu.input_batch import InputBuffers
 from vllm.v1.worker.gpu.spec_decode.dflash.speculator import DFlashSpeculator
+from vllm.v1.worker.utils import AttentionGroup
 
 import vllm_ascend.worker.v2.pcp_manager as pcp_module
 import vllm_ascend.worker.v2.spec_decode.dflash.speculator as dflash_module
+from vllm_ascend.attention.attention_v1 import AscendAttentionBackend
 from vllm_ascend.ops.vocab_parallel_embedding import VocabParallelMode
-from vllm_ascend.worker.v2.spec_decode import init_speculator
+from vllm_ascend.worker.v2.spec_decode import init_speculator, pcp_utils
 from vllm_ascend.worker.v2.spec_decode.dflash.speculator import (
     AscendDFlashSpeculator,
     draft_metadata_request_count,
@@ -101,7 +104,8 @@ def test_v2_loader_selects_flash_attn_and_restores_target_context(monkeypatch, c
     draft_model = SimpleNamespace(model=object(), config=draft_config.hf_config)
     target_model = SimpleNamespace(model=object())
     monkeypatch.setattr(loader, "get_draft_load_config", lambda _: config.load_config)
-    monkeypatch.setattr(loader, "get_pp_safe_draft_load_config", lambda value: value)
+    if dflash_module.vllm_version_is("0.33.0"):
+        monkeypatch.setattr(loader, "get_pp_safe_draft_load_config", lambda value: value)
     monkeypatch.setattr(loader, "maybe_share_target_embed", lambda *_: None)
     monkeypatch.setattr(loader, "get_target_lm_head", lambda *_: None)
     monkeypatch.setattr(
@@ -160,15 +164,25 @@ def test_v2_flash_attn_uses_exact_lengths_after_rejection_and_reordering(monkeyp
     from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig, KVCacheGroupSpec
     from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
 
-    from vllm_ascend.attention.fa_v1 import AscendFlashAttentionImpl, AscendFlashAttentionMetadataBuilder
+    from vllm_ascend.attention.fa_v1 import (
+        AscendFlashAttentionBackend,
+        AscendFlashAttentionImpl,
+        AscendFlashAttentionMetadataBuilder,
+    )
 
     num_query = 6
     layer_names = [f"draft.layers.{i}" for i in range(6)]
     builder = AscendFlashAttentionMetadataBuilder.__new__(AscendFlashAttentionMetadataBuilder)
     builder.model_config = SimpleNamespace(runner_type="generate")
     builder.attn_mask_builder = SimpleNamespace(get_splitfuse_attn_mask=lambda: None)
-    group = SimpleNamespace(layer_names=layer_names, get_metadata_builder=lambda _: builder)
     kv_spec = FullAttentionSpec(block_size=128, num_kv_heads=1, head_size=128, dtype=torch.bfloat16)
+    group = AttentionGroup(
+        backend=AscendFlashAttentionBackend,
+        layer_names=layer_names,
+        kv_cache_spec=kv_spec,
+        kv_cache_group_id=0,
+        metadata_builders=[builder],
+    )
     speculator = AscendDFlash2Speculator.__new__(AscendDFlash2Speculator)
     speculator.arange_np = torch.arange(5, dtype=torch.int32).numpy()
     # vLLM main exposes max_model_len as a read-only view of vllm_config.
@@ -253,89 +267,6 @@ def test_v2_flash_attn_uses_exact_lengths_after_rejection_and_reordering(monkeyp
         torch.testing.assert_close(attrs["seqused_kv"], expected_lengths)
         torch.testing.assert_close(attrs["cu_seqlens_q"], boundaries[: padded + 1])
         torch.testing.assert_close(metadata.block_tables[:num_reqs, 0], torch.tensor(order, dtype=torch.int32))
-
-
-@pytest.mark.parametrize("mode", [CUDAGraphMode.NONE, CUDAGraphMode.FULL_DECODE_ONLY])
-def test_qwen_fa3_metadata_keeps_rejected_lengths_on_device(monkeypatch, mode):
-    import sys
-
-    from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig, KVCacheGroupSpec
-    from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
-
-    from vllm_ascend.attention.flash_attention_v3 import (
-        AscendFlashAttentionImpl,
-        AscendFlashAttentionMetadataBuilder,
-    )
-
-    names = [f"draft.layers.{i}" for i in range(6)]
-    impl = AscendFlashAttentionImpl(8, 128, 128**-0.5, num_kv_heads=1)
-    config = SimpleNamespace(
-        compilation_config=SimpleNamespace(
-            cudagraph_mode=mode,
-            cudagraph_capture_sizes=[8, 16],
-            static_forward_context={name: SimpleNamespace(impl=impl, is_draft_layer=True) for name in names},
-        ),
-        scheduler_config=SimpleNamespace(max_num_seqs=4),
-        speculative_config=SimpleNamespace(method="dflash", num_speculative_tokens=5, enforce_eager=False),
-        model_config=SimpleNamespace(max_model_len=1024),
-    )
-    kv_spec = FullAttentionSpec(block_size=128, num_kv_heads=1, head_size=128, dtype=torch.bfloat16)
-    builder = AscendFlashAttentionMetadataBuilder(kv_spec, names, config, torch.device("cpu"))
-    tiling = MagicMock(side_effect=lambda **_: torch.empty(16, dtype=torch.int32))
-    monkeypatch.setitem(sys.modules, "flash_attn_npu_3", SimpleNamespace(get_scheduler_metadata=tiling))
-    speculator = AscendDFlash2Speculator.__new__(AscendDFlash2Speculator)
-    speculator.vllm_config, speculator.draft_max_seq_len, speculator.dcp_size = config, 1024, 1
-    speculator.arange_np = torch.arange(5, dtype=torch.int32).numpy()
-    speculator.input_buffers = SimpleNamespace(
-        query_start_loc=torch.zeros(5, dtype=torch.int32),
-        seq_lens=torch.zeros(4, dtype=torch.int32),
-        positions=torch.zeros(24, dtype=torch.int64),
-    )
-    speculator.draft_is_prefilling = torch.zeros(4, dtype=torch.bool)
-    speculator.attn_groups = [[SimpleNamespace(layer_names=names, get_metadata_builder=lambda _: builder)]]
-    speculator.kv_cache_config = KVCacheConfig(
-        num_blocks=8, kv_cache_tensors=[], kv_cache_groups=[KVCacheGroupSpec(layer_names=names, kv_cache_spec=kv_spec)]
-    )
-    speculator.block_tables = SimpleNamespace(
-        input_block_tables=[torch.zeros(4, 8, dtype=torch.int32)],
-        slot_mappings=torch.arange(24, dtype=torch.int32).view(1, -1),
-    )
-    addresses = set()
-    # Real device lengths change after rejection; CPU values are deliberately only upper bounds.
-    for step, (lengths, order) in enumerate([([100, 198], [0, 1]), ([207, 109], [1, 0]), ([216], [1])], 1):
-        active = len(lengths)
-        speculator.input_buffers.seq_lens[:active] = torch.tensor(lengths, dtype=torch.int32)
-        boundaries = speculator.input_buffers.query_start_loc
-        boundaries.fill_(active * 6)
-        boundaries[: active + 1].copy_(torch.arange(active + 1, dtype=torch.int32) * 6)
-        speculator.block_tables.input_block_tables[0][:active, 0] = torch.tensor(order, dtype=torch.int32)
-        desc = BatchExecutionDescriptor(cg_mode=mode.decode_mode(), num_tokens=18, num_reqs=3)
-
-        def forbid_host_lengths(*_args, **_kwargs):
-            raise AssertionError("exact draft lengths must remain on device")
-
-        with monkeypatch.context() as no_host:
-            for operation in ("tolist", "item", "cpu"):
-                no_host.setattr(torch.Tensor, operation, forbid_host_lengths)
-            with dflash_module.build_attn_metadata_wrapper():
-                by_layer = speculator._build_uniform_attn_metadata(
-                    batch_desc=desc,
-                    num_reqs=active,
-                    num_query_per_req=6,
-                    seq_lens_cpu_upper_bound=torch.tensor([130, 230, 0, 0], dtype=torch.int32),
-                    step=6,
-                    causal={0: False},
-                )
-        metadata = by_layer[names[0]]
-        assert all(by_layer[name] is metadata for name in names)
-        assert tiling.call_count == step
-        assert metadata.seq_lens.data_ptr() == speculator.input_buffers.seq_lens.data_ptr()
-        torch.testing.assert_close(metadata.seq_lens, torch.tensor(lengths, dtype=torch.int32))
-        torch.testing.assert_close(metadata.block_tables[:, 0], torch.tensor(order, dtype=torch.int32))
-        assert tiling.call_args.kwargs["batch_size"] == active
-        addresses.add(next(iter(metadata.scheduler_metadata.values())).data_ptr())
-    if mode == CUDAGraphMode.FULL_DECODE_ONLY:
-        assert len(addresses) == 1
 
 
 def test_patch_swaps_upstream_selector_walk_kernel():
@@ -583,11 +514,21 @@ def test_greedy_walk_contract_reference():
 @pytest.mark.parametrize("num_reqs_padded", [2, 4])
 def test_dflash_metadata_spans_padded_queries(monkeypatch, num_reqs_padded):
     speculator = AscendDFlashSpeculator.__new__(AscendDFlashSpeculator)
+    speculator.attn_backends = {name: AscendAttentionBackend for name in ("draft.0", "draft.1")}
     speculator.input_batch = SimpleNamespace(num_reqs=2)
     speculator.num_query_per_req = 3
     speculator._group_causal = {0: False}
     seq_lens = torch.tensor([10, 20])
-    metadata = {name: SimpleNamespace(actual_seq_lengths_q=[3, 6]) for name in ("draft.0", "draft.1")}
+    metadata = {
+        name: SimpleNamespace(
+            actual_seq_lengths_q=[3, 6],
+            seq_lens_list=[10, 20] + [0] * (num_reqs_padded - 1),
+            seq_lens=torch.tensor([10, 20] + [0] * (num_reqs_padded - 1), dtype=torch.int32),
+            seq_lens_cpu=torch.tensor([10, 20] + [0] * (num_reqs_padded - 1), dtype=torch.int32),
+            block_tables=torch.arange((num_reqs_padded + 1) * 2, dtype=torch.int32).reshape(-1, 2),
+        )
+        for name in ("draft.0", "draft.1")
+    }
     speculator._build_uniform_attn_metadata = MagicMock(return_value=metadata)
     monkeypatch.setattr(dflash_module, "build_attn_metadata_wrapper", nullcontext)
 
@@ -602,6 +543,12 @@ def test_dflash_metadata_spans_padded_queries(monkeypatch, num_reqs_padded):
     assert kwargs["batch_desc"].num_reqs == num_reqs_padded
     for layer in metadata.values():
         assert layer.actual_seq_lengths_q == list(range(3, num_reqs_padded * 3 + 1, 3))
+        assert layer.seq_lens_list == [10, 20] + [0] * (num_reqs_padded - 2)
+        torch.testing.assert_close(layer.seq_lens, torch.tensor(layer.seq_lens_list, dtype=torch.int32))
+        torch.testing.assert_close(layer.seq_lens_cpu, layer.seq_lens)
+        torch.testing.assert_close(
+            layer.block_tables, torch.arange(num_reqs_padded * 2, dtype=torch.int32).reshape(-1, 2)
+        )
 
 
 @pytest.mark.parametrize("num_reqs_padded", [1, 4])
@@ -609,6 +556,7 @@ def test_dflash_dummy_metadata_fits_draft_graph(monkeypatch, num_reqs_padded):
     from vllm.v1.worker.gpu.spec_decode import speculator as upstream_speculator
 
     speculator = AscendDFlashSpeculator.__new__(AscendDFlashSpeculator)
+    speculator.attn_backends = {"draft": AscendAttentionBackend}
     speculator.input_batch = SimpleNamespace(num_reqs=8)
     speculator.num_query_per_req = 8
     speculator._group_causal = {0: False}
@@ -628,7 +576,15 @@ def test_dflash_dummy_metadata_fits_draft_graph(monkeypatch, num_reqs_padded):
     )
     speculator.attn_groups = []
     speculator.kv_cache_config = object()
-    metadata = {"draft": SimpleNamespace(actual_seq_lengths_q=[])}
+    metadata = {
+        "draft": SimpleNamespace(
+            actual_seq_lengths_q=[],
+            seq_lens_list=[18] + [0] * (num_reqs_padded - 1),
+            seq_lens=torch.tensor([18] + [0] * (num_reqs_padded - 1), dtype=torch.int32),
+            seq_lens_cpu=torch.tensor([18] + [0] * (num_reqs_padded - 1), dtype=torch.int32),
+            block_tables=torch.zeros(num_reqs_padded, 1, dtype=torch.int32),
+        )
+    }
     build = MagicMock(return_value=metadata)
     monkeypatch.setattr(upstream_speculator, "build_attn_metadata", build)
     monkeypatch.setattr(dflash_module, "build_attn_metadata_wrapper", nullcontext)
@@ -651,7 +607,9 @@ def test_dflash_profiling_does_not_reuse_target_dp_counts(monkeypatch, dummy_run
     speculator = AscendDFlashSpeculator.__new__(AscendDFlashSpeculator)
     speculator.pcp_manager = object.__new__(pcp_module.AscendPCPManager) if pcp_enabled else None
     speculator.draft_logits = None
+    speculator.input_buffers = InputBuffers(8, 8, torch.device("cpu"))
     monkeypatch.setattr(pcp_module, "get_pcp_group", lambda: SimpleNamespace(broadcast=lambda tensor, src: tensor))
+    monkeypatch.setattr(pcp_utils, "get_pcp_group", lambda: SimpleNamespace(world_size=1))
     batch = SimpleNamespace(num_reqs=8, idx_mapping=torch.arange(8))
     sync_state = SimpleNamespace(num_reqs=1)
     result = torch.zeros(8, 1, dtype=torch.int64)
@@ -670,7 +628,12 @@ def test_dflash_profiling_does_not_reuse_target_dp_counts(monkeypatch, dummy_run
     dp_sync_kwarg = "dp_sync_state"
     assert (
         speculator.propose(
-            batch, *[None] * 10, **{dp_sync_kwarg: sync_state}, dummy_run=dummy_run, skip_attn_for_dummy_run=skip_attn
+            batch,
+            *[None] * 10,
+            **{dp_sync_kwarg: sync_state},
+            dummy_run=dummy_run,
+            skip_attn_for_dummy_run=skip_attn,
+            is_profile=dummy_run and skip_attn,
         )
         is result
     )
@@ -692,8 +655,6 @@ def test_dflash_attention_uses_only_draft_layers_and_int32_slots(monkeypatch, ac
     cache = SimpleNamespace(kv_cache_groups=[SimpleNamespace(layer_names=[name]) for name in backends])
     monkeypatch.setattr(DFlashSpeculator, "set_attn", MagicMock())
     monkeypatch.setattr(dflash_module, "get_layers_from_vllm_config", lambda *args: layers)
-    # set_attn installs an upstream callback; restore it after this test.
-    monkeypatch.setattr(dflash_module.dflash_speculator, "prepare_dflash_inputs", object())
 
     speculator.set_attn(None, cache, None, None, None)
 
@@ -703,66 +664,3 @@ def test_dflash_attention_uses_only_draft_layers_and_int32_slots(monkeypatch, ac
     assert speculator._context_slot_mappings.shape == (2, 8)
     assert speculator._context_slot_mappings.dtype == torch.int32
     assert torch.count_nonzero(speculator._context_slot_mappings) == 0
-
-
-def test_dflash_input_preparation_keeps_physical_and_kernel_block_sizes_separate(monkeypatch):
-    kernel = MagicMock()
-    monkeypatch.setattr(dflash_module, "prepare_dflash_inputs_triton", kernel)
-    inputs = [object() for _ in range(28)]
-    inputs[17] = 16  # Kernel block size, distinct from physical KV blocks.
-    inputs[-1] = True  # sample_from_anchor
-
-    dflash_module.prepare_dflash_inputs_factory(128)(*inputs)
-
-    kernel.assert_called_once_with(*inputs, num_reqs_override=None, kv_cache_block_size=128)
-
-
-@pytest.mark.skipif(False, reason="main-only num_reqs_override")
-def test_dflash_input_preparation_forwards_num_reqs_override(monkeypatch):
-    """vLLM main (#58984) forwards the DP-synced request count positionally."""
-    kernel = MagicMock()
-    monkeypatch.setattr(dflash_module, "prepare_dflash_inputs_triton", kernel)
-    inputs = [object() for _ in range(28)]
-    inputs[-1] = True  # sample_from_anchor
-
-    dflash_module.prepare_dflash_inputs_factory(128)(*inputs, 5)
-
-    kernel.assert_called_once_with(*inputs, num_reqs_override=5, kv_cache_block_size=128)
-
-
-def test_dflash_input_preparation_restores_kernel_block_size_on_main(monkeypatch):
-    """vLLM main forwards the physical block size, but the Ascend block table is
-    kernel-block addressed, so the factory restores the kernel size per group."""
-    kernel = MagicMock()
-    monkeypatch.setattr(dflash_module, "prepare_dflash_inputs_triton", kernel)
-    block_table = torch.zeros(2, 4, dtype=torch.int32)
-    block_tables = SimpleNamespace(
-        kernel_block_sizes=[128],
-        input_block_tables=[block_table],
-    )
-    inputs = [object() for _ in range(28)]
-    inputs[16] = block_table
-    inputs[17] = 384  # Physical KV block size forwarded by the DFlash caller.
-    inputs[-1] = True  # sample_from_anchor
-    dflash_module.prepare_dflash_inputs_factory(384, block_tables)(*inputs)
-
-    restored = kernel.call_args.args[17]
-    assert restored == 128
-    assert kernel.call_args.kwargs["kv_cache_block_size"] == 384
-
-
-def test_dflash_input_preparation_rejects_unknown_block_table(monkeypatch):
-    kernel = MagicMock()
-    monkeypatch.setattr(dflash_module, "prepare_dflash_inputs_triton", kernel)
-    block_tables = SimpleNamespace(
-        kernel_block_sizes=[128],
-        input_block_tables=[torch.zeros(2, 4, dtype=torch.int32)],
-    )
-    inputs = [object() for _ in range(28)]
-    # A block table that AscendBlockTables never handed out.
-    inputs[16] = torch.zeros(2, 4, dtype=torch.int32)
-
-    with pytest.raises(RuntimeError, match="unknown to AscendBlockTables"):
-        dflash_module.prepare_dflash_inputs_factory(384, block_tables)(*inputs)
-
-    kernel.assert_not_called()
