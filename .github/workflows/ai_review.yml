@@ -68,6 +68,7 @@ jobs:
 
       - name: Review the PR and publish findings
         shell: bash
+        timeout-minutes: 60
         env:
           GH_TOKEN: ${{ secrets.PAT_TOKEN }}
           GH_REPO: ${{ github.repository }}
