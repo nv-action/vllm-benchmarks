@@ -1,43 +1,55 @@
 # L1 Global Checklist
 
-Apply these project-specific constraints across domains. Cite the stable rule
-ID and establish the impact in the changed path.
+Cross-domain rules every PR is checked against. Owned by all maintainers
+(multi-approval to change). Distilled from `AGENTS.md`; keep entries stable
+IDs (`L1#slug`) so agent findings can cite them.
 
 ## Configuration
 
-- `L1#no-new-env-vars` [Default: SHOULD-FIX]: User-facing switches must
-  use typed additional config unless the value is required
-  before config exists. For that bootstrap exception, check the justification,
-  `VLLM_ASCEND_*` naming, registration in `vllm_ascend/envs.py` and
-  documentation. Report switches that bypass additional config without need
-  or lack the required registration, naming or documentation.
-- `L1#no-raw-dict-config` [Default: SHOULD-FIX]: For a new user-facing
-  additional config key, follow typed sub-config parsing in
-  `vllm_ascend/ascend_config.py`, its consumer and the additional configuration
-  table. Report keys that bypass typed parsing, lack documentation or
-  unnecessarily tie the public name to one workload.
+- `L1#no-new-env-vars` [Default: MUST-FIX]: Do not add new environment variables. User-facing
+  configuration belongs in vLLM's additional config mechanism
+  (`vllm_ascend/ascend_config.py`). An env var is a last resort (bootstrap
+  values only), must follow `VLLM_ASCEND_*` naming, be defined in
+  `vllm_ascend/envs.py`, and be documented.
+- `L1#no-raw-dict-config` [Default: MUST-FIX]: New config keys need typed parsing in
+  `ascend_config.py` following the sub-config pattern (`EplbConfig`,
+  `RlConfig`), a table entry in the additional config docs, and a name that
+  generalizes beyond the motivating workload.
+
+## Code style
+
+- `L1#top-level-imports` [Default: SHOULD-FIX]: Imports at the top of the file, except circular
+  imports, lazy worker/isolation-process loading, and `TYPE_CHECKING` blocks.
+- `L1#no-new-globals` [Default: MUST-FIX]: No new module-level mutable globals; pass dependencies
+  explicitly. Allowed: `ALL_UPPER_CASE` constants and immutable config.
+- `L1#no-magic-numbers` [Default: SHOULD-FIX]: Magic numbers become named constants.
 
 ## NPU hot paths
 
-- `L1#no-item-sync` [Default: MUST-FIX]: For an added scalar or list read
-  from a device tensor, trace tensor residency, frequency, scheduling impact
-  and available profiling. Account for existing synchronization and
-  CPU-resident values. Report an avoidable or unjustified host wait introduced
-  on a per-step NPU hot path, citing the actual synchronization point and its
-  impact.
-- `L1#no-cpu-transfer-hot-path` [Default: SHOULD-FIX]: For an added copy
-  between host and device, verify source and destination residency, per-step
-  frequency and whether the data can stay in place or on device. Report an
-  avoidable transfer introduced in an active hot path.
+- `L1#no-item-sync` [Default: MUST-FIX]: `tensor.item()` on a device tensor forces an NPU→CPU
+  sync and blocks AsyncScheduler in hot paths. Requires profiling evidence
+  and a documented justification; prefer device-side ops or batching.
+- `L1#no-cpu-transfer-hot-path` [Default: SHOULD-FIX]: Avoid CPU↔NPU transfers in hot paths; prefer
+  in-place ops where safe.
 
-## Shared state and architecture
+## Architecture
 
-- `L1#no-new-globals` [Default: SHOULD-FIX]: For added mutable process-wide
-  state, trace who owns, mutates and resets it across requests or workers.
-  Constants and immutable configuration are allowed. Report a new mutable
-  global that lacks a necessary shared lifetime or isolation for its consumers.
-- `L1#model-registry-pattern` [Default: MUST-FIX]: For an introduced or
-  modified Ascend model adapter, trace registration through
-  `vllm_ascend/models/__init__.py` and the inherited upstream model interface.
-  Report an adapted model that cannot be selected or invoked through the
-  supported registry and interface.
+- `L1#patch-justified` [Default: MUST-FIX]: New `vllm_ascend/patch/` entries must name the
+  upstream component, stay minimal, and carry an upstream-contribution plan.
+- `L1#model-runner-justified` [Default: MUST-FIX]: New `model_runner` behavior must explain why
+  existing extension points cannot cover it, and its NPU performance and
+  compatibility impact.
+- `L1#model-registry-pattern` [Default: MUST-FIX]: Adapted models register in
+  `vllm_ascend/models/__init__.py` following existing inheritance patterns;
+  follow the model-adapter walkthrough for new models.
+
+## PR hygiene
+
+- `L1#release-note` [Default: SHOULD-FIX]: User-facing changes ship a release note fragment in
+  `release_notes/fragments/<PR>.yaml`. Internal refactors, tests, CI and
+  doc typos do not. Performance entries need a scenario and a measured
+  effect; config changes need old → new + migration.
+- `L1#commit-format` [Default: MUST-FIX]: Conventional Commits (`feat|fix|perf|refactor|test|docs|chore:`)
+  with a sign-off; PR titles use bracketed tags (`[BugFix]`, `[Feature]`, `[Doc]`).
+- `L1#tests-run` [Default: SHOULD-FIX]: Python changes run `bash format.sh ci`; unit tests live in
+  `tests/ut` and run on CPU.
