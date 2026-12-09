@@ -366,7 +366,7 @@ jobs:
       image: >-
         ${{ (needs.setup-vars.outputs.run_on_recipe == 'true' && matrix.test_config['run-on-recipe'] == true &&
         matrix.test_config.name == 'DeepSeek-V4.1-Flash-w4a8-PD-MRV2' &&
-        'quay.io/ascend/vllm-ascend:v0.34.0rc1-a3@sha256:49bbf712010a34848db69bfbdf4153c60b007711db76eb313bbe6555a5ccb97c') ||
+        'swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend:nightly-ci-releases-v0.34.0-a3') ||
         format('swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend{0}:nightly-ci-{1}-a3', inputs.image_repo_suffix, matrix.vllm_ascend_branch) }}
       ascend_log_prefix: ${{ needs.setup-vars.outputs.ascend_log_prefix }}/${{ matrix.vllm_ascend_branch }}
       vllm_ascend_branch: ${{ matrix.vllm_ascend_branch }}
