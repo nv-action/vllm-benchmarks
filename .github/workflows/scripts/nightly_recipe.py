@@ -216,17 +216,12 @@ def render_pd_cluster(config: dict[str, Any], render: dict[str, Any]) -> dict[st
             "server_cmd_template": [placeholders.get(arg, arg) for arg in argv[3:]],
         }
 
-    smoke = recipe["smoke_benchmark"]
     return {
         **config,
         "test_name": f"{config['test_name']}-Recipe",
         "data_parallel_multi_port": True,
         "config": nodes,
         "templates": templates,
-        "benchmarks": {smoke: config["benchmarks"][smoke]},
-        "test_content": ["chat_completion"],
-        "chat_prompts": ["Reply with a short greeting."],
-        "api_keyword_args": {"max_tokens": 2048},
     }
 
 

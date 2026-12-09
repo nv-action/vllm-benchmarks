@@ -139,14 +139,21 @@ class TestNightlyPDRecipe(unittest.TestCase):
                 {"node_index": 0, "envs": {"HCCL_BUFFSIZE": "old", "NO_PROXY": "localhost"}},
                 {"node_index": 1, "envs": {}},
             ],
-            "benchmarks": {"warmup": {"baseline": 0}, "legacy-load": {"baseline": 500}},
+            "benchmarks": {
+                "accuracy": {"case_type": "accuracy", "dataset_path": "org/accuracy", "baseline": 89.39},
+                "warmup": {"baseline": 0},
+                "legacy-load": {"baseline": 500, "threshold": 0.95, "num_prompts": 256},
+            },
+            "test_content": ["spec_decode_acceptance", "chat_completion"],
+            "acceptance_rate": {"baseline": 0.69, "tolerance": 0.05, "benchmark": "accuracy"},
+            "chat_prompts": ["Use the original SIT prompt."],
+            "api_keyword_args": {"max_tokens": 128},
             "recipe": {
                 "hf_id": "org/model",
                 "hardware": "ascend_910c",
                 "variant": "ascend_w4a8",
                 "deploy_type": "pd_cluster",
                 "preset": "a3_pd",
-                "smoke_benchmark": "warmup",
             },
         }
         self.render: dict[str, Any] = {
@@ -200,11 +207,16 @@ class TestNightlyPDRecipe(unittest.TestCase):
         self.assertEqual(result["templates"][0]["envs"]["NO_PROXY"], "localhost")
         self.assertEqual(result["templates"][1]["envs"]["ASCEND_RT_VISIBLE_DEVICES"], "${VISIBLE_DEVICES}")
         self.assertIn("${NODE_1_IP}", result["templates"][1]["server_cmd_template"])
-        self.assertEqual(result["benchmarks"], {"warmup": {"baseline": 0}})
-        self.assertEqual(result["test_content"], ["chat_completion"])
         self.assertEqual(
             nightly_recipe.recipe_url(self.config["recipe"]), "https://recipes.vllm.ai/org/model/presets/a3_pd.json"
         )
+
+    def test_recipe_preserves_sit_test_configuration(self) -> None:
+        result = nightly_recipe.apply_render(self.config, self.render)
+        for key in ("benchmarks", "test_content", "acceptance_rate", "chat_prompts", "api_keyword_args"):
+            with self.subTest(key=key):
+                self.assertEqual(result[key], self.config[key])
+        self.assertEqual(list(result["benchmarks"]), list(self.config["benchmarks"]))
 
     def test_changed_decode_environment_rejects_the_entire_preset(self) -> None:
         self.render["decode"]["node_commands"][0]["env"]["HCCL_BUFFSIZE"] = "512"
