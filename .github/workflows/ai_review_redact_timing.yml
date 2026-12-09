@@ -1,0 +1,87 @@
+name: Measure review artifact masking
+on:
+  push:
+    branches: [ai-review-validation/redact-timing-acbe4059d]
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  measure:
+    runs-on: linux-amd64-cpu-2-hk
+    container:
+      image: ${{ vars.AI_REVIEW_IMAGE }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ffddce933d320d202d7d2df8ed188e44f4130eb0
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the first review artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          data="$RUNNER_TEMP/ai-review/485-replay"
+          mkdir -p "$data"
+          api="repos/$GITHUB_REPOSITORY/actions"
+          artifact=$(gh api "$api/runs/48230095465/artifacts" --jq '.artifacts[] | select(.name=="ai-review-48230095465-1") | .id')
+          gh api "$api/artifacts/$artifact/zip" > "$RUNNER_TEMP/replay.zip"
+          python3 -m zipfile -e "$RUNNER_TEMP/replay.zip" "$data"
+          du -sh "$data" "$GITHUB_WORKSPACE/.git"
+          cat > "$RUNNER_TEMP/scan.py" <<'PY'
+          import os
+          import subprocess
+          import sys
+          import time
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          directory = Path(os.environ["RUNNER_TEMP"]) / "ai-review/485-replay"
+          env = dict(os.environ, AI_REVIEW_KEY="placeholder-for-timing-only")
+          sample = directory / "timing-marker.txt"
+          sample.write_text(env["AI_REVIEW_KEY"])
+          files = [p for p in directory.rglob("*") if p.is_file() and not p.is_symlink()]
+          print("scan_begin", datetime.now(timezone.utc).isoformat(), "files", len(files),
+                "bytes", sum(p.stat().st_size for p in files), flush=True)
+          started = time.monotonic()
+          subprocess.run([sys.executable, ".github/workflows/scripts/ai_review.py",
+                          "redact-artifact", str(directory)], env=env, check=True)
+          print("scan_end", datetime.now(timezone.utc).isoformat(), "scan_seconds",
+                round(time.monotonic() - started, 3), flush=True)
+          assert sample.read_text() == "*" * len(env["AI_REVIEW_KEY"])
+          PY
+      - name: A - Mask the artifact
+        run: python3 "$RUNNER_TEMP/scan.py"
+
+      - name: Recreate the sibling source checkouts
+        run: |
+          set -euo pipefail
+          sources="$RUNNER_TEMP/ai-review/485-replay-sources"
+          mkdir -p "$sources"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git worktree add --quiet --detach "$sources/head" f0fab6025df98590ee87b4524480b7223f0bd221
+          git init --quiet "$sources/vllm"
+          git -C "$sources/vllm" fetch --quiet --depth=1 https://github.com/vllm-project/vllm.git c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15
+          git -C "$sources/vllm" checkout --quiet --detach FETCH_HEAD
+          du -sh "$sources"
+          date -u
+
+      - name: B - Mask the same artifact with sibling source checkouts
+        run: python3 "$RUNNER_TEMP/scan.py"
+
+      - name: Remove the two replay checkouts
+        run: |
+          set -eu
+          sources="$RUNNER_TEMP/ai-review/485-replay-sources"
+          git worktree remove "$sources/head"
+          python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' "$sources/vllm"
+          rmdir "$sources"
+          date -u
+
+      - name: C - Mask the same artifact after removing the checkouts
+        run: python3 "$RUNNER_TEMP/scan.py"
