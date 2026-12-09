@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
@@ -98,15 +99,22 @@ def review_mutation(name, fields, **values):
     return gh("graphql", payload={"query": query, "variables": {"input": values}})["data"][name]
 
 
-def command_feedback(repo, comment_id, level, title, detail, *, focus=None):
-    """Update the receipt on a command comment, retaining both the command and planning reply."""
+def command_feedback(repo, comment_id, level, title, detail, *, focus=None, summary_title=None, summary=None):
+    """Update the receipt on a command comment, retaining the command and planning reply."""
     marker = "\n\n<!-- ai-review-receipt -->\n"
     focus_marker = "\n\n<!-- ai-review-focus -->\n"
     endpoint = f"{repo}/issues/comments/{comment_id}"
     original, _, receipt = gh(endpoint)["body"].partition(marker)
-    alert = f"---\n> [!{level}]\n> **AI Review · {title}**\n>\n> {detail}"
     focus_block = receipt.partition(focus_marker)[2] if focus is None else f"**Review focus** · {focus}"
-    body = original + marker + alert + (focus_marker + focus_block if focus_block else "")
+    if summary is not None:
+        sections = [f"---\n**AI Review · {title}** · {detail}"]
+        if focus_block:
+            sections.append(focus_block)
+        sections.append(f"<details>\n<summary>{summary_title}</summary>\n\n{summary}\n</details>")
+        body = original + marker + "\n\n".join(sections)
+    else:
+        alert = f"---\n> [!{level}]\n> **AI Review · {title}**\n>\n> {detail}"
+        body = original + marker + alert + (focus_marker + focus_block if focus_block else "")
     return gh(endpoint, "--method", "PATCH", payload={"body": body})
 
 
@@ -184,8 +192,6 @@ def save_summary(repo, pr, state, summary_id, *, artifact=None):
         f"{elapsed} · [View run]({actions_run_url()})",
         "",
     ]
-    if last:
-        lines.extend([last["summary"], ""])
     if by_id:
         lines.extend(["| Severity | Open | Resolved | Waived |", "| --- | ---: | ---: | ---: |"])
         for severity in SEVERITIES:
@@ -231,7 +237,7 @@ def save_summary(repo, pr, state, summary_id, *, artifact=None):
             ]
         )
         for row in history:
-            cells = [f"[{row['label']}]({row['run_url']})"]
+            cells = [f"[{row['label']}]({row['comment_url']})"]
             for change in ("new", "resolved", "waived", "reopened"):
                 cells.append(", ".join(link(fid) for fid in row[change]) or "—")
             lines.append("| " + " | ".join([*cells, str(row["open"])]) + " |")
@@ -250,11 +256,11 @@ def save_summary(repo, pr, state, summary_id, *, artifact=None):
     return comment["id"]
 
 
-def round_changes(state, before, label):
+def round_changes(state, before, label, comment_url):
     """Append one row to the round history table."""
     row = {
         "label": label,
-        "run_url": actions_run_url(),
+        "comment_url": comment_url,
         "new": [],
         "resolved": [],
         "waived": [],
@@ -283,7 +289,7 @@ def publish_gate(repo, pr, state):
 # --- 3. Authorize events and handle lightweight actions ---
 
 
-def waive_findings(repo, pr, current_head, state, summary_id, selector, reason, actor):
+def waive_findings(repo, pr, current_head, comment_url, state, summary_id, selector, reason, actor):
     """Waive matching open findings, resolve their threads and update the board; gate only the reviewed head."""
     selected = [f for f in state["findings"] if f["status"] == "open" and selector in ("all", f["id"])]
     if not summary_id or not selected:
@@ -293,7 +299,7 @@ def waive_findings(repo, pr, current_head, state, summary_id, selector, reason, 
         reply_to_finding(repo, pr, f, f"**Waived by `{actor}`**\n\n{reason}")
         review_mutation("resolveReviewThread", "thread { id }", threadId=f["thread_id"])
         f.update(status="waived", evidence=reason, waived_by=actor)
-    round_changes(state, before, f"After R{state['round_total']} (manual)")
+    round_changes(state, before, f"After R{state['round_total']} (manual)", comment_url)
     save_summary(repo, pr, state, summary_id)
     if current_head == state["head"]:
         publish_gate(repo, pr, state)
@@ -451,7 +457,9 @@ Reapplying `ai-review` on a PR with an existing summary resets the round quota w
             return
         bot_id = gh("user")["id"]
         summary_id, state = load_state(repo, pr, bot_id)
-        if waive_findings(repo, pr, pull["head"]["sha"], state, summary_id, selector, reason, actor):
+        if waive_findings(
+            repo, pr, pull["head"]["sha"], comment["html_url"], state, summary_id, selector, reason, actor
+        ):
             command_feedback(
                 repo,
                 comment["id"],
@@ -669,14 +677,12 @@ def required_review_paths(pr_files, round_files, changed_rule_files, doc_rule_ch
     )
 
 
-def collect_context(repo: Path, output: Path, pull: dict, state: dict, interactions: dict) -> dict:
+def collect_context(repo: Path, output: Path, sources: Path, pull: dict, state: dict, interactions: dict) -> dict:
     """Freeze current source, compare the last published snapshot, then index the evidence for the agents."""
     repo, output = repo.resolve(), output.resolve()
     context = output / "context"
-    sources = output.with_name(output.name + "-sources")
     context.mkdir(parents=True)
     dump_json(context / "interactions.json", interactions)
-    sources.mkdir()
 
     repo_base, pr_head = pull["base"]["sha"], pull["head"]["sha"]
     git(repo, "fetch", "--no-tags", "origin", repo_base, pr_head)
@@ -1170,7 +1176,7 @@ def finding_body(f, rule_url, inline, *, replacement=None, preview="", suggestio
     location = f"{f['path']}:{f['line']}" if inline else f["path"]
     rule = f"[`{f['rule']}`]({rule_url})" if rule_url else f"`{f['rule']}`"
     body = (
-        f"{FINDING_MARKER}\n**{f['id']} · {badge(f['severity'])} · {f['title']}**\n\n{f['body']}\n\n"
+        f"{FINDING_MARKER}\n{badge(f['severity'])} **{f['id']} · {f['title']}**\n\n{f['body']}\n\n"
         f"**Suggested fix**\n\n{f['suggestion']}\n\nRule: {rule} · `{location}` at `{f['head'][:12]}`"
     )
     if preview:
@@ -1235,13 +1241,24 @@ def post_batch_review(pull_id, head, findings, rule_links, header, head_worktree
     dump_json(out / "submitted-review.json", submitted)
 
 
-def publish_round(repo, pull, state, summary_id, result, manifest, interactions, output):
+def disposition_label(old_status, old_severity, new_status, new_severity):
+    """Describe how a rechecked finding changed in this round."""
+    if new_status == "resolved":
+        return "Resolved"
+    if old_status == "resolved":
+        return f"Reopened · {badge(new_severity)}"
+    if new_severity != old_severity:
+        return f"Severity updated · {badge(old_severity)} → {badge(new_severity)}"
+    return f"Kept open · {badge(new_severity)}"
+
+
+def publish_round(repo, pull, state, summary_id, comment_url, result, manifest, interactions, output):
     """Reserve the first summary before its threads, then publish the linked verdict on the same board."""
     pr = pull["number"]
     out = output / "publication"
     out.mkdir(exist_ok=True)
     existing = {f["id"]: f for f in state["findings"]}
-    previous = {fid: (f["status"], f["severity"], f.get("evidence")) for fid, f in existing.items()}
+    previous = {fid: (f["status"], f["severity"]) for fid, f in existing.items()}
     state["round_total"] += 1
     state["budget_used"] += 1
     label = f"R{state['round_total']}"
@@ -1258,6 +1275,7 @@ def publish_round(repo, pull, state, summary_id, result, manifest, interactions,
         state["findings"].append(f)
         new_findings.append((f, item.get("replacement")))
 
+    updates_by_id = {}
     for update in result["updates"]:
         f = existing[update["id"]]
         f.update(
@@ -1266,16 +1284,15 @@ def publish_round(repo, pull, state, summary_id, result, manifest, interactions,
             evidence=update["evidence"],
             last_verified_head=state["head"],
         )
+        updates_by_id[f["id"]] = update
 
-    replies = {}
-    for fid, f in existing.items():
-        if previous[fid] != (f["status"], f["severity"], f.get("evidence")):
-            replies[f["id"]] = [f"**{f['status'].title()} · {f['severity']}**\n\n{f.get('evidence', '')}"]
+    responses_by_id = {}
     comments_by_key = {c["key"]: c for f in interactions["findings"] for c in f["pending_comments"]}
     for response in result["responses"]:
-        f = existing[response["finding_id"]]
         c = comments_by_key[response["comment_key"]]
-        replies.setdefault(f["id"], []).append(f"> Re: [`@{c['author']}`]({c['url']})\n\n{response['body']}")
+        responses_by_id.setdefault(response["finding_id"], []).append(
+            f"> Re: [`@{c['author']}`]({c['url']})\n\n{response['body']}"
+        )
 
     state["last_review"] = {
         "snapshot": manifest["snapshots"]["current"],
@@ -1283,7 +1300,7 @@ def publish_round(repo, pull, state, summary_id, result, manifest, interactions,
         "run_url": actions_run_url(),
         "elapsed": result["elapsed"],
     }
-    round_changes(state, {fid: status for fid, (status, _, _) in previous.items()}, label)
+    round_changes(state, {fid: status for fid, (status, _) in previous.items()}, label, comment_url)
     if new_findings:
         created_placeholder = summary_id is None
         if created_placeholder:
@@ -1320,9 +1337,17 @@ def publish_round(repo, pull, state, summary_id, result, manifest, interactions,
                 gh(f"{repo}/issues/comments/{summary_id}", "--method", "DELETE")
             raise
 
-    for fid, sections in replies.items():
+    for fid in dict.fromkeys([*updates_by_id, *responses_by_id]):
         f = existing[fid]
-        body = f"### {label} · `{state['head'][:12]}`\n\n" + "\n\n".join(sections)
+        header_parts = [f"**{label}**", f"`{state['head'][:12]}`"]
+        sections = []
+        if fid in updates_by_id:
+            old_status, old_severity = previous[fid]
+            header_parts.append(disposition_label(old_status, old_severity, f["status"], f["severity"]))
+            if fid not in responses_by_id:
+                sections.append(updates_by_id[fid]["evidence"])
+        sections.extend(responses_by_id.get(fid, ()))
+        body = " · ".join(header_parts) + "\n\n" + "\n\n".join(sections)
         dump_json(out / f"{fid}-reply.json", reply_to_finding(repo, pr, f, body))
         if f["status"] == "resolved" and previous[fid][0] != "resolved":
             review_mutation("resolveReviewThread", "thread { id }", threadId=f["thread_id"])
@@ -1367,6 +1392,8 @@ def review(repo, request, event, workspace, output):
 
     pr_head, base_ref = pull["head"]["sha"], pull["base"]["ref"]
     started = time.monotonic()
+    # The runner synchronizes RUNNER_TEMP between steps. Keep source checkouts local to this container.
+    sources = Path(tempfile.mkdtemp(prefix="ai-review-sources-", dir="/tmp"))
     try:
         if summary_id:
             summary_banner(repo, summary_id, "NOTE", f"Reviewing `{pr_head[:12]}` · {run_link}")
@@ -1377,12 +1404,19 @@ def review(repo, request, event, workspace, output):
         if command in ("/ai-review", "/ai-review-restart") and request["argument"]:
             note = {"actor": request["actor"], "body": request["argument"], "url": request["comment_url"]}
         interactions = collect_interactions(repo, pr, state, bot_id, note)
-        manifest = collect_context(workspace, output, pull, state, interactions)
+        manifest = collect_context(workspace, output, sources, pull, state, interactions)
 
         t0 = time.monotonic()
         plan = run_preprocessor(manifest, output)
         if note:
-            command_feedback(repo, comment_id, "NOTE", "Review scope planned", run_link, focus=plan["focus_reply"])
+            command_feedback(
+                repo,
+                comment_id,
+                "NOTE",
+                "Review scope planned",
+                f"Current head `{pr_head[:12]}` · {run_link}",
+                focus=plan["focus_reply"],
+            )
         t1 = time.monotonic()
         mode, notes = run_reviewers(manifest, plan, output)
         t2 = time.monotonic()
@@ -1425,7 +1459,8 @@ def review(repo, request, event, workspace, output):
             )
             return
 
-        summary_id = publish_round(repo, pull, state, summary_id, result, manifest, interactions, output)
+        comment_url = request.get("comment_url") or f"{pr_url}#issuecomment-{comment_id}"
+        summary_id = publish_round(repo, pull, state, summary_id, comment_url, result, manifest, interactions, output)
         publish_gate(repo, pr, state)
         dump_json(output / "state.json", state)
         command_feedback(
@@ -1433,7 +1468,9 @@ def review(repo, request, event, workspace, output):
             comment_id,
             "TIP",
             f"Round {state['round_total']} completed ({result['elapsed']}s)",
-            f"Commit `{pr_head[:12]}` · [View summary]({pr_url}#issuecomment-{summary_id})",
+            f"Commit `{pr_head[:12]}` · [View summary]({pr_url}#issuecomment-{summary_id}) · {run_link}",
+            summary_title=f"Round {state['round_total']} summary",
+            summary=result["summary"],
         )
     except Exception:
         commit_status(repo, pr_head, "error")
@@ -1441,6 +1478,11 @@ def review(repo, request, event, workspace, output):
             summary_banner(repo, summary_id, "CAUTION", f"Review failed on `{pr_head[:12]}` · {run_link}")
         command_feedback(repo, comment_id, "CAUTION", "Run failed", run_link)
         raise
+    finally:
+        head = sources / "head"
+        if (head / ".git").is_file():
+            git(workspace, "worktree", "remove", "--force", str(head))
+        shutil.rmtree(sources)
 
 
 def redact_artifact(directory: Path, key: bytes):

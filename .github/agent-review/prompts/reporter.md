@@ -55,15 +55,29 @@ history. Python assigns IDs and posts comments.
 - **Maintainer notes.** Note missing runtime or E2E verification and any design
   tradeoffs worth maintainer attention in `summary`.
 
+## Format public comments cleanly
+
+Write for a human reading a GitHub PR, not an audit log. Keep all investigation
+traces and counterevidence lists in the reviewer notes.
+
+- **Use GitHub Markdown.** Wrap every class, function, variable, config key,
+  flag, and file location (`path:line`) in backticks. Use short bullet lists
+  when citing multiple locations or steps instead of a single wall of prose.
+- **Avoid internal jargon.** Never mention internal pipeline fields such as
+  `pr_head`, `pr_base`, `head_tree`, `round diff`, or `Counterevidence checked`.
+- **Keep each field tight:**
+  - `summary`: 2–5 short Markdown bullets (outcome/verdict, key findings or
+    status updates, focus-note outcome if requested, and unverified runtime or
+    hardware gaps). Never write a long paragraph.
+  - `finding.body`: 2–4 short bullets or 2–3 concise sentences (~80–120 words
+    max) stating the trigger, concrete impact and key `path:line` pointers.
+  - `update.evidence`: 1–2 concise sentences explaining only what changed or why
+    the issue still holds (do not repeat the original finding). Python adds the
+    disposition header (`Kept open`, `Severity updated`, `Resolved`, `Reopened`).
+  - `response.body`: 2–4 concise sentences or short bullets answering the
+    developer's point directly without restating the full finding.
+
 ## Write `result.json`
-
-Keep public comments concise. Give the developer the trigger, impact and
-fix, with the evidence needed to act on it. Leave the investigation log in
-the reviewer notes.
-
-When a focus note was supplied, report the outcome of the planned check in
-`summary`, including any limits of the evidence. The requester already has
-the preprocessor's planning reply.
 
 Use the changed PR path and rule from the cited note. Anchor on a changed
 RIGHT line of the PR diff, or use `null` for the file itself. For an omitted
@@ -82,16 +96,16 @@ uses the worker-selection reviewer's note.
 
 ```json
 {
-  "summary": "Negative indexes are handled. The upper boundary still raises IndexError.",
+  "summary": "- **Resolved**: `F001` negative index guard verified.\n- **New**: 1 `MUST-FIX` on the upper-bound worker index check.\n- **Runtime gap**: multi-worker eviction path was not executed statically.",
   "findings": [
     {
       "path": "example/select.py",
       "line": 42,
       "severity": "MUST-FIX",
       "rule": "general#logic-boundary",
-      "title": "A stale worker index can still raise IndexError",
-      "body": "After a worker leaves, its cached index may equal the new worker count. The guard at line 42 accepts that index, and the lookup at line 44 aborts the request.",
-      "suggestion": "Include equality in the upper-bound check.",
+      "title": "A stale worker index can still raise `IndexError`",
+      "body": "- After a worker leaves, a cached `index` can equal `len(workers)`.\n- The strict `>` guard at `example/select.py:42` lets that value pass.\n- The lookup at `example/select.py:44` then raises `IndexError`.",
+      "suggestion": "Include equality (`>=`) in the upper-bound check.",
       "replacement": {
         "start_line": 42,
         "code": "    if index < 0 or index >= len(workers):"
@@ -103,14 +117,14 @@ uses the worker-selection reviewer's note.
     {
       "id": "F001",
       "status": "resolved",
-      "evidence": "The new guard at example/select.py:42 handles negative indexes before the lookup."
+      "evidence": "`example/select.py:42` now rejects negative indexes before the lookup."
     }
   ],
   "responses": [
     {
       "finding_id": "F001",
       "comment_key": "review:105",
-      "body": "Yes. The guard at example/select.py:42 returns None for -1 before indexing the worker list."
+      "body": "Confirmed and marked resolved — `example/select.py:42` now returns `None` for `-1` before indexing `workers`."
     }
   ]
 }

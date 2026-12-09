@@ -290,14 +290,14 @@ def phase(tmp_path, history, pr, monkeypatch):
 
 @pytest.fixture
 def agent(history, monkeypatch):
-    """Isolate Git and model execution in PR-state tests while exercising real publication."""
+    """Use local PR sources and model responses while exercising the publication flow."""
 
-    def context(repo, output, pull, state, interactions):
+    def context(repo, output, sources, pull, state, interactions):
         directory = output / "context"
         directory.mkdir()
         ai.dump_json(directory / "interactions.json", interactions)
-        head_dir = output.with_name(output.name + "-sources") / "head"
-        head_dir.mkdir(parents=True)
+        head_dir = sources / "head"
+        ai.git(repo, "worktree", "add", "--detach", str(head_dir), pull["head"]["sha"])
         (head_dir / "feature.py").write_text("old = 1\n")
         (directory / "raw.diff").write_text(
             "diff --git a/feature.py b/feature.py\n+++ b/feature.py\n@@ -0,0 +1 @@\n+old = 1\n"
@@ -498,20 +498,33 @@ def test_first_summary_precedes_findings_after_inference(pr, phase, agent, histo
         f"issues/comments/{summary['id']}",
         f"issues/comments/{guide['id']}",
     ]
+    assert "| ID | Severity | Title | Location |" in pr.visible_summary()
+    assert "Review complete." not in pr.visible_summary()
+    assert f"[R1](https://github.com/example/project/pull/7#issuecomment-{guide['id']})" in pr.visible_summary()
     assert "(https://github.com/example/project/pull/7#discussion_r" in pr.visible_summary()
-    assert root["body"].startswith(ai.FINDING_MARKER) and "```suggestion\nnew = 1\n```" in root["body"]
+    assert root["body"].startswith(f"{ai.FINDING_MARKER}\n![MUST-FIX](")
+    assert "**F001 · Empty input raises an error**" in root["body"]
+    assert "```suggestion\nnew = 1\n```" in root["body"]
     assert "replacement" not in pr.state()["findings"][0]
+    guide_body = pr.comments[guide["id"]]["body"]
+    assert "**AI Review · Round 1 completed" in guide_body and "[View run](" in guide_body
+    assert "<details>\n<summary>Round 1 summary</summary>\n\nReview complete.\n</details>" in guide_body
     assert pr.statuses[-1] == (history.head, "failure")
     assert json.loads((directory / "state.json").read_text()) == pr.state()
 
 
-def test_first_summary_without_findings_is_published_once(pr, phase, agent):
+def test_first_summary_without_findings_is_published_once(pr, phase, agent, history, tmp_path):
     event = pr.label_event()
     phase("authorize", event)
-    phase("review", event)
+    output = phase("review", event)
     assert pr.writes.count("issues/7/comments") == 2  # guide and final board
     assert "addPullRequestReview" not in pr.writes
     assert "Review passed" in pr.visible_summary() and "ai-review-passed" in pr.labels
+    head = Path(agent.call_args.args[0]["repository"]["head_worktree"]).resolve()
+    assert not head.is_relative_to(tmp_path.resolve())
+    assert not head.parent.exists()
+    assert str(head) not in ai.git(history.repo, "worktree", "list", "--porcelain")
+    assert (output / "state.json").is_file()
 
 
 def test_failed_agent_saves_no_first_summary(pr, phase, agent, history):
@@ -523,6 +536,9 @@ def test_failed_agent_saves_no_first_summary(pr, phase, agent, history):
     assert not pr.summaries() and not pr.inline
     assert "Run failed" in next(iter(pr.comments.values()))["body"]
     assert pr.statuses == [(history.head, "pending"), (history.head, "error")]
+    head = Path(agent.call_args.args[0]["repository"]["head_worktree"]).resolve()
+    assert not head.parent.exists()
+    assert str(head) not in ai.git(history.repo, "worktree", "list", "--porcelain")
 
 
 def test_failed_batch_review_cleans_up_placeholder(pr, phase, agent, monkeypatch):
@@ -602,6 +618,11 @@ def test_thread_conversation_context_and_new_replies_after_bot(pr, phase, agent)
 
     agent.side_effect = answer
     phase("review", second, 102)
+    [bot_reply] = [c for c in pr.inline.values() if c["user"]["id"] == 1 and c.get("in_reply_to_id") == root["id"]]
+    assert bot_reply["body"].startswith(f"**R2** · `{pr.pull['head']['sha'][:12]}` · Resolved\n\n> Re:")
+    assert "###" not in bot_reply["body"]
+    assert "The guard now returns early." not in bot_reply["body"]
+    assert "I verified the early return." in bot_reply["body"]
 
     # Editing an already-answered reply does not re-queue it; only replies after the bot's reply are pending.
     first_reply["body"] = "Edited old comment."
@@ -613,6 +634,34 @@ def test_thread_conversation_context_and_new_replies_after_bot(pr, phase, agent)
     after_followup = ai.collect_interactions("repos/example/project", 7, pr.state(), 1)
     assert [c["id"] for c in after_followup["findings"][0]["pending_comments"]] == [followup["id"]]
     assert [c["role"] for c in after_followup["findings"][0]["thread"]] == ["human", "bot", "human"]
+
+
+def test_code_only_recheck_renders_actionable_disposition(pr, phase, agent):
+    start = pr.label_event()
+    phase("authorize", start)
+    agent.return_value = result(findings=[finding()])
+    phase("review", start)
+    [root] = pr.inline.values()
+
+    r2 = pr.command(actor="author")
+    phase("authorize", r2, 102)
+    agent.return_value = result(
+        updates=[{"id": "F001", "status": "open", "evidence": "The guard still misses the empty branch."}]
+    )
+    phase("review", r2, 102)
+    r2_reply = [c for c in pr.inline.values() if c.get("in_reply_to_id") == root["id"]][-1]["body"]
+    assert r2_reply.startswith(f"**R2** · `{pr.pull['head']['sha'][:12]}` · Kept open · ![MUST-FIX](")
+    assert "The guard still misses the empty branch." in r2_reply
+
+    r3 = pr.command(actor="author")
+    phase("authorize", r3, 103)
+    agent.return_value = result(
+        updates=[{"id": "F001", "status": "open", "severity": "SHOULD-FIX", "evidence": "Impact is now non-blocking."}]
+    )
+    phase("review", r3, 103)
+    r3_reply = [c for c in pr.inline.values() if c.get("in_reply_to_id") == root["id"]][-1]["body"]
+    assert "Severity updated · ![MUST-FIX](" in r3_reply and "→ ![SHOULD-FIX](" in r3_reply
+    assert "Impact is now non-blocking." in r3_reply
 
 
 def test_focus_reply_stays_on_the_command(pr, phase, agent, monkeypatch):
@@ -629,16 +678,20 @@ def test_focus_reply_stays_on_the_command(pr, phase, agent, monkeypatch):
         return {"focus_reply": "已安排复核 310P 的分支。", "groups": [{"scope": "310P"}], "round_context": "Follow-up"}
 
     def review_stage(manifest, plan, output):
-        assert "已安排复核" in pr.comments[cmd["id"]]["body"]
+        planned = pr.comments[cmd["id"]]["body"]
+        assert "已安排复核" in planned and "[View run](" in planned
         return "direct", [{"group_id": "G1"}]
 
     monkeypatch.setattr(ai, "run_preprocessor", plan_stage)
     monkeypatch.setattr(ai, "run_reviewers", review_stage)
     phase("review", event, 102)
     receipt = pr.comments[cmd["id"]]["body"]
-    assert receipt.startswith(cmd["body"]) and "Round 2 completed" in receipt
+    assert receipt.startswith(cmd["body"]) and "**AI Review · Round 2 completed" in receipt
+    assert "[View summary](" in receipt and "[View run](" in receipt
+    assert "<details>\n<summary>Round 2 summary</summary>\n\nReview complete.\n</details>" in receipt
     assert receipt.count("已安排复核") == 1
-    assert "已安排复核" not in pr.visible_summary()
+    assert f"[R2]({cmd['html_url']})" in pr.visible_summary()
+    assert "已安排复核" not in pr.visible_summary() and "Review complete." not in pr.visible_summary()
 
 
 # --- Code context, snapshots, stages and validation ---
@@ -676,7 +729,16 @@ def test_tilelang_path_routing(history, path, expected):
     ],
 )
 def test_compare_with_last_published_snapshot(
-    history, tmp_path, monkeypatch, previous_head, revision, strategy, previous_kb, previous_doc_rules, required_paths
+    history,
+    tmp_path,
+    tmp_path_factory,
+    monkeypatch,
+    previous_head,
+    revision,
+    strategy,
+    previous_kb,
+    previous_doc_rules,
+    required_paths,
 ):
     """Test incremental scope, rebase and rule-revision planning without requiring difft or tree-sitter."""
     git = ai.git
@@ -697,7 +759,10 @@ def test_compare_with_last_published_snapshot(
         "findings": [{"id": "F001", "status": "resolved", "path": "feature.py", "pending_comments": []}],
         "required_finding_ids": [],
     }
-    first = ai.collect_context(history.repo, tmp_path / "first", pull, state, interactions)
+    sources = tmp_path_factory.mktemp("sources")
+    first = ai.collect_context(history.repo, tmp_path / "first", sources, pull, state, interactions)
+    assert Path(first["repository"]["head_worktree"]) == sources / "head"
+    assert ai.git(Path(first["repository"]["upstream_path"]), "rev-parse", "HEAD").strip() == history.upstream
     assert first["required_paths"] == sorted(entry["path"] for entry in first["code"]["pr"]["changed_files"])
     if previous_head == "common":
         empty_plan = {"pr_intent": "Empty diff", "round_context": "First round", "inherited_scope": "", "groups": []}
@@ -712,7 +777,7 @@ def test_compare_with_last_published_snapshot(
     state["round_total"] = 1
     pull["head"]["sha"] = getattr(history, revision)
     out = tmp_path / "second"
-    manifest = ai.collect_context(history.repo, out, pull, state, interactions)
+    manifest = ai.collect_context(history.repo, out, tmp_path_factory.mktemp("sources"), pull, state, interactions)
     assert first["comparison"]["strategy"] == "initial" and manifest["comparison"]["strategy"] == strategy
     assert manifest["required_paths"] == required_paths
     assert manifest["comparison"]["doc_rule_changed"] is (previous_doc_rules != ai.DOC_RULE_REVISION)
