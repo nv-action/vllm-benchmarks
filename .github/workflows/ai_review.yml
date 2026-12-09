@@ -26,7 +26,7 @@ jobs:
         github.event.issue.pull_request != null &&
         startsWith(github.event.comment.body, '/ai-review')
       )
-    runs-on: linux-amd64-cpu-2-hk
+    runs-on: ubuntu-latest
     container:
       image: ghcr.io/nv-action/vllm-benchmarks:ai-review-ca31cbc68b13
       credentials:
@@ -54,7 +54,7 @@ jobs:
   review:
     needs: authorize
     if: needs.authorize.outputs.request != ''
-    runs-on: linux-amd64-cpu-2-hk
+    runs-on: ubuntu-latest
     container:
       image: ghcr.io/nv-action/vllm-benchmarks:ai-review-ca31cbc68b13
       credentials:
