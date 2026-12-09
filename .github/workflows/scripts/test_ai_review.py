@@ -197,6 +197,7 @@ class PullRequest:
                     }
                 }
             elif name == "submitPullRequestReview":
+                assert "body" not in values
                 data = {"pullRequestReview": {"id": "review-1", "url": "review-url", "state": "COMMENTED"}}
             elif name == "deletePullRequestReview":
                 self.deleted_reviews.append(values["pullRequestReviewId"])
@@ -1136,7 +1137,65 @@ def test_run_agent_prints_stderr_on_failure(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("AI_REVIEW_KEY", "test-key")
     with pytest.raises(subprocess.CalledProcessError):
         ai.run_agent(tmp_path / "failed-stage", "prompt", "low")
-    assert "gateway 502" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "::group::Running failed-stage" in captured.out
+    assert "::endgroup::" in captured.out
+    assert "gateway 502" in captured.err
+
+
+def test_run_agent_streams_progress_and_subagents(tmp_path, monkeypatch, capsys):
+    tool = tmp_path / "dsh"
+    stage = tmp_path / "run" / "lead"
+    tool.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys, time\n"
+        "stage = pathlib.Path.cwd()\n"
+        "sessions = stage / 'sessions' / 'bucket'\n"
+        "lead_s = sessions / 'session-main' / 'session.v4.jsonl'\n"
+        "child_s = sessions / 'child-1' / 'session.v4.jsonl'\n"
+        "lead_s.parent.mkdir(parents=True)\n"
+        "child_s.parent.mkdir(parents=True)\n"
+        "def emit(obj): print(json.dumps(obj), flush=True)\n"
+        "emit({'type': 'status', 'phase': 'step_start', 'step': 1})\n"
+        "emit({'type': 'tool_call', 'tool': 'read', 'input': {'file_path': str(stage.parent / 'lead.json')}})\n"
+        "emit({'type': 'status', 'phase': 'step_start', 'step': 2})\n"
+        "emit({'type': 'tool_call', 'tool': 'subagent', 'input': {'name': 'reviewer-1', 'description': 'Review A'}})\n"
+        "emit({'type': 'tool_call', 'tool': 'wait_agent', 'input': {'timeout_ms': 60000}})\n"
+        "lead_s.write_text(json.dumps({'type': 'session', 'id': 'session-main'}) + '\\n')\n"
+        "with child_s.open('w') as fh:\n"
+        "    for rec in [\n"
+        "        {'type': 'session', 'origin': 'subagent'},\n"
+        "        {'type': 'subagent/descriptor', 'data': {'label': 'Review A'}},\n"
+        "        {'type': 'step/start', 'data': {'step': 5}},\n"
+        "        {'type': 'tool/call', 'data': {'name': 'bash'}},\n"
+        "    ]:\n"
+        "        fh.write(json.dumps(rec) + '\\n')\n"
+        "time.sleep(0.15)\n"
+        "with child_s.open('a') as fh:\n"
+        "    fh.write(json.dumps({'type': 'step/start', 'data': {'step': 8}}) + '\\n')\n"
+        "    fh.write(json.dumps({'type': 'turn/end', 'data': {'turn': 1}}) + '\\n')\n"
+        "time.sleep(0.1)\n"
+        "emit({'type': 'final', 'reason': {'kind': 'completed'}, 'text': 'Done.'})\n"
+    )
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("AI_REVIEW_MODEL", "test-model")
+    monkeypatch.setenv("AI_REVIEW_API", "https://gateway.example.invalid")
+    monkeypatch.setenv("AI_REVIEW_KEY", "test-key")
+    monkeypatch.setattr(ai, "SUBAGENT_POLL_INTERVAL", 0.03)
+    monkeypatch.setattr(ai, "SUBAGENT_REPORT_INTERVAL", 0.05)
+
+    ai.run_agent(stage, "prompt", "high", max_reviewers=2)
+
+    out = capsys.readouterr().out
+    assert "::group::Running lead (test-model, high)" in out
+    assert "step 1 · read lead.json" in out
+    assert "step 2 · subagent reviewer-1: Review A" in out
+    assert "step 2 · wait_agent" in out
+    assert "(0/1 done) reviewer-1: step 5 (bash)" in out
+    assert "✓ reviewer-1 done (8 steps)" in out
+    assert "completed (2 steps)" in out
+    assert "::endgroup::" in out
 
 
 def test_validate_cli_reports_malformed_json(tmp_path, monkeypatch):

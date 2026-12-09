@@ -8,6 +8,7 @@ import base64
 import fnmatch
 import json
 import os
+import select
 import shlex
 import shutil
 import subprocess
@@ -31,6 +32,8 @@ FINDING_MARKER = "<!-- ai-review-finding -->"
 STATE_DATA_MARKER = "\n<!-- ai-review-state\n"
 SEVERITIES = ("MUST-FIX", "SHOULD-FIX", "NIT")
 MAX_ROUNDS = 15
+SUBAGENT_POLL_INTERVAL = 5
+SUBAGENT_REPORT_INTERVAL = 30
 DIFF_OPTIONS = ("--no-color", "--no-textconv", "--find-renames")
 DOC_RULE_REVISION = "28a3d1d12245106ac0cba261c1c9700fb11e94ff"
 DOC_RULE_DIRS = {
@@ -383,26 +386,33 @@ def authorize(repo, event, workspace):
             save_summary(repo, pr, state, summary_id)
             return
         allowlist_url = f"{project_url()}/blob/{os.environ['GITHUB_SHA']}/.github/agent-review/allowlist.txt"
-        guide = f"""{GUIDE_MARKER}
-> [!NOTE]
-> **AI Review started** for @{pull["user"]["login"]} (enabled by `{actor}`) · [View run]({actions_run_url()})
-
-<details>
-<summary>How to use AI Review</summary>
-
-The first round starts automatically. Each finding has a thread on a changed file.
-Push a fix or reply in its thread, then request the next round.
-The PR author and [allowlisted operators]({allowlist_url}) can request reviews and waive findings.
-
-| Command | Effect |
-| --- | --- |
-| `/ai-review [focus note]` | Request review and receive the planner's answer on the same comment. |
-| `/ai-review-waive F001 reason` or `/ai-review-waive all reason` | Waive open findings with a reason. |
-| `/ai-review-restart [focus note]` | Start a fresh review session from scratch (allowlisted operators only). |
-| `/ai-review-clean` | Remove all AI review comments on this PR (allowlisted operators only). |
-
-Reapplying `ai-review` on a PR with an existing summary resets the round quota without running AI.
-</details>"""
+        guide = (
+            f"{GUIDE_MARKER}\n"
+            "> [!NOTE]\n"
+            f"> **AI Review started** for @{pull['user']['login']} (enabled by `{actor}`)"
+            f" · [View run]({actions_run_url()})\n\n"
+            "<details>\n"
+            "<summary>How to use AI Review</summary>\n\n"
+            "**Quick workflow**\n\n"
+            "1. **Round 1 runs automatically** and posts each finding as an inline thread.\n"
+            "2. **Push fixes or reply in a thread** if you disagree or want to add context.\n"
+            "3. **Comment `/ai-review`** to run the next round (pushing commits alone won't trigger a review).\n\n"
+            "**Commands**\n\n"
+            "| Command | What it does | Who |\n"
+            "| --- | --- | --- |\n"
+            "| `/ai-review` *(optional `<focus>`)* | **Run the next round.** `<focus>` is optional — "
+            "add a note to focus on a file or question (e.g. `/ai-review check error handling`). "
+            "| Author / Allowlist |\n"
+            "| `/ai-review-waive <ID> <reason>` | **Waive open finding(s)** (use `all` for all); "
+            "**reason is required** (e.g. `/ai-review-waive F001 intentional`). | Author / Allowlist |\n"
+            "| `/ai-review-restart` *(optional `<focus>`)* | **Start over from Round 1**, "
+            "ignoring prior rounds. | Allowlist only |\n"
+            "| `/ai-review-clean` | **Delete all AI review comments** and reset state on this PR. "
+            "| Allowlist only |\n\n"
+            f"- **Allowlist:** See [allowlisted operators]({allowlist_url}).\n"
+            "- **Round quota:** Re-applying `ai-review` resets the quota without running a new round.\n"
+            "</details>"
+        )
         guide_id = gh(f"{repo}/issues/{pr}/comments", payload={"body": guide})["id"]
         return {"pr": pr, "command": command, "argument": "", "actor": actor, "guide_id": guide_id}
 
@@ -848,6 +858,106 @@ def collect_context(repo: Path, output: Path, sources: Path, pull: dict, state: 
 # --- 5. Run the three agent stages and validate stage outputs ---
 
 
+def format_elapsed(started):
+    """Format elapsed seconds as MM:SS for CI progress logs."""
+    secs = max(0, int(time.monotonic() - started))
+    return f"{secs // 60:02d}:{secs % 60:02d}"
+
+
+def format_tool_call(tool, args, run_dir):
+    """Return a concise single-line summary of a DSH tool call."""
+    if not isinstance(args, dict):
+        return tool
+    if tool == "subagent":
+        name = args.get("name", "subagent")
+        desc = " ".join(str(args.get("description", "")).split())
+        return f"subagent {name}: {desc[:80]}" if desc else f"subagent {name}"
+    if tool in ("read", "write", "edit") and args.get("file_path"):
+        path = Path(str(args["file_path"]))
+        for base in (run_dir, run_dir.resolve()):
+            if path.is_relative_to(base):
+                return f"{tool} {path.relative_to(base)}"
+        return f"{tool} {'/'.join(path.parts[-3:])}"
+    if tool == "bash":
+        detail = " ".join(str(args.get("description") or args.get("command") or "").split())
+        return f"bash {detail[:80]}" if detail else "bash"
+    if tool in ("grep", "glob") and args.get("pattern"):
+        return f"{tool} {str(args['pattern'])[:60]}"
+    return tool
+
+
+def poll_subagents(sessions_dir, children, names, stage_name, started, next_report):
+    """Incrementally read child DSH sessions, reporting completions and periodic progress."""
+    if not sessions_dir.exists():
+        return next_report
+    for path in sorted(sessions_dir.rglob("session.v4.jsonl")):
+        info = children.setdefault(
+            path,
+            {
+                "offset": 0,
+                "buf": b"",
+                "is_subagent": None,
+                "name": "",
+                "step": 0,
+                "tool": "",
+                "done": False,
+                "reported": False,
+            },
+        )
+        if info["is_subagent"] is False:
+            continue
+        with path.open("rb") as fh:
+            fh.seek(info["offset"])
+            chunk = fh.read()
+        if chunk:
+            info["offset"] += len(chunk)
+            info["buf"] += chunk
+            while b"\n" in info["buf"]:
+                raw, info["buf"] = info["buf"].split(b"\n", 1)
+                if not raw.strip():
+                    continue
+                ev = json.loads(raw.decode("utf-8", errors="replace"))
+                kind = ev.get("type")
+                data = ev.get("data") or {}
+                if kind == "session":
+                    info["is_subagent"] = ev.get("origin") == "subagent"
+                    if not info["is_subagent"]:
+                        break
+                elif kind == "subagent/descriptor":
+                    label = data.get("label", "")
+                    info["name"] = names.get(label) or label[:24] or path.parent.name[:8]
+                elif kind == "turn/start":
+                    info["done"] = False
+                    info["reported"] = False
+                elif kind == "step/start":
+                    info["step"] = data.get("step", info["step"])
+                elif kind == "tool/call":
+                    info["tool"] = data.get("name", info["tool"])
+                elif kind == "turn/end":
+                    info["done"] = True
+        if info["is_subagent"] and info["done"] and not info["reported"]:
+            info["reported"] = True
+            name = info["name"] or path.parent.name[:8]
+            print(f"[{stage_name} {format_elapsed(started)}] ✓ {name} done ({info['step']} steps)", flush=True)
+
+    now = time.monotonic()
+    subagents = [c for c in children.values() if c["is_subagent"]]
+    if subagents and now >= next_report:
+        running = sorted((c for c in subagents if not c["done"]), key=lambda c: c["name"])
+        if running:
+            done_count = len(subagents) - len(running)
+            parts = [
+                f"{c['name']}: step {c['step']} ({c['tool']})" if c["tool"] else f"{c['name']}: step {c['step']}"
+                for c in running
+            ]
+            print(
+                f"[{stage_name} {format_elapsed(started)}] ({done_count}/{len(subagents)} done) {' | '.join(parts)}",
+                flush=True,
+            )
+        return now + SUBAGENT_REPORT_INTERVAL
+    return next_report
+
+
 def run_agent(stage: Path, prompt: str, effort: str, max_reviewers: int = 0):
     """Save the exact model input, output and native sessions, including each child and its reasoning events."""
     stage.mkdir(parents=True)
@@ -874,7 +984,8 @@ def run_agent(stage: Path, prompt: str, effort: str, max_reviewers: int = 0):
     if max_reviewers:
         patch.append({"id": "subagent", "config": {"maxActiveSubagents": max_reviewers, "maxDepth": 1}})
     dump_json(stage / "patch.yml", patch)
-    (stage / "prompt.md").write_text(prompt)
+    prompt_path = stage / "prompt.md"
+    prompt_path.write_text(prompt)
     command = [
         "dsh",
         "--profile",
@@ -895,17 +1006,79 @@ def run_agent(stage: Path, prompt: str, effort: str, max_reviewers: int = 0):
     }
     events = stage / "events.jsonl"
     stderr_log = stage / "stderr.log"
-    print(f"Running {stage.name} ({model}, {effort})", flush=True)
-    with events.open("w") as stdout, stderr_log.open("w") as stderr:
-        run = subprocess.run(command, cwd=stage, env=env, input=prompt, stdout=stdout, stderr=stderr, text=True)
-    if run.returncode:
-        print(stderr_log.read_text(), file=sys.stderr, end="")
-        run.check_returncode()
+    started = time.monotonic()
+    step = 0
     last_line = ""
-    with events.open() as stream:
-        for line in stream:
-            if line.strip():
-                last_line = line
+    subagent_names = {}
+    children = {}
+    next_poll = started + SUBAGENT_POLL_INTERVAL
+    next_report = started + SUBAGENT_REPORT_INTERVAL
+    sessions_dir = stage / "sessions"
+
+    def handle_line(raw_line):
+        nonlocal step, last_line
+        line = raw_line.decode("utf-8", errors="replace")
+        if not line.strip():
+            return
+        last_line = line
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            return
+        kind = event.get("type")
+        if kind == "status" and event.get("phase") in ("step_start", "step_end"):
+            step = event.get("step", step)
+        elif kind == "tool_call":
+            tool = event.get("tool", "")
+            args = event.get("input") or {}
+            if tool == "subagent" and isinstance(args, dict) and args.get("description") and args.get("name"):
+                subagent_names[args["description"]] = args["name"]
+            prefix = f"step {step} · " if step else ""
+            summary = format_tool_call(tool, args, stage.parent)
+            print(f"[{stage.name} {format_elapsed(started)}] {prefix}{summary}", flush=True)
+        elif kind == "final":
+            reason = (event.get("reason") or {}).get("kind", "finished")
+            steps = f" ({step} steps)" if step else ""
+            print(f"[{stage.name} {format_elapsed(started)}] {reason}{steps}", flush=True)
+
+    print(f"::group::Running {stage.name} ({model}, {effort})", flush=True)
+    try:
+        with prompt_path.open("rb") as stdin, events.open("wb") as stdout_file, stderr_log.open("wb") as stderr:
+            proc = subprocess.Popen(command, cwd=stage, env=env, stdin=stdin, stdout=subprocess.PIPE, stderr=stderr)
+            assert proc.stdout is not None
+            fd = proc.stdout.fileno()
+            buf = b""
+            while True:
+                ready, _, _ = select.select([fd], [], [], SUBAGENT_POLL_INTERVAL if max_reviewers else None)
+                if ready:
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\n" in buf:
+                        raw, buf = buf.split(b"\n", 1)
+                        stdout_file.write(raw + b"\n")
+                        stdout_file.flush()
+                        handle_line(raw)
+                if max_reviewers and (not ready or time.monotonic() >= next_poll):
+                    next_report = poll_subagents(
+                        sessions_dir, children, subagent_names, stage.name, started, next_report
+                    )
+                    next_poll = time.monotonic() + SUBAGENT_POLL_INTERVAL
+            if buf:
+                stdout_file.write(buf)
+                stdout_file.flush()
+                handle_line(buf)
+            if max_reviewers:
+                poll_subagents(sessions_dir, children, subagent_names, stage.name, started, float("inf"))
+            proc.stdout.close()
+            returncode = proc.wait()
+    finally:
+        print("::endgroup::", flush=True)
+
+    if returncode:
+        print(stderr_log.read_text(), file=sys.stderr, end="")
+        raise subprocess.CalledProcessError(returncode, command)
     if not last_line:
         raise RuntimeError(f"{stage.name} emitted no DSH events. See {stderr_log}")
     final = json.loads(last_line)
@@ -1189,7 +1362,7 @@ def finding_body(f, rule_url, inline, *, replacement=None, preview="", suggestio
     return body
 
 
-def post_batch_review(pull_id, head, findings, rule_links, header, head_worktree, anchors, out):
+def post_batch_review(pull_id, head, findings, rule_links, head_worktree, anchors, out):
     """Build the round on one pending review. Only submit after every thread is attached."""
     draft = review_mutation("addPullRequestReview", "pullRequestReview { id }", pullRequestId=pull_id, commitOID=head)
     review_id = draft["pullRequestReview"]["id"]
@@ -1233,7 +1406,6 @@ def post_batch_review(pull_id, head, findings, rule_links, header, head_worktree
             "pullRequestReview { id url state }",
             pullRequestReviewId=review_id,
             event="COMMENT",
-            body=header,
         )
     except Exception:
         review_mutation("deletePullRequestReview", "clientMutationId", pullRequestReviewId=review_id)
@@ -1306,11 +1478,6 @@ def publish_round(repo, pull, state, summary_id, comment_url, result, manifest, 
         if created_placeholder:
             placeholder = f"{SUMMARY_MARKER}\n\n## 🤖 AI review · Publishing...{STATE_DATA_MARKER}{{}}\n-->"
             summary_id = gh(f"{repo}/issues/{pr}/comments", payload={"body": placeholder})["id"]
-        url = f"{project_url()}/pull/{pr}#issuecomment-{summary_id}"
-        header = (
-            f"🤖 **AI Review · Round {state['round_total']}** · {len(new_findings)} new finding(s) "
-            f"at `{state['head'][:12]}` · [View summary]({url})"
-        )
         kb = f"{project_url()}/blob/{manifest['snapshots']['current']['knowledge_base_revision']}/.github/agent-review"
         rule_links = {"general": f"{kb}/L0/general.md"}
         for entry in manifest["knowledge_base"]["rule_index"]:
@@ -1327,7 +1494,6 @@ def publish_round(repo, pull, state, summary_id, comment_url, result, manifest, 
                 state["head"],
                 new_findings,
                 rule_links,
-                header,
                 manifest["repository"].get("head_worktree", ""),
                 anchors,
                 out,
