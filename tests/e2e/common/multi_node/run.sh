@@ -362,7 +362,7 @@ run_tests_with_log() {
     mkdir -p "${LOG_PREFIX}"
     echo "====> Run pytest entry: $MULTI_NODE_TEST_PATH"
     local log_file="${LOG_PREFIX}/node_${LWS_WORKER_INDEX:-?}_pytest.log"
-    pytest -sv --show-capture=no "$MULTI_NODE_TEST_PATH" 2>&1 | tee "$log_file"
+    python3 -m pytest -sv --show-capture=no "$MULTI_NODE_TEST_PATH" 2>&1 | tee "$log_file"
     ret=$?
     echo "pytest exit code: ret=${ret}"
     # Save every AISBench experiment before AOP can rerun tests or pods are deleted.
@@ -735,6 +735,21 @@ main() {
         echo "Multi-node launch path: Recipe (hardware=$BISECT_SOC, node=${LWS_WORKER_INDEX:-?}, config=${CONFIG_YAML_PATH:-})"
         cp "$CONFIG_BASE_PATH"/external_dp/{external_dp_config,runtime}.py \
             tests/e2e/common/multi_node/external_dp/
+        if [[ "$BISECT_SOC" == "a3" && "${CONFIG_YAML_PATH##*/}" == "DeepSeek-V4.1-Flash-w4a8-PD-MRV2.yaml" ]]; then
+            echo "Preparing test tools for the A3 RC image"
+            local runtime_vllm test_tools=/tmp/a3-rc-test-tools
+            runtime_vllm=$(command -v vllm)
+            python3 -m venv --system-site-packages "$test_tools"
+            if [[ ! -f "$BENCHMARK_HOME/requirements/api.txt" ]]; then
+                git clone --depth 1 --branch v3.1-20261013-master https://github.com/AISBench/benchmark.git "$BENCHMARK_HOME"
+            fi
+            "$test_tools/bin/python" -m pip install 'pytest>=6,<9' pytest-asyncio pandas regex \
+                -e "$BENCHMARK_HOME" -r "$BENCHMARK_HOME/requirements/api.txt" \
+                -r "$BENCHMARK_HOME/requirements/extra.txt" -r "$BENCHMARK_HOME/requirements/response_anomaly.txt"
+            export PATH="$test_tools/bin:$PATH"
+            [[ "$(command -v vllm)" == "$runtime_vllm" ]] || print_failure "The A3 RC vLLM executable changed"
+            echo "Using the image vLLM executable: $runtime_vllm"
+        fi
     else
         echo "Multi-node launch path: SIT (hardware=$BISECT_SOC, node=${LWS_WORKER_INDEX:-?}, config=${CONFIG_YAML_PATH:-})"
     fi
