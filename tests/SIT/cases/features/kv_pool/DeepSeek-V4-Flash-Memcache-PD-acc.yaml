@@ -150,7 +150,7 @@ templates:
       - "--seed"
       - "1024"
       - "--max-model-len"
-      - "1048576"
+      - "37368"
       - "--max-num-batched-tokens"
       - "120"
       - "--max-num-seqs"
@@ -193,7 +193,7 @@ benchmarks:
     temperature: 1.0
     top_p: 1.0
     thinking: "true"
-    max_out_len: 81920
+    max_out_len: 65536
     batch_size: 32
     baseline: 90
     threshold: 10

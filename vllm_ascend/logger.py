@@ -260,18 +260,12 @@ class RotatingAscendFileHandler(logging.FileHandler):
         super().emit(record)
 
     def _rotate(self) -> None:
-        next_sequence = self._sequence + 1
-        new_file = os.path.join(self._log_dir, f"{self._base_name}_{next_sequence:03d}.log")
-        previous_stream = self.stream
-        previous_base_filename = self.baseFilename
+        self.stream.close()
+        self.stream = None  # type: ignore[assignment]
+        self._sequence += 1
+        new_file = os.path.join(self._log_dir, f"{self._base_name}_{self._sequence:03d}.log")
         self.baseFilename = new_file
-        try:
-            self.stream = self._open()
-        except Exception:
-            self.baseFilename = previous_base_filename
-            raise
-        self._sequence = next_sequence
-        previous_stream.close()
+        self.stream = self._open()
 
 
 _file_logging_configured = False
@@ -298,10 +292,17 @@ def _setup_file_logging(log_dir: str | None = None) -> None:
     _file_logging_configured = True
 
 
-def configure_ascend_file_logging(log_dir: str | None) -> None:
-    """Configure file logging in the supplied directory, or the default for None."""
+def configure_ascend_file_logging() -> None:
     global _file_logging_configured, _file_handler
-    if log_dir and log_dir != _LOG_DIR:
+    log_dir = _LOG_DIR
+    try:
+        from vllm_ascend.ascend_config import get_ascend_config
+
+        ascend_config = get_ascend_config()
+        log_dir = ascend_config.ascend_log_path
+    except Exception:
+        pass
+    if log_dir != _LOG_DIR:
         vllm_logger = logging.getLogger("vllm")
         ascend_logger = logging.getLogger("vllm_ascend")
         if _file_handler is not None:
@@ -321,7 +322,7 @@ def configure_ascend_logging() -> None:
     This approach is safe for upstream tests and multiprocessing.
     """
     ascend_logger = logging.getLogger("vllm_ascend")
-    if any(handler is not _file_handler for handler in ascend_logger.handlers):
+    if ascend_logger.handlers:
         return
 
     # Parse stream parameter

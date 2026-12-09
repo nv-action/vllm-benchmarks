@@ -34,13 +34,9 @@ from vllm_ascend.observability.runtime_guard.dump import (
     REQUEST_FINISHED_AT_DUMP_KEY,
     KvCacheReader,
     free_bytes_at,
-    group0_pages,
-    manager_ids_from_pages,
-    request_manager_blocks,
     write_kv_dump_request_info,
     write_kv_dump_skipped,
 )
-from vllm_ascend.observability.runtime_guard.io import RequestIoSnapshotManager
 from vllm_ascend.observability.runtime_guard.rank_gate import (
     anomaly_check_rank_skip_reason,
     dump_rank_tag,
@@ -49,7 +45,7 @@ from vllm_ascend.observability.runtime_guard.rank_gate import (
     should_run_anomaly_check_on_rank,
 )
 from vllm_ascend.observability.runtime_guard.report import ReportWriter
-from vllm_ascend.observability.runtime_guard.state import MANUAL_TRIGGER_TYPE, DumpQuota, Incident, WaveTracker
+from vllm_ascend.observability.runtime_guard.state import MANUAL_TRIGGER_TYPE, DumpQuota, Incident
 
 logger = init_logger_ascend(__name__)
 
@@ -66,7 +62,6 @@ class ActionContext:
     tokenizer: Any | None = None
     detail: dict[str, Any] = field(default_factory=dict)
     action_overrides: dict[str, Any] = field(default_factory=dict)
-    wave_tracker: WaveTracker | None = None
 
 
 class Action(ABC):
@@ -111,23 +106,17 @@ class ReportAction(Action):
         finished_at_dump = False
         if dump_attempted and ctx.incident.req_id:
             finished_at_dump = RequestGuardStore.get().is_request_finished(str(ctx.incident.req_id))
-        # Pop, not get: dump_skip_reason is surfaced at the record top level
-        # only — keeping it in detail would write the same value twice.
-        detail = dict(ctx.detail)
-        dump_skip_reason = detail.pop("dump_skip_reason", None)
         return ReportPrepared(
             report_writer=ctx.report_writer,
             kwargs={
                 "incident_type": ctx.incident.incident_type,
                 "req_id": ctx.incident.req_id,
-                "detail": detail,
+                "detail": dict(ctx.detail),
                 "rank_tag": ctx.rank_tag,
                 "tokenizer": ctx.tokenizer,
                 "dump_attempted": dump_attempted,
-                # When dump_kv is ordered before report, this is post-arm.
                 "dump_count": dump_count,
                 "dump_max_times": dump_max_times,
-                "dump_skip_reason": str(dump_skip_reason) if dump_skip_reason else None,
                 "dump_arm_wave": ctx.incident.wave,
                 REQUEST_FINISHED_AT_DUMP_KEY: finished_at_dump,
             },
@@ -139,28 +128,24 @@ class ReportAction(Action):
 
 @dataclass
 class DumpKvPrepared:
-    """Arm-time file payloads; ``commit`` writes them off the inference thread.
-
-    ``persist_skip_marker``: False for pre-arm rejects (quota/cooldown etc.) —
-    report the reason via log + report JSON only, never mkdir a dump tree.
-    """
+    """Arm-time file payloads; ``commit`` writes them off the inference thread."""
 
     skip: dict[str, Any] | None = None
-    persist_skip_marker: bool = True
     request_infos: list[dict[str, Any]] = field(default_factory=list)
 
 
 class DumpKvAction(Action):
     """Arm a KV dump: record jobs on TP0; last-PP all TP dump at sample end.
 
-    Default ``scope=request`` freezes the request's block rows across KV groups.
-    Manual triggers always use ``all_requests``.
+    Default ``scope=request`` uses ``incident.block_ids`` only — saves D2H time
+    and disk vs dumping every block. ``incident_type=manual_trigger`` always
+    uses ``all_requests`` (``scope`` ignored).
 
     Detection stays last-PP TP0. This action does **not** D2H; it queues
     ``{req_id, ...}``. Drain is +1 wave (detector) or end-of-wave (manual).
     Reaped ids are refused at arm; finished-but-not-reaped may still arm
     (``mark_finished`` can precede ``check_after_sample``) and stamp
-    ``request_finished_at_dump``. D2H rechecks ownership of the armed pages. Other PP
+    ``request_finished_at_dump``. Armed jobs always attempt D2H. Other PP
     stages are not dumped.
 
     Two-phase like every async action: ``prepare`` (inference thread) gates,
@@ -184,7 +169,7 @@ class DumpKvAction(Action):
         # Synthetic ``__manual_trigger__`` is never a Store/KV owner — skip the
         # per-incident reaped gate; ``all_requests`` filters real reqs below.
         if not is_manual and not RequestGuardStore.get().kv_dump_allowed(str(incident.req_id or "")):
-            return _pre_arm_skip(ctx, reason="reaped")
+            return DumpKvPrepared(skip=_dump_skip_kwargs(ctx, reason="reaped"))
         base = Path(ctx.runtime_config.dump_root()) / ctx.incident.incident_type
 
         targets = _resolve_dump_targets(ctx, scope)
@@ -195,9 +180,9 @@ class DumpKvAction(Action):
                 ctx.incident.incident_type,
                 scope,
             )
-            return _pre_arm_skip(ctx, reason="no_dump_targets", detail={"scope": scope})
-        if not any(any(target.rows) for target in targets):
-            # Manual arm runs in begin_wave *before* prepare_inputs, so the
+            return DumpKvPrepared(skip=_dump_skip_kwargs(ctx, reason="no_dump_targets", detail={"scope": scope}))
+        if all(not bids for _req, bids in targets):
+            # Manual arm runs in sync_for_step *before* prepare_inputs, so the
             # first prefill wave often has req ids but empty block tables.
             # Still queue; drain at sample-end flush resolves block_ids. Auto
             # paths usually arm after sample with known blocks — keep the hard skip.
@@ -207,10 +192,12 @@ class DumpKvAction(Action):
                     ctx.incident.req_id,
                     ctx.incident.incident_type,
                 )
-                return _pre_arm_skip(
-                    ctx,
-                    reason="empty_block_ids",
-                    detail={"n_targets": len(targets)},
+                return DumpKvPrepared(
+                    skip=_dump_skip_kwargs(
+                        ctx,
+                        reason="empty_block_ids",
+                        detail={"n_targets": len(targets)},
+                    )
                 )
             logger.info(
                 "[runtime_guard dump_kv] arm with empty block_ids "
@@ -221,12 +208,11 @@ class DumpKvAction(Action):
             )
 
         estimated = 0
-        for target in targets:
-            rows = target.rows
-            if not any(rows):
+        for _req_id, block_ids in targets:
+            if not block_ids:
                 continue
             try:
-                piece = ctx.kv_reader.estimate_dump_bytes(manager_block_ids_by_group=rows)
+                piece = ctx.kv_reader.estimate_dump_bytes(block_ids=block_ids)
                 estimated += int(piece)
             except (TypeError, ValueError):
                 continue
@@ -250,31 +236,27 @@ class DumpKvAction(Action):
                     base,
                     ctx.incident.req_id,
                 )
-                return _pre_arm_skip(
-                    ctx,
-                    reason="insufficient_free_space",
-                    detail={
-                        "free_bytes": free,
-                        "needed_bytes": needed,
-                        "estimated_payload_bytes": estimated,
-                        "tp_size": tp_size,
-                        "headroom_bytes": headroom,
-                    },
+                return DumpKvPrepared(
+                    skip=_dump_skip_kwargs(
+                        ctx,
+                        reason="insufficient_free_space",
+                        detail={
+                            "free_bytes": free,
+                            "needed_bytes": needed,
+                            "estimated_payload_bytes": estimated,
+                            "tp_size": tp_size,
+                            "headroom_bytes": headroom,
+                        },
+                    )
                 )
 
-        consume = bool(ctx.incident.consume_quota)
-        # Atomic consume + reason: a separate reject_reason() call could race
-        # a refund / hot reload between the two locks and log the wrong cause.
-        consumed, reject_reason = ctx.quota.try_consume_reason(consume_quota=consume)
-        if not consumed:
-            reason = reject_reason or "quota_exceeded"
+        if not ctx.quota.try_consume(consume_quota=ctx.incident.consume_quota):
             logger.warning(
-                "[runtime_guard dump_kv] %s req_id=%s type=%s",
-                reason,
+                "[runtime_guard dump_kv] quota/cooldown blocked req_id=%s type=%s",
                 ctx.incident.req_id,
                 ctx.incident.incident_type,
             )
-            return _pre_arm_skip(ctx, reason=reason)
+            return DumpKvPrepared(skip=_dump_skip_kwargs(ctx, reason="quota_or_cooldown_blocked"))
 
         # Refund on any exception after a successful consume so soft-fail in
         # ActionExecutor does not leave auto quota / cooldown stuck.
@@ -287,15 +269,16 @@ class DumpKvAction(Action):
                     ctx.incident.req_id,
                     ctx.incident.incident_type,
                 )
-                # Consumed then refunded — still no dump tree (avoid chatcmpl clutter).
-                return _pre_arm_skip(
-                    ctx,
-                    reason="queue_failed",
-                    detail={"n_targets": len(targets)},
+                return DumpKvPrepared(
+                    skip=_dump_skip_kwargs(
+                        ctx,
+                        reason="queue_failed",
+                        detail={"n_targets": len(targets)},
+                    )
                 )
             infos = _build_request_infos_for_targets(
                 ctx,
-                [target for target in targets if target.req_id in queued_ids],
+                [(r, b) for r, b in targets if r in queued_ids],
             )
             if not infos:
                 return None
@@ -313,9 +296,7 @@ class DumpKvAction(Action):
 
     def commit(self, prepared: DumpKvPrepared) -> None:
         if prepared.skip is not None:
-            # Pre-arm skips (persist_skip_marker=False) must not mkdir dump trees.
-            if prepared.persist_skip_marker:
-                write_kv_dump_skipped(**prepared.skip)
+            write_kv_dump_skipped(**prepared.skip)
         for info in prepared.request_infos:
             write_kv_dump_request_info(**info)
 
@@ -340,61 +321,39 @@ def _dump_skip_kwargs(
     }
 
 
-@dataclass
-class _DumpTarget:
-    req_id: str
-    rows: list[list[int]]
-    table_wave: int | None
-    table_end_wave: int | None
-
-    def wave_fields(self) -> dict[str, int | None]:
-        fields = {"dump_block_table_wave": self.table_wave}
-        if self.table_end_wave != self.table_wave:
-            fields["dump_block_table_end_wave"] = self.table_end_wave
-        return fields
-
-
-def _pre_arm_skip(
-    ctx: ActionContext,
-    *,
-    reason: str,
-    detail: dict[str, Any] | None = None,
-) -> DumpKvPrepared:
-    """Arm-time skip: log + report detail only; do not create dump directories."""
-    ctx.detail["dump_skip_reason"] = reason
-    return DumpKvPrepared(
-        skip=_dump_skip_kwargs(ctx, reason=reason, detail=detail),
-        persist_skip_marker=False,
-    )
-
-
 def _resolve_dump_targets(
     ctx: ActionContext,
     scope: str,
-) -> list[_DumpTarget]:
-    """Capture the manager block rows once for the estimate, metadata and queued copy."""
+) -> list[tuple[str, list[int]]]:
+    """Build ``(req_id, block_ids)`` for arm-time estimate / request_info / queue.
+
+    ``scope=all_requests`` lists live local requests via
+    ``iter_local_request_rows`` and resolves each req's blocks via
+    ``block_ids_for_request`` (never reuses the incident's ``detail.block_ids``
+    for other requests).
+    """
+    from vllm_ascend.observability.runtime_guard.dump import block_ids_for_request
     from vllm_ascend.observability.runtime_guard.state import RequestGuardStore, iter_local_request_rows
 
-    incident = ctx.incident
-    requests: list[tuple[str, int | None]]
-    if scope == "all_requests":
-        store = RequestGuardStore.get()
-        requests = [
-            (rid, idx) for rid, idx in iter_local_request_rows(ctx.runner) if rid and store.kv_dump_allowed(rid)
+    if scope != "all_requests":
+        return [
+            (str(ctx.incident.req_id or "unknown"), list(ctx.incident.block_ids or [])),
         ]
-    else:
-        requests = [(str(incident.req_id or "unknown"), None)]
-    targets = []
-    for rid, idx in requests:
-        start = ctx.wave_tracker.current_wave() if ctx.wave_tracker is not None else None
-        rows = request_manager_blocks(ctx.runner, rid, idx)
-        end = ctx.wave_tracker.current_wave() if ctx.wave_tracker is not None else None
-        if not any(rows) and rid == incident.req_id and incident.block_ids:
-            # A finishing request may have only the row retained by the alert.
-            # Keep its original read time. Drain still verifies ownership.
-            rows[0] = manager_ids_from_pages(ctx.runner, incident.block_ids, 0)
-            start, end = incident.block_ids_read_waves or (None, None)
-        targets.append(_DumpTarget(rid, rows, start, end))
+
+    rows = list(iter_local_request_rows(ctx.runner))
+    store = RequestGuardStore.get()
+    targets: list[tuple[str, list[int]]] = []
+    for req_id, req_idx in rows:
+        rid = str(req_id)
+        if not rid:
+            continue
+        if not store.kv_dump_allowed(rid):
+            continue
+        if rid == str(ctx.incident.req_id or "") and ctx.incident.block_ids:
+            bids = list(ctx.incident.block_ids)
+        else:
+            bids = list(block_ids_for_request(ctx.runner, rid, req_idx))
+        targets.append((rid, bids))
     return targets
 
 
@@ -406,17 +365,12 @@ def _detail_for_dump_req(ctx: ActionContext, req_id: str) -> dict[str, Any]:
         for entry in requests:
             if isinstance(entry, dict) and str(entry.get("req_id") or "") == str(req_id):
                 return dict(entry)
-    if req_id == ctx.incident.req_id:
-        return detail
-    snap = RequestIoSnapshotManager.get().snapshot(
-        ctx.runner, req_id, include_token_ids=ctx.runtime_config.report_save_sensitive_info(), use_cache=False
-    )
-    return {"trigger_req_id": ctx.incident.req_id, **snap.as_detail_fields()}
+    return detail
 
 
 def _build_request_infos_for_targets(
     ctx: ActionContext,
-    targets: list[_DumpTarget],
+    targets: list[tuple[str, list[int]]],
 ) -> list[dict[str, Any]]:
     """Arm-time TP0: per-target ``write_kv_dump_request_info`` kwargs (commit writes)."""
     if runner_tp_rank(ctx.runner) != 0:
@@ -434,22 +388,17 @@ def _build_request_infos_for_targets(
 
     store = RequestGuardStore.get()
     infos: list[dict[str, Any]] = []
-    for target in targets:
-        rid, rows = target.req_id, target.rows
-        pages = group0_pages(ctx.runner, rows)
-        detail = _detail_for_dump_req(ctx, rid)
-        detail["block_ids"] = pages
+    for req_id, block_ids in targets:
+        rid = str(req_id)
         infos.append(
             {
                 "dump_root": dump_root,
                 "req_id": rid,
                 "incident_type": incident_type,
-                "detail": detail,
+                "detail": _detail_for_dump_req(ctx, rid),
                 "rank_tag": rank_tag,
                 "wave": wave,
-                "block_ids": pages,
-                "manager_block_ids_by_group": rows,
-                **target.wave_fields(),
+                "block_ids": list(block_ids) if block_ids else None,
                 "tokenizer": ctx.tokenizer,
                 "save_sensitive_info": save_sensitive,
                 "decode_token_ids": decode_ids,
@@ -463,13 +412,13 @@ def _build_request_infos_for_targets(
 
 def _queue_kv_dumps(
     ctx: ActionContext,
-    targets: list[_DumpTarget],
+    targets: list[tuple[str, list[int]]],
 ) -> set[str]:
     """TP0 records dump jobs; last-PP all TP (incl. TP0) drain at sample end.
 
     Returns the set of ``req_id`` newly queued. Pending list dedupes by
     ``(wave, req_id)`` (at most one dump job per request per arm wave).
-    Records each group's arm-time manager blocks and ``request_finished_at_dump``.
+    Freezes arm-time ``block_ids`` and ``request_finished_at_dump`` into the job.
     """
     if runner_tp_rank(ctx.runner) != 0:
         return set()
@@ -483,8 +432,9 @@ def _queue_kv_dumps(
     consume = bool(ctx.incident.consume_quota)
     wave = ctx.incident.wave
     queued: set[str] = set()
-    for target in targets:
-        rid = target.req_id
+    for req_id, block_ids in targets:
+        rid = str(req_id)
+        bids = list(block_ids) if block_ids else []
         added = queue(
             {
                 "req_id": rid,
@@ -492,8 +442,7 @@ def _queue_kv_dumps(
                 "consume_quota": consume,
                 "arm_id": arm_id,
                 "wave": int(wave) if wave is not None else None,
-                "manager_block_ids_by_group": target.rows,
-                **target.wave_fields(),
+                "block_ids": bids,
                 REQUEST_FINISHED_AT_DUMP_KEY: store.is_request_finished(rid),
             }
         )
@@ -519,11 +468,7 @@ _DEFAULT_ACTIONS: list[str] = list(_DEFAULTS["actions"]["defaults"]["on_trigger"
 
 
 def order_incident_actions(names: list[str]) -> list[str]:
-    """Dedup then order: sync_only → dump_kv → report → other async actions.
-
-    ``dump_kv`` prepare runs before ``report`` so report can record post-arm
-    ``dump_count`` and any ``dump_skip_reason``.
-    """
+    """Dedup then order: sync_only → report → dump_kv → other async actions."""
     ordered: list[str] = []
     for name in names:
         if name not in ordered:
@@ -538,7 +483,7 @@ def order_incident_actions(names: list[str]) -> list[str]:
 
     head = [n for n in rest if _is_sync_only(n)]
     tail = [n for n in rest if n not in head]
-    return head + ["dump_kv", "report"] + tail
+    return head + ["report", "dump_kv"] + tail
 
 
 class ActionExecutor:
@@ -550,13 +495,11 @@ class ActionExecutor:
         report_writer: ReportWriter,
         quota: DumpQuota,
         action_queue: ActionQueue | None = None,
-        wave_tracker: WaveTracker | None = None,
     ) -> None:
         self._runner = runner
         self._runtime_config = runtime_config
         self._report_writer = report_writer
         self._quota = quota
-        self._wave_tracker = wave_tracker
         self._kv_reader = KvCacheReader(runner)
         self._queue = (
             action_queue if action_queue is not None else ActionQueue(maxsize=runtime_config.action_queue_max_size())
@@ -578,24 +521,18 @@ class ActionExecutor:
     def stop(self) -> None:
         self._queue.stop()
 
-    def is_action_leader(self) -> bool:
+    def can_run_detection(self) -> bool:
         return should_run_anomaly_check_on_rank(self._runner)
 
     def anomaly_check_skip_reason(self) -> str | None:
         return anomaly_check_rank_skip_reason(self._runner)
 
-    def submit_heavy(self, job: Any) -> bool:
-        """Queue a torch.save-scale job; drop (never inline) when the queue is full.
-
-        Returns whether the job was queued so callers can degrade (chunked
-        retry) or account for the loss instead of silently missing shards.
-        """
-        ok = self._queue.submit(job, heavy=True)
-        if not ok:
+    def submit_heavy(self, job: Any) -> None:
+        """Queue a torch.save-scale job; drop (never inline) when the queue is full."""
+        if not self._queue.submit(job, heavy=True):
             logger.warning(
                 "[runtime_guard action] skip heavy enqueue (queue full or stopping); KV .pt save may be missing"
             )
-        return ok
 
     def resolve_actions(
         self,
@@ -630,7 +567,7 @@ class ActionExecutor:
         write_report: bool = True,
         inject_manual_dump_kv: bool = True,
     ) -> None:
-        if not self.is_action_leader():
+        if not self.can_run_detection():
             return
         names, det_cfg = self.resolve_actions(incident.incident_type, override=action_override)
         if not write_report:
@@ -658,10 +595,9 @@ class ActionExecutor:
             tokenizer=tokenizer,
             detail=detail,
             action_overrides=overrides,
-            wave_tracker=self._wave_tracker,
         )
 
-        # sync_only → prepare → queue commit; dump_kv before report (post-arm quota).
+        # sync_only → prepare → queue commit; prefer report before dump_kv.
         ordered = order_incident_actions(names)
 
         for name in ordered:

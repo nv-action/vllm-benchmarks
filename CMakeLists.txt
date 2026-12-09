@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 project(vllm_ascend_C)
 
+# include(CheckCXXcompilerFlag)
+# check_cxx_compiler_flag("-std=c++17", COMPILER_SUPPORTS_CXX17)
 set(CMAKE_CXX_STANDARD 17)
 
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/utils.cmake)
@@ -19,9 +21,9 @@ find_package(Torch REQUIRED)
 
 run_python(TORCH_VERSION
   "import torch; print(torch.__version__)" "Failed to locate torch path")
-set(TORCH_REQUIRED_VERSION "2.13.0")
-if(NOT "${TORCH_VERSION}" VERSION_EQUAL "${TORCH_REQUIRED_VERSION}")
-  message(FATAL_ERROR "Expected PyTorch version ${TORCH_REQUIRED_VERSION}, but found ${TORCH_VERSION}")
+# check torch version is 2.10.0
+if(NOT ${TORCH_VERSION} VERSION_EQUAL "2.10.0")
+  message(FATAL_ERROR "Expected PyTorch version 2.10.0, but found ${TORCH_VERSION}")
 endif()
 
 set(RUN_MODE "npu" CACHE STRING "cpu/sim/npu")
@@ -224,32 +226,6 @@ else()
 endif()
 
 target_link_options(vllm_ascend_C PRIVATE "-Wl,-rpath,$ORIGIN:$ORIGIN/lib:$ORIGIN/_cann_ops_custom/vendors/custom_transformer/op_api/lib")
-
-# A3 shared host Engram uses the optional CANN Fabric-handle API.
-if(SOC_VERSION MATCHES "ascend910_93.*")
-  check_cxx_source_compiles("
-    #include <acl/acl.h>
-    int main() {
-      aclrtMemFabricHandle handle{};
-      (void)handle;
-      (void)ACL_MEM_P2P_HUGE1G;
-      (void)ACL_MEM_LOCATION_TYPE_HOST;
-      (void)ACL_RT_VMM_EXPORT_FLAG_DISABLE_PID_VALIDATION;
-      (void)aclrtMemExportToShareableHandleV2;
-      (void)aclrtMemImportFromShareableHandleV2;
-      return 0;
-    }
-  " HAVE_ENGRAM_HOST_VMM)
-  if(HAVE_ENGRAM_HOST_VMM)
-    find_package(Threads REQUIRED)
-    add_library(engram_host_vmm SHARED csrc/engram_vmm/native.cpp)
-    target_link_directories(engram_host_vmm PRIVATE ${ASCEND_HOME_PATH}/lib64)
-    target_link_libraries(engram_host_vmm PRIVATE ascendcl Threads::Threads)
-    add_dependencies(vllm_ascend_C engram_host_vmm)
-    install(TARGETS engram_host_vmm DESTINATION ${VLLM_ASCEND_INSTALL_PATH})
-  endif()
-endif()
-
 
 if(EXISTS "${ASCEND_HOME_PATH}/include/hixl/hixl.h")
   find_library(ENGRAM_HIXL_LIBRARY cann_hixl PATHS ${ASCEND_HOME_PATH}/lib64)

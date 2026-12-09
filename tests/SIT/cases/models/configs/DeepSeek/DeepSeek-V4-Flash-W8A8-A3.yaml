@@ -1,13 +1,6 @@
 # ==========================================
 # ACTUAL TEST CASES
 # ==========================================
-recipe:
-  hf_id: deepseek-ai/DeepSeek-V4-Flash
-  hardware: ascend_910c
-  variant: ascend_w8a8
-  deploy_type: single_node
-  # SHA-256 of compact, sorted-key JSON containing only the renderer's argv and env.
-  launch_sha256: "7c3d20ceabef57c5a9089eca43f0b3e88d087141f4c1c410aeb753d6b8325502"
 
 test_cases:
   - name: "DeepSeek-V4-Flash-W8A8-A3"

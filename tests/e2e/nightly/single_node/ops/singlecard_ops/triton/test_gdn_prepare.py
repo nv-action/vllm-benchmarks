@@ -12,8 +12,8 @@ import torch_npu  # noqa: F401
 from vllm.config.compilation import CUDAGraphMode
 
 from tests.ut.ops.test_gdn_attn_builder import BatchSpec, _make_builder, create_common_attn_metadata
-from vllm_ascend.attention import gdn_attn_builder as builder_module
-from vllm_ascend.attention.gdn_attn_builder import AscendGDNHostMetadataBuilder
+from vllm_ascend.ops import gdn_attn_builder as builder_module
+from vllm_ascend.ops.gdn_attn_builder import AscendGDNHostMetadataBuilder
 from vllm_ascend.ops.triton.mamba.gdn_prepare import _prepare_gdn_kernel
 
 
@@ -26,14 +26,6 @@ def _assert_metadata_equal(actual, expected):
             _assert_metadata_equal(getattr(actual, name), value)
     else:
         assert actual == expected
-
-
-def _build_generic_metadata(builder, common, accepted, drafts, num_actual_reqs):
-    with (
-        patch.object(builder, "_get_decode_layout_key", return_value=None),
-        patch.object(builder, "_build_fused_metadata", return_value=None),
-    ):
-        return builder.build(0, common, accepted, drafts, num_actual_reqs=num_actual_reqs)
 
 
 @pytest.mark.parametrize("mixed", [False, True])
@@ -58,7 +50,8 @@ def test_adaptive_device_boundaries_match_generic_metadata(mixed, graph_mode):
     common.block_table_tensor = torch.arange(len(host_queries) * 16, dtype=torch.int32, device=device).view(-1, 16) + 1
     accepted = torch.tensor([4, 3, 1] if mixed else [4, 3], dtype=torch.int32, device=device)
     drafts = torch.tensor([3, 3, -1] if mixed else [3, 3], dtype=torch.int32)
-    expected = deepcopy(_build_generic_metadata(builder, common, accepted, drafts, len(host_queries)))
+    with patch.object(builder, "_build_fused_metadata", return_value=None):
+        expected = deepcopy(builder.build(0, common, accepted, drafts, num_actual_reqs=len(host_queries)))
     with patch.object(builder_module, "prepare_gdn", wraps=builder_module.prepare_gdn) as prepare:
         actual = builder.build(0, common, accepted, drafts, num_actual_reqs=len(host_queries))
     _assert_metadata_equal(actual, expected)
@@ -74,10 +67,14 @@ def test_adaptive_device_boundaries_match_generic_metadata(mixed, graph_mode):
 @pytest.mark.parametrize(
     "query_len,num_spec,projection_size",
     [
-        (1, 0, 0),  # Ordinary decode without speculation or a shared convolution output.
-        (1, 3, 11),  # Ordinary decode with speculation configured but no draft tokens.
-        (5, 4, 11),  # Pure speculative decode at the longest original query.
-        ([1, 1, 17, 257], 0, 11),  # Ordinary decode + fresh/chunked prefill without speculation.
+        (1, 0, 0),
+        (1, 0, 11),
+        (1, 3, 11),
+        (2, 1, 11),
+        (4, 3, 11),
+        (5, 4, 11),
+        ([1, 2, 4, 3], 3, 11),  # Different draft lengths, including zero drafts.
+        ([1, 1, 17, 257], 0, 11),  # Ordinary decode + fresh/chunked prefill.
         ([4, 257, 2, 1], 3, 11),  # Speculative decode + prefill + ordinary decode.
     ],
 )
@@ -134,7 +131,8 @@ def test_fused_decode_matches_generic_metadata(query_len, num_spec, projection_s
         if not any(d > 0 for d in draft_counts[:count]):
             accepted = None
         # The generic implementation is the oracle for every metadata field.
-        generic = _build_generic_metadata(builder, common, accepted, drafts, count)
+        with patch.object(builder, "_build_fused_metadata", return_value=None):
+            generic = builder.build(0, common, accepted, drafts, num_actual_reqs=count)
         expected = deepcopy(generic)
         for name in (
             "spec_state_indices_tensor",

@@ -5,7 +5,6 @@
 
 import ctypes
 import json
-import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from multiprocessing.shared_memory import SharedMemory
@@ -21,7 +20,6 @@ pytest.importorskip(
     reason="DeepSeek V4.1 is unavailable on this vLLM release",
 )
 
-from vllm.model_executor.model_loader import weight_utils
 from vllm.models.deepseek_v41.common import engram as upstream_engram
 
 from vllm_ascend.models.deepseek_v41.engram import embedding as embedding_mod
@@ -29,57 +27,6 @@ from vllm_ascend.models.deepseek_v41.engram import npu
 from vllm_ascend.models.deepseek_v41.engram.common import engram_gate, load_engram_rotation_block
 from vllm_ascend.models.deepseek_v41.engram.hash_state import DEAD_ID, AscendNgramHashState
 from vllm_ascend.models.deepseek_v41.engram.parallel import resolve_dp_shared_memory
-
-
-@pytest.mark.skipif(
-    not hasattr(weight_utils, "finalize_model_weights"),
-    reason="This vLLM revision does not dispatch module post-load hooks",
-)
-def test_finalize_ascend_engram_without_gpu_peer_storage():
-    table = object.__new__(embedding_mod.AscendParallelEngramEmbedding)
-    torch.nn.Module.__init__(table)
-    weight = torch.nn.Parameter(torch.zeros(1), requires_grad=False)
-    table.weight = weight
-
-    weight_utils.finalize_model_weights(torch.nn.Sequential(table))
-
-    assert table.weight is weight
-
-
-def test_vmm_allocation_failure_disables_vmm_for_later_layers(monkeypatch):
-    group = SimpleNamespace(_engram_local_vmm_available=True)
-    monkeypatch.setattr(torch, "npu", SimpleNamespace(current_device=lambda: 0), raising=False)
-    device = torch.device
-    monkeypatch.setattr(torch, "device", lambda *_args, **_kwargs: device("cpu"))
-    vmm = Mock(side_effect=embedding_mod.EngramSharedInitError("all ranks cleaned up"))
-    registered = Mock(return_value=SimpleNamespace(tensor=object()))
-    monkeypatch.setattr(embedding_mod, "LocalSharedVmmBuffer", vmm)
-    monkeypatch.setattr(embedding_mod, "SharedUvaBuffer", registered)
-
-    def layer(local_vmm, checkpoint_layer_id):
-        table = object.__new__(embedding_mod.AscendParallelEngramEmbedding)
-        torch.nn.Module.__init__(table)
-        table.part_num_embeddings, table.dim, table.block_size = 8, 64, 32
-        table.storage_dtype, table.scale_dtype = torch.int8, torch.float32
-        table.cpu_offload, table.local_vmm = True, local_vmm
-        table.checkpoint_layer_id = checkpoint_layer_id
-        table._shared_group, table._shared_pool_spec = group, (None, None, None)
-        table._scales_uva = None
-        return table
-
-    first = layer(True, 1)
-    first._allocate_weights()
-    assert not first.local_vmm and group._engram_local_vmm_available is False
-    second = layer(embedding_mod.local_vmm_available(group), 14)
-    second._allocate_weights()
-    assert not second.local_vmm
-    assert vmm.call_count == 1
-    assert [(call.kwargs["checkpoint_layer_id"], call.args[4]) for call in registered.call_args_list] == [
-        (1, "_codes_uva"),
-        (1, "_scales_uva"),
-        (14, "_codes_uva"),
-        (14, "_scales_uva"),
-    ]
 
 
 def test_remote_host_offload_close_retires_reader():
@@ -180,14 +127,12 @@ def test_host_uva_aligns_registration_and_frees_original_allocation(monkeypatch,
     lib = Library()
     monkeypatch.setattr(npu, "_host_library", lambda: lib)
     shape = (size // torch.empty((), dtype=dtype).element_size(),)
-    owner = torch.nn.Module()
     if failure:
         message = "NULL pointer" if failure == "null" else "failed: rc=1"
         with pytest.raises(RuntimeError, match=message):
-            npu.HostUvaBuffer(shape, dtype, "cpu", "_codes_uva", owner)
+            npu.HostUvaBuffer(shape, dtype, "cpu")
     else:
-        buffer = npu.HostUvaBuffer(shape, dtype, "cpu", "_codes_uva", owner)
-        assert buffer.tensor is not None
+        buffer = npu.HostUvaBuffer(shape, dtype, "cpu")
         assert buffer.tensor.data_ptr() == lib.registered
         assert lib.original <= lib.registered and lib.registered + size <= lib.original + size + alignment - 1
         buffer.tensor.fill_(17)
@@ -457,95 +402,6 @@ def _fake_host_library(device_offset):
     return Library()
 
 
-@pytest.fixture
-def host_engram_table_on_cpu(monkeypatch):
-    table = object.__new__(embedding_mod.AscendParallelEngramEmbedding)
-    torch.nn.Module.__init__(table)
-    table.part_num_embeddings, table.dim, table.block_size = 8, 64, 32
-    table.storage_dtype, table.scale_dtype = torch.int8, torch.float32
-    table.cpu_offload, table.local_vmm = True, False
-    table.checkpoint_layer_id = 14
-    table._shared_group = None
-    table._shared_pool_spec = (None, None, None)
-    table._codes_uva = table._scales_uva = None
-    device = torch.device("cpu")
-    monkeypatch.setattr(torch, "npu", SimpleNamespace(current_device=lambda: 0), raising=False)
-    monkeypatch.setattr(torch, "device", lambda *_: device)
-    return table
-
-
-@pytest.mark.parametrize("rank", [0, 1], ids=["owner", "follower"])
-def test_dummy_shared_table_only_owner_initializes_scales(host_engram_table_on_cpu, monkeypatch, rank):
-    table = host_engram_table_on_cpu
-    table._dummy = True
-    table._shared_group = SimpleNamespace(rank_in_group=rank, cpu_group=object())
-    codes = torch.zeros((8, 64), dtype=torch.int8)
-    scales = torch.full((8, 2), 7.0)
-    allocate = Mock(side_effect=[SimpleNamespace(tensor=codes), SimpleNamespace(tensor=scales)])
-    monkeypatch.setattr(embedding_mod, "SharedUvaBuffer", allocate)
-    barrier = Mock()
-    monkeypatch.setattr(embedding_mod.dist, "barrier", barrier)
-
-    table._allocate_weights()
-
-    assert (scales == (1 if rank == 0 else 7)).all()
-    barrier.assert_called_once_with(group=table._shared_group.cpu_group)
-
-
-def test_failed_private_scales_allocation_closes_codes(host_engram_table_on_cpu, monkeypatch):
-    table = host_engram_table_on_cpu
-    codes = Mock()
-    allocate = Mock(side_effect=[codes, RuntimeError("scales allocation failed")])
-    monkeypatch.setattr(embedding_mod, "HostUvaBuffer", allocate)
-    with pytest.raises(RuntimeError, match="scales allocation failed"):
-        table._allocate_weights()
-    assert [call.args[3] for call in allocate.call_args_list] == ["_codes_uva", "_scales_uva"]
-    codes.close.assert_called_once_with()
-    assert table._codes_uva is table._scales_uva is None
-
-
-@pytest.mark.parametrize("failure", ["register", "end_clock", "codes_cleanup"])
-def test_failed_shared_scales_allocation_releases_codes(host_engram_table_on_cpu, monkeypatch, caplog, failure):
-    table = host_engram_table_on_cpu
-    table._shared_group = SimpleNamespace(cpu_group=None, rank_in_group=0, world_size=2)
-    monkeypatch.setattr(npu.dist, "get_global_rank", lambda group, rank: (1, 3)[rank])
-    monkeypatch.setattr(npu.dist, "broadcast_object_list", lambda *a, **kw: None)
-    monkeypatch.setattr(npu.dist, "barrier", lambda **kw: None)
-    monkeypatch.setattr(npu.dist, "all_gather_object", lambda errors, error, **kw: errors.__setitem__(0, error))
-    lib = _fake_host_library(0)
-    monkeypatch.setattr(npu, "_host_library", lambda: lib)
-    monkeypatch.setattr(npu, "DeviceOperator", SimpleNamespace(host_register_flags=lambda: 0))
-    lib.aclrtHostRegisterV2 = Mock(side_effect=[0, 0 if failure == "end_clock" else 207001])
-    lib.aclrtHostUnregister = Mock(return_value=0)
-    message = "rc=207001"
-    if failure == "end_clock":
-        caplog.set_level(logging.INFO, logger=npu.logger.name)
-        monkeypatch.setattr(npu, "monotonic", Mock(side_effect=[1.0, 2.0, 3.0, OSError("scales end clock failed")]))
-        message = "scales end clock failed"
-    elif failure == "codes_cleanup":
-        lib.aclrtHostUnregister.side_effect = [1, 0]
-
-    try:
-        with pytest.raises(RuntimeError, match=message) as caught:
-            table._allocate_weights()
-        codes, scales = (call.args[0] for call in lib.aclrtHostRegisterV2.call_args_list)
-        if failure == "codes_cleanup":
-            assert isinstance(caught.value, npu.HostUvaBufferCleanupError)
-            assert caught.value.host_buffer is table._codes_uva
-            assert caught.value.host_buffer.pointer.value == codes.value
-            caught.value.host_buffer.close()
-            expected = [codes, codes]
-        else:
-            assert table._codes_uva is None
-            assert "_codes_uva_ptrs" not in table._buffers
-            expected = [scales, codes] if failure == "end_clock" else [codes]
-        assert [call.args[0] for call in lib.aclrtHostUnregister.call_args_list] == expected
-    finally:
-        lib.aclrtHostUnregister.side_effect = None
-        if table._codes_uva is not None:
-            table._codes_uva.close()
-
-
 @pytest.mark.parametrize("leader_rank", [0, 16])
 def test_shared_uva_uses_one_python_shared_memory_segment(monkeypatch, leader_rank):
     name_ready = threading.Event()
@@ -569,8 +425,7 @@ def test_shared_uva_uses_one_python_shared_memory_segment(monkeypatch, leader_ra
 
     def create(rank):
         group = SimpleNamespace(cpu_group=None, rank_in_group=rank, world_size=2)
-        owner = torch.nn.Module()
-        return npu.SharedUvaBuffer((8, 32), torch.int8, "cpu", group, "shared", owner)
+        return npu.SharedUvaBuffer((8, 32), torch.int8, "cpu", group)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         leader, follower = list(pool.map(create, (0, 1)))
@@ -592,13 +447,13 @@ def test_shared_table_skips_per_step_dp_gather(monkeypatch):
 
     monkeypatch.setattr(embedding_mod, "gather_engram_hashes", gather)
     table = object.__new__(embedding_mod.AscendParallelEngramEmbedding)
-    setattr(table, "embed_gathered", lambda ids, count: ids[:count])  # noqa: B010 - instance stub
+    table.embed_gathered = lambda ids, count: ids[:count]
     table._shared_group = object()
     ids = torch.tensor([[7, 8]])
     assert table.forward(ids).tolist() == [[7, 8]]
     table._shared_group = None
     table.dp_size = 2
-    setattr(table, "embed_gathered", lambda gathered, count: gathered[count : 2 * count])  # noqa: B010
+    table.embed_gathered = lambda gathered, count: gathered[count : 2 * count]
     assert table.forward(ids).tolist() == [[7, 8]]
     assert calls == [True, False]
 

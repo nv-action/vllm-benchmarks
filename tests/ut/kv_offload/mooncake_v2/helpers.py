@@ -6,9 +6,14 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import torch
-from vllm.v1.kv_cache_interface import KVCacheTensor, MambaSpec
+from vllm.v1.kv_cache_interface import (
+    CircularBufferSpec,
+    FullAttentionSpec,
+    KVCacheTensor,
+    MambaSpec,
+    SlidingWindowSpec,
+)
 
-from vllm_ascend.core.kv_cache_compat import CircularBufferSpec, FullAttentionSpec, LegacyMambaSpec, SlidingWindowSpec
 from vllm_ascend.core.kv_cache_interface import (
     AscendIndexerKPoolTailSpec,
     AscendSFAIndexerCacheSpec,
@@ -20,17 +25,6 @@ from vllm_ascend.distributed.kv_transfer.kv_p2p.mooncake.metadata import (
     MooncakeTransferMetadata,
     MooncakeTransferMetadataGroups,
 )
-
-
-def vllm_dcp_ranks_by_worker(tp_size: int, pcp_size: int, dcp_size: int) -> tuple[int, ...]:
-    """Return each Mooncake worker's expected rank in its vLLM DCP group."""
-    global_ranks = [pcp * tp_size + tp for tp in range(tp_size) for pcp in range(pcp_size)]
-    dcp_ranks = {}
-    for start in range(0, len(global_ranks), dcp_size):
-        group = sorted(global_ranks[start : start + dcp_size])
-        for dcp_rank, global_rank in enumerate(group):
-            dcp_ranks[global_rank] = dcp_rank
-    return tuple(dcp_ranks[rank] for rank in global_ranks)
 
 
 def make_kv_cache_tensor(
@@ -61,7 +55,7 @@ def make_sliding_spec(block_size: int = 16) -> SlidingWindowSpec:
 
 
 def make_mamba_spec(block_size: int = 16) -> MambaSpec:
-    return LegacyMambaSpec(
+    return MambaSpec(
         block_size=block_size,
         shapes=((3, 16), (2, 4, 4)),
         dtypes=(torch.float16, torch.float16),
@@ -229,10 +223,16 @@ def make_request(**overrides: Any) -> SimpleNamespace:
         "_all_token_ids": list(range(32)),
         "max_tokens": 16,
         "block_hashes": [],
-        "truncate_block_hashes": MagicMock(),
     }
     values.update(overrides)
-    return SimpleNamespace(**values)
+    request = SimpleNamespace(**values)
+    if "update_block_hashes" not in overrides:
+
+        def update_block_hashes() -> None:
+            request.block_hashes.append(tuple(request._all_token_ids))
+
+        request.update_block_hashes = update_block_hashes
+    return request
 
 
 def make_blocks(
