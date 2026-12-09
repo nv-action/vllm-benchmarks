@@ -16,13 +16,13 @@ import numpy as np
 import torch
 from vllm.model_executor.layers.mamba.mamba_utils import MambaStateCopyFuncCalculator
 from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
-from vllm.v1.kv_cache_interface import MambaSpec
+from vllm.v1.core.single_type_kv_cache_manager import register_all_kvcache_specs
+from vllm.v1.kv_cache_interface import MambaSpec, UniformTypeKVCacheSpecs
 
 from tests.ut.distributed.ascend_store.cache_config_helpers import make_resolved_cache_config
 from tests.ut.distributed.ascend_store.test_mooncake_hybrid import MemoryRangeStore
 from tests.ut.distributed.ascend_store.test_pool_worker import make_worker, start_patch
 from tests.ut.models.test_glm5next_cache_config import make_config, make_specs
-from vllm_ascend.core.kv_cache_compat import UniformTypeKVCacheSpecs, register_all_kvcache_specs
 from vllm_ascend.core.kv_cache_interface import AscendIndexerKPoolTailSpec
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.ascend_store_connector import create_kv_pool_scheduler
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.attention_fence import attention_transfer_window
@@ -36,6 +36,7 @@ from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.pool_scheduler imp
 from vllm_ascend.models.glm5next.cache_config import (
     get_glm5_next_kv_cache_config,
     get_glm5_next_kv_cache_groups,
+    get_glm5_next_pool_bytes_per_block,
 )
 from vllm_ascend.utils import get_kv_cache_tensor_layers
 
@@ -59,7 +60,7 @@ def make_glm53_plan(layer_offset=0, *, use_recoverssm=False):
     # Round-trip fixtures persist every recurrent checkpoint, not sparse tails.
     config.cache_config.prefix_cache_retention_interval = None
     groups = get_glm5_next_kv_cache_groups(config, specs)
-    return get_glm5_next_kv_cache_config(config, groups, num_blocks=24)
+    return get_glm5_next_kv_cache_config(config, groups, 24 * get_glm5_next_pool_bytes_per_block(groups))
 
 
 def make_glm53_caches(plan):
@@ -494,7 +495,6 @@ class TestGLM53Store(unittest.TestCase):
             block_key_hybrid=False,
             _attention_saved_layers=set(),
             num_layers=2,
-            pp_size=1,
             current_layer=1,
             sync_save_events=[MagicMock(), MagicMock()],
             layer_save_finished_events=events,
@@ -503,18 +503,13 @@ class TestGLM53Store(unittest.TestCase):
             kv_send_thread=SimpleNamespace(request_queue=pending, raise_if_failed=MagicMock()),
         )
         worker.layerwise_backend = MagicMock()
-        worker._get_num_local_layers = MethodType(LayerwiseKVPoolWorker._get_num_local_layers, worker)
         worker._drain_attention_transfers = MethodType(LayerwiseKVPoolWorker._drain_attention_transfers, worker)
-        worker._submit_layer_save = MethodType(LayerwiseKVPoolWorker._submit_layer_save, worker)
         worker._wait_for_final_layer_save = MethodType(LayerwiseKVPoolWorker._wait_for_final_layer_save, worker)
-        LayerwiseKVPoolWorker.save_kv_layer(worker, AscendConnectorMetadata(set()))
-        self.assertEqual(worker._attention_saved_layers, {1})
-        self.assertTrue(events[1].is_set())
-        worker.kv_send_thread.raise_if_failed.side_effect = entered.set
+        worker.sync_save_events[1].record.side_effect = entered.set
 
         def save():
             try:
-                LayerwiseKVPoolWorker.wait_for_previous_save(worker)
+                LayerwiseKVPoolWorker.save_kv_layer(worker, AscendConnectorMetadata(set()))
             except Exception as error:
                 errors.append(error)
             finally:
@@ -532,7 +527,6 @@ class TestGLM53Store(unittest.TestCase):
         self.assertFalse(caller.is_alive())
         self.assertEqual(errors, [])
         self.assertFalse(any(event.is_set() for event in events))
-        self.assertFalse(worker._attention_saved_layers)
         self.assertEqual(worker.current_layer, 2)
 
     def test_empty_final_layer_propagates_pending_transfer_failure(self):
@@ -543,7 +537,6 @@ class TestGLM53Store(unittest.TestCase):
             block_key_hybrid=False,
             _attention_saved_layers=set(),
             num_layers=1,
-            pp_size=1,
             current_layer=0,
             sync_save_events=[MagicMock()],
             layer_save_finished_events=[threading.Event()],
@@ -555,14 +548,10 @@ class TestGLM53Store(unittest.TestCase):
             ),
         )
         worker.layerwise_backend = MagicMock()
-        worker._get_num_local_layers = MethodType(LayerwiseKVPoolWorker._get_num_local_layers, worker)
         worker._drain_attention_transfers = MethodType(LayerwiseKVPoolWorker._drain_attention_transfers, worker)
-        worker._submit_layer_save = MethodType(LayerwiseKVPoolWorker._submit_layer_save, worker)
         worker._wait_for_final_layer_save = MethodType(LayerwiseKVPoolWorker._wait_for_final_layer_save, worker)
-        LayerwiseKVPoolWorker.save_kv_layer(worker, AscendConnectorMetadata(set()))
         with self.assertRaisesRegex(RuntimeError, "save failed"):
-            LayerwiseKVPoolWorker.wait_for_previous_save(worker)
-        self.assertEqual(worker._attention_saved_layers, {0})
+            LayerwiseKVPoolWorker.save_kv_layer(worker, AscendConnectorMetadata(set()))
 
     def test_layerwise_null_kda_slots_never_publish_readable_keys(self):
         plan = make_glm53_plan()
@@ -584,7 +573,7 @@ class TestGLM53Store(unittest.TestCase):
         worker.prepare_layerwise_step(metadata)
         expected = {2: [False, True, False], 3: [True, False, False], 4: [False, False, True]}
         for group_id, mask in expected.items():
-            np.testing.assert_array_equal(request.store_masks[group_id], mask)
+            self.assertEqual(request.store_masks[group_id], mask)
             for index, valid in enumerate(mask):
                 key = worker._make_layerwise_full_key(group_id, hashes[index].hex())
                 self.assertEqual(key in request.save_keys, valid)

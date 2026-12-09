@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 from vllm.config import VllmConfig
+from vllm.distributed.kv_transfer.kv_connector.v1.base import KVConnectorMetadata
 from vllm.logger import logger
 from vllm.utils.math_utils import cdiv
 from vllm.v1.attention.backends.utils import NULL_BLOCK_ID
@@ -12,16 +13,14 @@ from vllm.v1.core.sched.output import NewRequestData, SchedulerOutput
 from vllm.v1.kv_cache_interface import (
     KVCacheConfig,
     MambaSpec,
+    RSWASpec,
+    SlidingWindowSpec,
+    UniformTypeKVCacheSpecs,
+    get_mamba_prefill_checkpoint_position,
 )
 from vllm.v1.outputs import KVConnectorOutput
 from vllm.v1.request import Request
 
-from vllm_ascend.core.kv_cache_compat import (
-    RSWASpec,
-    SlidingWindowSpec,
-    UniformTypeKVCacheSpecs,
-    get_group_layout,
-)
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend import (
     resolve_backend,
 )
@@ -45,7 +44,6 @@ from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.metadata import (
     normalize_block_ids_by_group,
     uses_hybrid_kv_cache,
 )
-from vllm_ascend.utils import vllm_version_is
 
 
 def _new_req_prefill_tokens(request: NewRequestData) -> list[int]:
@@ -54,12 +52,6 @@ def _new_req_prefill_tokens(request: NewRequestData) -> list[int]:
         return request.prefill_token_ids
     assert request.prompt_token_ids is not None
     return request.prompt_token_ids
-
-
-if vllm_version_is("0.34.0"):
-    from vllm.v1.kv_cache_interface import get_mamba_prefill_checkpoint_position
-else:
-    from vllm.v1.kv_cache_interface import get_reusable_prefix_length
 
 
 class BaseKVPoolScheduler(ABC):
@@ -108,27 +100,28 @@ class BaseKVPoolScheduler(ABC):
         self.dcp_size = getattr(vllm_config.parallel_config, "decode_context_parallel_size", 1)
 
         speculative_config = getattr(vllm_config, "speculative_config", None)
-        self.use_eagle = False
-        self.use_eagle_block_drop = False
-        if vllm_version_is("0.34.0"):
-            use_eagle_fn = getattr(speculative_config, "use_eagle", None)
-            self.use_eagle = use_eagle_fn() is True if callable(use_eagle_fn) else False
-            use_eagle_block_drop_fn = getattr(speculative_config, "use_eagle_block_drop", None)
-            self.use_eagle_block_drop = (
-                use_eagle_block_drop_fn() is True if callable(use_eagle_block_drop_fn) else False
-            )
+        use_eagle_fn = getattr(speculative_config, "use_eagle", None)
+        self.use_eagle = use_eagle_fn() is True if callable(use_eagle_fn) else False
+        use_eagle_block_drop_fn = getattr(speculative_config, "use_eagle_block_drop", None)
+        self.use_eagle_block_drop = use_eagle_block_drop_fn() is True if callable(use_eagle_block_drop_fn) else False
         self.original_block_size = infer_group_block_sizes(vllm_config.cache_config.block_size, kv_cache_groups)
         self.cacheable_group_ids = infer_cacheable_group_ids(kv_cache_groups)
-        self.swa_group_ids: set[int] = set()
-        if kv_cache_groups is not None:
-            for group_id in self.cacheable_group_ids:
-                layout = get_group_layout(kv_cache_groups[group_id])
-                specs = layout.kv_cache_specs.values() if isinstance(layout, UniformTypeKVCacheSpecs) else (layout,)
-                if any(isinstance(spec, (SlidingWindowSpec, RSWASpec)) for spec in specs):
-                    self.swa_group_ids.add(group_id)
-        self.grouped_block_size = infer_group_block_sizes(
-            vllm_config.cache_config.block_size, kv_cache_groups, dcp_size=self.dcp_size
-        )
+        self.swa_group_ids = {
+            group_id
+            for group_id in self.cacheable_group_ids
+            if kv_cache_groups is not None
+            and (
+                isinstance(kv_cache_groups[group_id].kv_cache_spec, (SlidingWindowSpec, RSWASpec))
+                or (
+                    isinstance(kv_cache_groups[group_id].kv_cache_spec, UniformTypeKVCacheSpecs)
+                    and any(
+                        isinstance(spec, (SlidingWindowSpec, RSWASpec))
+                        for spec in kv_cache_groups[group_id].kv_cache_spec.kv_cache_specs.values()
+                    )
+                )
+            )
+        }
+        self.grouped_block_size = [block_size * self.dcp_size for block_size in self.original_block_size]
         assert kv_cache_config is not None, "AscendStore requires Core's resolved KV cache configuration"
         self.hash_block_size = kv_cache_config.hash_block_size
         for group_id in self.cacheable_group_ids:
@@ -232,7 +225,6 @@ class BaseKVPoolScheduler(ABC):
             use_eagle=self.use_eagle,
             retention_interval=self.retention_interval,
             enable_partial_hash_hits=self.enable_partial_hash_hits,
-            num_hash_lookahead_tokens=0 if vllm_version_is("0.34.0") else self.vllm_config.num_hash_lookahead_tokens,
         )
 
     def _floor_to_cache_transfer_granularity(self, token_len: int) -> int:
@@ -245,29 +237,18 @@ class BaseKVPoolScheduler(ABC):
 
         num_mamba_speculative_blocks_by_group: dict[int, int] = {}
         for group_id, kv_cache_group in enumerate(self.kv_cache_config.kv_cache_groups):
-            kv_cache_spec = get_group_layout(kv_cache_group)
+            kv_cache_spec = kv_cache_group.kv_cache_spec
             if isinstance(kv_cache_spec, UniformTypeKVCacheSpecs):
                 kv_cache_spec = next(iter(kv_cache_spec.kv_cache_specs.values()))
             if not isinstance(kv_cache_spec, MambaSpec):
                 continue
             if getattr(kv_cache_spec, "mamba_cache_mode", None) != "align":
-                if not vllm_version_is("0.34.0"):
-                    raise NotImplementedError(
-                        "AscendStore requires prefix caching for Mamba layers. Start vLLM with --enable-prefix-caching."
-                    )
                 raise NotImplementedError(
                     "AscendStore hybrid linear-attention support currently requires mamba_cache_mode='align'."
                 )
             if self.use_hybrid:
                 num_mamba_speculative_blocks_by_group[group_id] = kv_cache_spec.num_speculative_blocks
         return num_mamba_speculative_blocks_by_group
-
-    def _max_pool_prefix_tokens(self, num_prompt_tokens: int) -> int:
-        if vllm_version_is("0.34.0"):
-            return num_prompt_tokens
-        # The lookup may read the final complete stored page and reuse a
-        # partial prefix. Reserve the final logit token after the page is found.
-        return max(0, num_prompt_tokens - self.vllm_config.num_hash_lookahead_tokens)
 
     def get_num_new_matched_tokens(
         self,
@@ -464,11 +445,7 @@ class BaseKVPoolScheduler(ABC):
         prompt_token_ids: list[int],
         skip_save: bool | None,
     ):
-        if self.layerwise_offload:
-            # A trailing partial chunk still needs the previous step's checkpoint.
-            last_chunk_tokens_num = request_tracker.prefill_end_tokens or len(prompt_token_ids)
-        else:
-            last_chunk_tokens_num = self._get_last_chunk_tokens_num(prompt_token_ids)
+        last_chunk_tokens_num = self._get_last_chunk_tokens_num(prompt_token_ids)
         return ReqMeta.from_request_tracker(
             request_tracker,
             self.cache_transfer_granularity,
@@ -670,7 +647,7 @@ class BaseKVPoolScheduler(ABC):
             hash_block_size=self.hash_block_size,
         )
 
-    def build_connector_meta(self, scheduler_output: SchedulerOutput) -> AscendConnectorMetadata:
+    def build_connector_meta(self, scheduler_output: SchedulerOutput) -> KVConnectorMetadata:
         """Attach the connector metadata to the request object.
 
         This function should NOT modify other fields in the scheduler_output
@@ -833,7 +810,7 @@ class BaseKVPoolScheduler(ABC):
             req_meta.block_ids_by_group = [list(group) for group in block_ids]
 
     def retain_blocks_for_save(self, req_meta: ReqMeta) -> None:
-        """Bulk transfers override this hook to retain their save sources."""
+        """Retain in-flight Mamba blocks according to the transfer mode. It is only used in Blockwise."""
         return None
 
     def has_pending_push_work(self) -> bool:
@@ -849,7 +826,7 @@ class BaseKVPoolScheduler(ABC):
         request: "Request",
         block_ids: list[int],
     ) -> tuple[bool, dict[str, Any] | None]:
-        """Release request ownership; bulk save events hold their own block references."""
+        """Allow the scheduler to free blocks after synchronous saving."""
         return False, None
 
     def request_finished_all_groups(
@@ -857,7 +834,7 @@ class BaseKVPoolScheduler(ABC):
         request: "Request",
         block_ids: tuple[list[int], ...],
     ) -> tuple[bool, dict[str, Any] | None]:
-        """Release request ownership across all groups."""
+        """Allow the scheduler to free all groups after synchronous saving."""
         return False, None
 
     def bind_gpu_block_pool(self, gpu_block_pool: "BlockPool") -> None:
@@ -909,9 +886,7 @@ class KVPoolScheduler(BaseKVPoolScheduler):
     ) -> None:
         super().__init__(vllm_config, use_layerwise, kv_cache_config)
         self._failed_external_load_req_ids: set[str] = set()
-        self._in_flight_save_blocks = InFlightSaveBlockTracker(
-            vllm_config.parallel_config.world_size, self.swa_group_ids
-        )
+        self._in_flight_save_blocks = InFlightSaveBlockTracker(vllm_config.parallel_config.world_size)
 
     def update_connector_output(self, connector_output: KVConnectorOutput) -> None:
         if connector_output.failed_recving and has_hisparse_cache_layout(self.kv_cache_config):
@@ -945,7 +920,7 @@ class KVPoolScheduler(BaseKVPoolScheduler):
         return super().reset_store()
 
     def retain_blocks_for_save(self, req_meta: ReqMeta) -> None:
-        """Retain checkpoint sources and live SWA blocks for the bulk save."""
+        """Keep Mamba source blocks alive until bulk save completes."""
         if req_meta.can_save and req_meta.event_id is None and self.cache_coordinator is not None:
             if tail := self._partial_tail_non_mamba_puts(req_meta):
                 req_meta.boundary_puts = [*tail, *(req_meta.boundary_puts or [])]
@@ -990,10 +965,7 @@ class KVPoolScheduler(BaseKVPoolScheduler):
         hash_block_size = coord.hash_block_size
         # Core drops the Mamba checkpoint whenever EAGLE block drop is on,
         # whichever groups carry the eagle flag.
-        if vllm_version_is("0.34.0"):
-            boundary = get_mamba_prefill_checkpoint_position(prompt_tokens, hash_block_size, coord.use_eagle)
-        else:
-            boundary = get_reusable_prefix_length(prompt_tokens, coord.num_hash_lookahead_tokens, hash_block_size)
+        boundary = get_mamba_prefill_checkpoint_position(prompt_tokens, hash_block_size, coord.use_eagle)
         # Any other sub-block Mamba hand-off is a shared-prefix junction. Its
         # attention KV, EAGLE proof included, ends on an attention block end no
         # later than this checkpoint's proof, so normal and prompt-tail saves
@@ -1078,13 +1050,13 @@ class KVPoolScheduler(BaseKVPoolScheduler):
         # import failure. A key can still be visible to lookup while GET fails.
         if request.request_id in self._failed_external_load_req_ids:
             return None
-        num_prompt_tokens = len(request.prompt_token_ids)
-        prompt_token_len = self._max_pool_prefix_tokens(num_prompt_tokens)
-        if len(self.cacheable_group_ids) != len(self.original_block_size):
-            # Private compressor state is rebuilt from a whole token page.
-            token_len = self._floor_to_cache_transfer_granularity(min(prompt_token_len, max(num_prompt_tokens - 1, 0)))
-        elif self.enable_partial_hash_hits:
+        prompt_token_len = len(request.prompt_token_ids)
+        if self.enable_partial_hash_hits:
+            # Preserve the prompt end so the worker can reserve the final token for recomputation.
             token_len = prompt_token_len
+        elif len(self.cacheable_group_ids) != len(self.original_block_size):
+            # Private compressor state is rebuilt from a whole token page.
+            token_len = self._floor_to_cache_transfer_granularity(max(prompt_token_len - 1, 0))
         else:
             token_len = (
                 self._floor_to_cache_transfer_granularity(prompt_token_len)

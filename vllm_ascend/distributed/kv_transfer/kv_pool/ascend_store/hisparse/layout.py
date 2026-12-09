@@ -14,22 +14,19 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 from vllm.model_executor.model_loader.utils import get_draft_load_config
-from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheTensor
+from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheTensor, UniformTypeKVCacheSpecs
 
-from vllm_ascend.core.kv_cache_compat import get_group_layer_layouts
 from vllm_ascend.core.kv_cache_interface import AlignedKVCacheTensor
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.buffer import (
     DEVICE_BUFFER_ALIGNMENT,
     BufferDescriptor,
     MemoryLocation,
 )
-from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.metadata import infer_group_block_sizes
 
 if TYPE_CHECKING:
     from vllm.config import LoadConfig, ModelConfig, VllmConfig
 
 _HISPARSE_POOL_KEY_NAMESPACE = "hisparse-ascendstore-v1"
-_CP_SPAN_POOL_KEY_NAMESPACE = "cp-span-v2"
 _HF_CONFIG_METADATA = frozenset({"_name_or_path", "transformers_version"})
 
 
@@ -39,8 +36,7 @@ def has_hisparse_cache_layout(config: KVCacheConfig | None) -> bool:
         return False
     host_blocks = getattr(config, "hisparse_host_num_blocks", None)
     return (isinstance(host_blocks, int) and not isinstance(host_blocks, bool)) or any(
-        getattr(group, "host_resident", False) is True or getattr(group, "role", None) == "hisparse_source"
-        for group in getattr(config, "kv_cache_groups", ())
+        getattr(group, "role", None) == "hisparse_source" for group in getattr(config, "kv_cache_groups", ())
     )
 
 
@@ -83,42 +79,20 @@ def _model_cache_identity(model: ModelConfig, load_config: LoadConfig) -> tuple[
 
 
 def build_pool_key_namespace(
-    vllm_config: VllmConfig,
-    config: KVCacheConfig | None,
-    dcp_size: int,
-    granularity: int,
-    *,
-    group_sharding: tuple[tuple[int, int], ...] = (),
+    vllm_config: VllmConfig, config: KVCacheConfig | None, dcp_size: int, granularity: int
 ) -> str:
-    """Fingerprint the model and transferable pages, including cache group sharding under PCP."""
+    """Build the external key namespace for the model and its cache layout."""
     model = vllm_config.model_config
     if not has_hisparse_cache_layout(config):
-        name = model.model.rstrip("/").split("/")[-1]
-        groups = config.kv_cache_groups if config is not None else None
-        raw_sizes = infer_group_block_sizes(vllm_config.cache_config.block_size, groups)
-        sizes = infer_group_block_sizes(vllm_config.cache_config.block_size, groups, dcp_size=dcp_size)
-        if sizes != [size * dcp_size for size in raw_sizes]:
-            # Bulk objects can also contain state written at the old wrong
-            # token boundary. Layerwise backends bind their own namespace.
-            return f"{name}@{_CP_SPAN_POOL_KEY_NAMESPACE}"
-        return name
+        return model.model.rstrip("/").split("/")[-1]
     assert config is not None
     speculative = vllm_config.speculative_config
     draft = speculative.draft_model_config if speculative is not None else None
-    identity: tuple[Any, ...] = (
+    identity = (
         _model_cache_identity(model, vllm_config.load_config),
         _model_cache_identity(draft, get_draft_load_config(vllm_config)) if draft is not None else None,
         _hisparse_page_geometry(config, dcp_size, granularity),
     )
-    parallel = vllm_config.parallel_config
-    pcp_size = parallel.prefill_context_parallel_size
-    if pcp_size > 1:
-        topology = {
-            "pcp_size": pcp_size,
-            "tp_size": parallel.tensor_parallel_size,
-            "groups": sorted(group_sharding),
-        }
-        identity = (*identity, topology)
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:24]
     return f"{_HISPARSE_POOL_KEY_NAMESPACE}:{digest}"
 
@@ -227,7 +201,10 @@ def _hisparse_page_geometry(kv_cache_config: KVCacheConfig, dcp_size: int, trans
         if not group.enable_kv_transfer:
             continue
         group_layers = []
-        for name, spec in sorted(get_group_layer_layouts(group).items()):
+        for name in sorted(group.layer_names):
+            spec = group.kv_cache_spec
+            if isinstance(spec, UniformTypeKVCacheSpecs):
+                spec = spec.kv_cache_specs[name]
             group_layers.append(
                 (
                     name,

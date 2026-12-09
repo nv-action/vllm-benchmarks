@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -511,11 +512,12 @@ class KVCacheStoreLayerSendingThreadBase(KVTransferThread):
         token_database: ChunkedTokenDatabase,
         block_size: int | list[int],
         tp_rank: int,
+        tp_size: int = 1,
         dcp_size: int = 1,
         ready_event: threading.Event | None = None,
         name: str = "KVCacheStoreLayerSendingThreadBase",
     ):
-        super().__init__(m_store, token_database, block_size, tp_rank, dcp_size, ready_event, name=name)
+        super().__init__(m_store, token_database, block_size, tp_rank, tp_size, dcp_size, ready_event, name=name)
         self.stored_requests: defaultdict[str, int] = defaultdict(int)
 
     def add_stored_request(self, req_id: str) -> None:
@@ -544,12 +546,15 @@ class KVCacheStoreLayerSendingThread(KVCacheStoreLayerSendingThreadBase):
         token_database: ChunkedTokenDatabase,
         block_size: int | list[int],
         tp_rank: int,
+        tp_size: int,
         dcp_size: int,
         page_size_bytes: int,
         ready_event: threading.Event,
         num_layers: int,
         layer_save_finished_events: list[threading.Event],
         sync_save_events: list[torch.npu.Event],
+        max_transfer_blocks: int = 0,
+        max_transfer_bytes: int = 0,
         group_builders: list[LayerBatchBuilder] | None = None,
         put_started_keys: set[str] | None = None,
         put_started_keys_lock: threading.Lock | None = None,
@@ -563,6 +568,7 @@ class KVCacheStoreLayerSendingThread(KVCacheStoreLayerSendingThreadBase):
             token_database,
             block_size,
             tp_rank,
+            tp_size,
             dcp_size,
             ready_event,
             name="KVCacheStoreLayerSendingThread",
@@ -570,6 +576,8 @@ class KVCacheStoreLayerSendingThread(KVCacheStoreLayerSendingThreadBase):
         self.final_layer_id = num_layers - 1
         self.layer_save_finished_events = layer_save_finished_events
         self.sync_save_events = sync_save_events
+        self.max_transfer_blocks = max_transfer_blocks
+        self.max_transfer_bytes = max_transfer_bytes
         self.write_results: dict[str, int] = {}
         self._put_started_keys = put_started_keys if put_started_keys is not None else set()
         self._put_started_keys_lock = put_started_keys_lock or threading.Lock()
@@ -639,21 +647,27 @@ class KVCacheStoreLayerSendingThread(KVCacheStoreLayerSendingThreadBase):
             active_buffers = [req_meta.all_buffers[index] for index in active_indices]
             active_sizes = [req_meta.all_sizes[index] for index in active_indices]
             active_offsets = [req_meta.all_offsets[index] for index in active_indices]
-            buffers, sizes, offsets = self._normalize_transfer_ranges(
-                active_keys, active_buffers, active_sizes, active_offsets
-            )
-            results = require_aligned_batch_results(
-                "batch_copy_put",
+            results: list[int] = []
+            for keys, buffers, sizes, offsets in self._range_transfer_batches(
                 active_keys,
-                self.m_store.batch_copy_put(active_keys, buffers, sizes, offsets),
-            )
+                active_buffers,
+                active_sizes,
+                active_offsets,
+                self.max_transfer_blocks,
+                self.max_transfer_bytes,
+            ):
+                results.extend(
+                    require_aligned_batch_results(
+                        "batch_copy_put",
+                        keys,
+                        self.m_store.batch_copy_put(keys, buffers, sizes, offsets),
+                    )
+                )
             _emit_range_debug_event("save", layer_id, active_sizes, active_offsets, results)
             failed_keys = [key for key, result in zip(active_keys, results, strict=True) if result < 0]
             if failed_keys:
                 self._revoke_range_keys(failed_keys)
                 self._active_put_keys.difference_update(failed_keys)
-                if self.raise_on_transfer_failure:
-                    raise RuntimeError("Mooncake offload failed while saving shared KV/state")
 
         if not (layer_id == self.final_layer_id if final_group_layer is None else final_group_layer):
             return
@@ -674,8 +688,6 @@ class KVCacheStoreLayerSendingThread(KVCacheStoreLayerSendingThreadBase):
             if self._session_tracker is not None:
                 self._session_tracker.commit_put_keys(committed_keys)
             self._remove_started_keys(active_keys)
-            if failed_keys and self.raise_on_transfer_failure:
-                raise RuntimeError("Mooncake offload failed to publish shared KV/state")
         self._active_put_keys = None
 
     def _handle_range_layer_tasks(self, transfer_tasks: list[LayerTransferTask]) -> None:
@@ -785,7 +797,14 @@ class KVCacheStoreLayerSendingThread(KVCacheStoreLayerSendingThreadBase):
             gvas_array = np.concatenate(all_gvas) if len(all_gvas) > 1 else all_gvas[0]
             addr_array = np.concatenate(all_addrs) if len(all_addrs) > 1 else all_addrs[0]
             size_array = np.concatenate(all_sizes) if len(all_sizes) > 1 else all_sizes[0]
-            res = self._batch_copy(gvas_array, addr_array, size_array, 0)
+            res = self._batch_copy_with_limits(
+                gvas_array,
+                addr_array,
+                size_array,
+                0,
+                self.max_transfer_blocks,
+                self.max_transfer_bytes,
+            )
             if res != 0:
                 return False
             if self.save_disabled.is_set():
@@ -821,6 +840,7 @@ class KVCacheStoreLayerRecvingThread(KVTransferThread):
         token_database: ChunkedTokenDatabase,
         block_size: int | list[int],
         tp_rank: int,
+        tp_size: int,
         dcp_size: int,
         page_size_bytes: int,
         ready_event: threading.Event,
@@ -828,19 +848,22 @@ class KVCacheStoreLayerRecvingThread(KVTransferThread):
         layer_save_finished_events: list[threading.Event],
         sync_save_events: list[torch.npu.Event],
         num_layers: int,
+        h2d_stagger_us: int = 0,
+        max_transfer_blocks: int = 0,
+        max_transfer_bytes: int = 0,
         group_builders: list[LayerBatchBuilder] | None = None,
         external_slot_release_waiter: Callable[[int], None] | None = None,
         save_failure_checker: Callable[[], None] | None = None,
         invalid_block_ids: set[int] | None = None,
         invalid_block_ids_lock: threading.Lock | None = None,
         load_abort_event: threading.Event | None = None,
-        load_session_lock: threading.Lock | None = None,
     ):
         super().__init__(
             m_store,
             token_database,
             block_size,
             tp_rank,
+            tp_size,
             dcp_size,
             ready_event,
             name="KVCacheStoreLayerRecvingThread",
@@ -849,14 +872,16 @@ class KVCacheStoreLayerRecvingThread(KVTransferThread):
         self.layer_save_finished_events = layer_save_finished_events
         self.sync_save_events = sync_save_events
         self.final_layer_id = num_layers - 1
+        self.h2d_stagger_us = h2d_stagger_us
+        self.max_transfer_blocks = max_transfer_blocks
+        self.max_transfer_bytes = max_transfer_bytes
         self.external_slot_release_waiter = external_slot_release_waiter
         self.save_failure_checker = save_failure_checker
         self._invalid_block_ids = invalid_block_ids if invalid_block_ids is not None else set()
         self._invalid_block_ids_lock = invalid_block_ids_lock or threading.Lock()
         self._load_abort_event = load_abort_event or threading.Event()
-        self._load_session_lock = load_session_lock or threading.Lock()
         self._active_load_indices: set[int] | None = None
-        self._group_load_indices: dict[int, tuple[SharedBlockData, set[int] | None]] = {}
+        self._group_load_indices: dict[int, set[int] | None] = {}
         self.group_builders: list[LayerBatchBuilder] | None = group_builders
         if group_builders is not None:
             self.layer_batch_builder = group_builders[0]
@@ -924,17 +949,23 @@ class KVCacheStoreLayerRecvingThread(KVTransferThread):
             active_sizes = [req_meta.all_sizes[index] for index in active_indices]
             active_offsets = [req_meta.all_offsets[index] for index in active_indices]
         if active_keys:
-            buffers, sizes, offsets = self._normalize_transfer_ranges(
-                active_keys, active_buffers, active_sizes, active_offsets
-            )
-            # Session cleanup on the worker thread must wait for an
-            # in-flight range read. Recheck abort under the same lock so
-            # a queued batch cannot start after cleanup closed the session.
-            with self._load_session_lock:
-                if self._load_abort_event.is_set():
-                    return
-                batch_results = self.m_store.batch_copy_get(active_keys, buffers, sizes, offsets)
-            results = require_aligned_batch_results("batch_copy_get", active_keys, batch_results)
+            self._stagger_h2d_submit(layer_id)
+            results: list[int] = []
+            for keys, buffers, sizes, offsets in self._range_transfer_batches(
+                active_keys,
+                active_buffers,
+                active_sizes,
+                active_offsets,
+                self.max_transfer_blocks,
+                self.max_transfer_bytes,
+            ):
+                results.extend(
+                    require_aligned_batch_results(
+                        "batch_copy_get",
+                        keys,
+                        self.m_store.batch_copy_get(keys, buffers, sizes, offsets),
+                    )
+                )
             _emit_range_debug_event("load", layer_id, active_sizes, active_offsets, results)
             failed_indices = [index for index, result in zip(active_indices, results, strict=True) if result < 0]
             if failed_indices:
@@ -953,9 +984,7 @@ class KVCacheStoreLayerRecvingThread(KVTransferThread):
                 return False
             if self.save_failure_checker is not None:
                 self.save_failure_checker()
-            # Saves record this event at the layer end, after compute has read
-            # the cache. Even a source with no PUT tasks must finish that work
-            # before a future layer can overwrite its shared buffer.
+            # CPU completion on a non-writing rank only records the NPU event.
             self.sync_save_events[source].synchronize()
             if self.external_slot_release_waiter is not None:
                 self.external_slot_release_waiter(source)
@@ -983,14 +1012,9 @@ class KVCacheStoreLayerRecvingThread(KVTransferThread):
                 if not isinstance(req_meta, LayerRangeReqMeta):
                     raise TypeError(f"Expected layerwise range metadata, got {type(req_meta).__name__}")
                 req_meta.layer_id = layer_id
-                # Resident and shared layers can select different requests within one group.
-                previous = self._group_load_indices.get(task.group_id)
-                self._active_load_indices = previous[1] if previous is not None and previous[0] is shared else None
+                self._active_load_indices = self._group_load_indices.get(task.group_id)
                 self._handle_range_request(req_meta, shared)
-                if task.final_group_layer:
-                    self._group_load_indices.pop(task.group_id, None)
-                else:
-                    self._group_load_indices[task.group_id] = (shared, self._active_load_indices)
+                self._group_load_indices[task.group_id] = None if task.final_group_layer else self._active_load_indices
         except Exception as exc:
             self._fatal_error = exc
             if self._active_load_indices is not None:
@@ -1002,6 +1026,20 @@ class KVCacheStoreLayerRecvingThread(KVTransferThread):
             if not self.layer_load_finished_events[layer_id].is_set():
                 self.layer_load_finished_events[layer_id].set()
             self.request_queue.task_done()
+
+    def _get_h2d_stagger_delay_us(self, layer_id: int) -> int:
+        if self.h2d_stagger_us <= 0:
+            return 0
+        slot = (self.tp_rank + layer_id) % self.tp_size
+        return slot * self.h2d_stagger_us
+
+    def _stagger_h2d_submit(self, layer_id: int) -> None:
+        delay_us = self._get_h2d_stagger_delay_us(layer_id)
+        if delay_us <= 0:
+            return
+        deadline = time.perf_counter() + delay_us / 1_000_000
+        while time.perf_counter() < deadline:
+            pass
 
     def _handle_request(  # type: ignore[override]
         self, data: LayerLoadTask
@@ -1084,12 +1122,20 @@ class KVCacheStoreLayerRecvingThread(KVTransferThread):
             all_addrs.append(req_meta.addr_array)
             all_sizes.append(req_meta.size_array)
 
+        self._stagger_h2d_submit(layer_id)
         gvas_array = np.concatenate(all_gvas) if len(all_gvas) > 1 else all_gvas[0]
         addr_array = np.concatenate(all_addrs) if len(all_addrs) > 1 else all_addrs[0]
         size_array = np.concatenate(all_sizes) if len(all_sizes) > 1 else all_sizes[0]
         if self.external_slot_release_waiter is not None:
             self.external_slot_release_waiter(layer_id)
-        res = self._batch_copy(gvas_array, addr_array, size_array, 1)
+        res = self._batch_copy_with_limits(
+            gvas_array,
+            addr_array,
+            size_array,
+            1,
+            self.max_transfer_blocks,
+            self.max_transfer_bytes,
+        )
         if layer_id <= 2 or res != 0:
             logger.debug(
                 "load_thread: layer=%d groups=%d blocks=%d res=%d",

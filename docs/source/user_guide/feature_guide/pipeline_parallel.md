@@ -295,7 +295,7 @@ the model and hardware requirements in the relevant feature guide.
 | Prefix caching | Supported. |
 | Pooling | Supported. |
 | KV Cache Pool | Supported. |
-| LM head TP | Supported. |
+| Lmhead TP | Supported. |
 | MLAPO | Supported. |
 | Multimodal inputs (mm) | Supported. |
 | Multistream MoE | Supported. |
