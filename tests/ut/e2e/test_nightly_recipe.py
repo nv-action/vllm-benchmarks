@@ -4,11 +4,13 @@ import importlib.util
 import json
 import os
 import unittest
+from contextlib import redirect_stdout
 from hashlib import sha256
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 
@@ -226,11 +228,38 @@ class TestNightlyPDRecipe(unittest.TestCase):
             self.assertEqual(proxy[p_ports + 1 : d_hosts], ["7100", "7101", "7102", "7103"])
             self.assertEqual(proxy[d_ports + 1 :], [str(port) for port in range(7100, 7116)])
 
-            for index, count, buffer_size, address in [(0, 4, "1024", "192.0.2.10"), (1, 16, "4096", "192.0.2.11")]:
+            def check_pod(index: int, count: int, buffer_size: str, address: str) -> None:
+                live_output = StringIO()
+                process = Mock(pid=1234)
+                process.poll.return_value = None
+                rank_log = Path(directory) / f"node-{index}" / "rank-0.log"
+                probes = 0
+
+                def write_startup_log(_cmd: list[str], _env: dict[str, str], log_file: Path) -> Mock:
+                    log_file.parent.mkdir(parents=True, exist_ok=True)
+                    log_file.write_text("Starting command: vllm serve\nLoading model weights\n", encoding="utf-8")
+                    return process
+
+                def ready_after_log(_url: str, *, timeout: float) -> bool:
+                    nonlocal probes
+                    probes += 1
+                    messages = "[vLLM startup] Loading model weights\n"
+                    if probes <= count:
+                        self.assertEqual(live_output.getvalue(), messages)
+                        if probes == count:
+                            with rank_log.open("a", encoding="utf-8") as handle:
+                                handle.write("Engine worker initialized\n")
+                        return False
+                    self.assertEqual(live_output.getvalue(), messages + "[vLLM startup] Engine worker initialized\n")
+                    return True
+
                 with (
                     patch.object(runtime, "get_net_interface", return_value="eth0"),
-                    patch.object(runtime, "start_logged_process") as start,
-                    patch.object(runtime, "wait_ranks_ready") as ready,
+                    patch.object(runtime, "start_logged_process", side_effect=write_startup_log) as start,
+                    patch.object(runtime, "is_http_ready", side_effect=ready_after_log) as ready,
+                    patch.object(runtime, "terminate_process_tree"),
+                    patch.object(runtime.time, "sleep"),
+                    redirect_stdout(live_output),
                     self.assertLogs(runtime.logger, level="INFO") as logs,
                 ):
                     manager = runtime.ExternalDPServerManager(
@@ -243,7 +272,7 @@ class TestNightlyPDRecipe(unittest.TestCase):
                 self.assertIn(address, cmd)
                 self.assertEqual(env["HCCL_BUFFSIZE"], buffer_size)
                 self.assertEqual(env["ASCEND_RT_VISIBLE_DEVICES"], ",".join(str(device) for device in range(16)))
-                self.assertEqual(len(ready.call_args.args[0]), count)
+                self.assertEqual(ready.call_count, 2 * count)
                 role = "prefiller" if index == 0 else "decoder"
                 display_cmd = runtime.format_server_cmd(cmd, env)
                 command_logs = [record.getMessage() for record in logs.records if "vllm serve" in record.getMessage()]
@@ -251,3 +280,6 @@ class TestNightlyPDRecipe(unittest.TestCase):
                     command_logs,
                     [f"External DP server command node={index} role={role} rank=0: {display_cmd}"],
                 )
+
+            check_pod(0, 4, "1024", "192.0.2.10")
+            check_pod(1, 16, "4096", "192.0.2.11")

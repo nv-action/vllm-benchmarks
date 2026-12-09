@@ -6,9 +6,10 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import regex as re
 
@@ -516,11 +517,23 @@ class ExternalDPServerManager:
                 process = start_logged_process(server_cmd.cmd, server_cmd.env, log_file)
                 self.rank_processes.append((process, rank, log_file))
 
-            wait_ranks_ready(
-                local_ranks,
-                timeout=SERVER_READY_TIMEOUT_SECONDS,
-                rank_processes=self.rank_processes,
-            )
+            # Multi-port Recipe launches have one local server and one rank log.
+            with (
+                self.rank_processes[0][2].open(encoding="utf-8", errors="replace")
+                if self.config.data_parallel_multi_port and self.rank_processes
+                else nullcontext()
+            ) as startup_log:
+                if startup_log is not None:
+                    startup_log.readline()  # The launcher already printed the command.
+                try:
+                    wait_ranks_ready(
+                        local_ranks,
+                        timeout=SERVER_READY_TIMEOUT_SECONDS,
+                        rank_processes=self.rank_processes,
+                        startup_log=startup_log,
+                    )
+                finally:
+                    _mirror_startup_log(startup_log)
         except Exception:
             self.cleanup()
             raise
@@ -680,10 +693,17 @@ def _raise_if_rank_process_exited(rank_processes: list[RankProcess] | None) -> N
         raise RuntimeError("External DP rank process exited before ready: " + "; ".join(exited))
 
 
+def _mirror_startup_log(startup_log: TextIO | None) -> None:
+    if startup_log is not None and (lines := startup_log.read().splitlines()):
+        print("\n".join(f"[vLLM startup] {line}" for line in lines), flush=True)
+
+
 def wait_ranks_ready(
     ranks: Iterable[RankInfo],
     timeout: int,
     rank_processes: list[RankProcess] | None = None,
+    *,
+    startup_log: TextIO | None = None,
 ) -> None:
     ranks = list(ranks)
     rank_ready = {rank: False for rank in ranks}
@@ -696,6 +716,7 @@ def wait_ranks_ready(
     last_log_time = 0.0
 
     while True:
+        _mirror_startup_log(startup_log)
         _raise_if_rank_process_exited(rank_processes)
 
         all_ready = True
