@@ -266,6 +266,7 @@ jobs:
         run: |
           CARDS=$(echo "${{ inputs.runner }}" | grep -oE '[0-9]+$')
           echo "MAX_JOBS=$((CARDS * 23))" >> $GITHUB_ENV
+          sleep 600000
 
       - name: Install vllm-project/vllm-ascend
         if: ${{ inputs.request_id != '' }}
