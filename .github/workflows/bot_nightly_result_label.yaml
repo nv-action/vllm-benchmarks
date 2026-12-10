@@ -70,7 +70,7 @@ jobs:
     # and only this repository owns the PR label. The script re-validates all
     # of this; the filter just keeps unrelated completions off the runner.
     if: >-
-      ${{ github.repository == 'vllm-project/vllm-ascend' &&
+      ${{ github.repository == 'nv-action/vllm-benchmarks' &&
         github.event.workflow_run.event == 'workflow_dispatch' &&
         contains(github.event.workflow_run.display_title, '(PR)') &&
         !contains(github.event.workflow_run.display_title, '[presmoke]') &&
