@@ -8,6 +8,19 @@
 # Every A2/A3 multi-node case must set `config_base_path` to its internal_dp/config
 # or external_dp/config directory.
 
+allowed_runner_patterns:
+  # Runner label families a PR-triggered /nightly run may use even when the exact
+  # label is not referenced by any test entry in this file. Python `re.fullmatch`
+  # patterns; only this base-branch copy is trusted as an allowlist, the ./pr/
+  # checkout copy is never read. A5 pools only (same families as upstream
+  # vllm-ascend main); the -0 dispatch boxes and CPU pools are deliberately left
+  # out (a base entry referencing them exactly is still trusted).
+  - '^linux-aarch64-a5-[1-9][0-9]*$'
+  - '^linux-aarch64-a5-wlcb002-[0-9]+$'
+  - '^linux-aarch64-a5-950pr-fed-[0-9]+$'
+  - '^linux-aarch64-a5-950dt-fed-[0-9]+$'
+  - '^linux-aarch64-a5-fed-[0-9]+$'
+
 a2:
   single_node:
     test_config:
