@@ -49,8 +49,10 @@ on:
 permissions:
   actions: write # re-run the ci-gate job of the newest E2E pull_request run
   contents: read # checkout this repository's default branch for the script
-  issues: write # create/add/remove the nightly-failure label
-  pull-requests: read # read the PR's state, creation time, and head SHA
+  issues: write # create the repository-level nightly-failure label
+  # Labelling a pull request is a pull-request permission: `issues: write`
+  # only covers issues, so add/remove of the label on the PR answers 403.
+  pull-requests: write # read the PR; add/remove the label on the PR
 
 concurrency:
   # Keyed per workflow + PR (the display title names both), so the platforms
