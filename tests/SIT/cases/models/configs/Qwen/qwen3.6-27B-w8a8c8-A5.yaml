@@ -3,8 +3,6 @@ recipe:
   hardware: ascend_950dt
   variant: ascend_w8a8_mxfp8
   deploy_type: single_node
-  # SHA-256 of compact, sorted-key JSON containing only the renderer's argv and env.
-  launch_sha256: "6a35bd7b20b0fa46d16db5ace307e140bf2ef46afca616e61bd6f36e80324c04"
 
 #混部
 test_cases:

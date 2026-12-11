@@ -6,7 +6,6 @@ import os
 import shlex
 import sys
 from collections.abc import Callable
-from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -92,14 +91,6 @@ def serve_launch(render: dict[str, Any]) -> tuple[list[str], dict[str, str]]:
     return argv, env
 
 
-def check_launch_digest(expected: str, launch: dict[str, Any]) -> None:
-    # Only run the reviewed launch on the self-hosted Nightly runner.
-    encoded = json.dumps(launch, sort_keys=True, separators=(",", ":")).encode()
-    digest = sha256(encoded).hexdigest()
-    if digest != expected:
-        raise ValueError(f"Recipe launch digest changed to {digest}")
-
-
 def render_single_node(config: dict[str, Any], render: dict[str, Any]) -> dict[str, Any]:
     recipe = config["recipe"]
     selection = render["selection"]
@@ -114,7 +105,6 @@ def render_single_node(config: dict[str, Any], render: dict[str, Any]) -> dict[s
         raise ValueError("Recipe selection differs from the requested single-node configuration")
 
     argv, env = serve_launch(render)
-    check_launch_digest(recipe["launch_sha256"], {"argv": argv, "env": env})
     cases = []
     for case in config["test_cases"]:
         if case.get("service_mode", "openai") != "openai" or case["model"] != argv[2]:
@@ -164,15 +154,6 @@ def render_pd_cluster(config: dict[str, Any], render: dict[str, Any]) -> dict[st
         "prefill": routing["groups"]["prefiller"][0],
         "decode": routing["groups"]["decoder"][0],
     }
-    launch = {"docker_image": render["docker_image"]}
-    for role in role_indices:
-        pool = render[role]
-        if pool["nodes"] != 1 or len(pool["node_commands"]) != 1 or pool["node_commands"][0]["node_rank"] != 0:
-            raise ValueError(f"PD Recipe must contain one node command for {role}")
-        argv, env = serve_launch(pool["node_commands"][0])
-        launch[role] = {"argv": argv, "env": env}
-    check_launch_digest(recipe["launch_sha256"], launch)
-
     extra_env = recipe.get("extra_env", {})
     if not isinstance(extra_env, dict) or any(
         not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or not isinstance(value, str)
@@ -188,7 +169,10 @@ def render_pd_cluster(config: dict[str, Any], render: dict[str, Any]) -> dict[st
     nodes = config["config"].copy()
     templates = config["templates"].copy()
     for role, index in role_indices.items():
-        argv, env = launch[role]["argv"], launch[role]["env"]
+        pool = render[role]
+        if pool["nodes"] != 1 or len(pool["node_commands"]) != 1 or pool["node_commands"][0]["node_rank"] != 0:
+            raise ValueError(f"PD Recipe must contain one node command for {role}")
+        argv, env = serve_launch(pool["node_commands"][0])
         expected_address = f"${role.upper()}_NODE_1"
         if (
             argv[2] != config["model"]

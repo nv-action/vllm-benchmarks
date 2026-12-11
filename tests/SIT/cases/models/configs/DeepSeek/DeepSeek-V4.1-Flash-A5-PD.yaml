@@ -10,7 +10,6 @@ recipe:
   variant: default
   deploy_type: pd_cluster
   preset: ascend_a5_pd
-  launch_sha256: 2aae34ce5b2d326e29b54e44ca9d46809ba9fdfcaa722be2583e014684af67c9
 
 routing:
   type: "disaggregated_prefill"

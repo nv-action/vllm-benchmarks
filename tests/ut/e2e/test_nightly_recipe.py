@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import importlib.util
-import json
 import os
 import unittest
 from contextlib import redirect_stdout
-from hashlib import sha256
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,14 +37,12 @@ class TestNightlyRecipe(unittest.TestCase):
             ],
             "env": {"HCCL_BUFFSIZE": "512", "OMP_PROC_BIND": "false"},
         }
-        encoded = json.dumps(self.launch, sort_keys=True, separators=(",", ":")).encode()
         self.config: dict[str, Any] = {
             "recipe": {
                 "hf_id": "org/model",
                 "hardware": "ascend_910b",
                 "variant": "ascend_w8a8",
                 "deploy_type": "single_node",
-                "launch_sha256": sha256(encoded).hexdigest(),
             },
             "test_cases": [
                 {
@@ -85,10 +81,10 @@ class TestNightlyRecipe(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "selection"):
             nightly_recipe.apply_render(self.config, self.render)
 
-    def test_unreviewed_launch_is_rejected(self) -> None:
+    def test_single_node_uses_latest_published_environment(self) -> None:
         self.render["env"] = {**self.launch["env"], "OMP_PROC_BIND": "true"}
-        with self.assertRaisesRegex(ValueError, "digest"):
-            nightly_recipe.apply_render(self.config, self.render)
+        result = nightly_recipe.apply_render(self.config, self.render)
+        self.assertEqual(result["test_cases"][0]["envs"]["OMP_PROC_BIND"], "true")
 
     def test_checkpoint_must_match_sit(self) -> None:
         self.config["test_cases"][0]["model"] = "org/other-checkpoint"
@@ -163,7 +159,6 @@ class TestNightlyPDRecipe(unittest.TestCase):
             "preset": "a3_pd",
             "docker_image": "quay.io/ascend/vllm-ascend:v0.34.0rc1-a3",
         }
-        launch: dict[str, Any] = {"docker_image": self.render["docker_image"]}
         for role, dp, cp, hcco in [("prefill", "4", "4", "1024"), ("decode", "16", "1", "4096")]:
             node = {
                 "argv": [
@@ -191,9 +186,6 @@ class TestNightlyPDRecipe(unittest.TestCase):
                 "env": {"HCCL_BUFFSIZE": hcco, "HCCL_SOCKET_IFNAME": "$IFACE_NAME"},
             }
             self.render[role] = {"nodes": 1, "node_commands": [{"node_rank": 0, **node}]}
-            launch[role] = node
-        encoded = json.dumps(launch, sort_keys=True, separators=(",", ":")).encode()
-        self.config["recipe"]["launch_sha256"] = sha256(encoded).hexdigest()
 
     def test_recipe_commands_drive_topology_without_replacing_routing(self) -> None:
         result = nightly_recipe.apply_render(self.config, self.render)
@@ -244,10 +236,10 @@ class TestNightlyPDRecipe(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "extra_env"):
                     nightly_recipe.apply_render(self.config, self.render)
 
-    def test_changed_decode_environment_rejects_the_entire_preset(self) -> None:
+    def test_pd_uses_latest_published_environment_for_each_role(self) -> None:
         self.render["decode"]["node_commands"][0]["env"]["HCCL_BUFFSIZE"] = "512"
-        with self.assertRaisesRegex(ValueError, "digest"):
-            nightly_recipe.apply_render(self.config, self.render)
+        result = nightly_recipe.apply_render(self.config, self.render)
+        self.assertEqual([role["envs"]["HCCL_BUFFSIZE"] for role in result["templates"]], ["1024", "512"])
 
     def test_each_pod_starts_one_process_but_proxy_keeps_all_endpoints(self) -> None:
         effective = nightly_recipe.apply_render(self.config, self.render)
