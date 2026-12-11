@@ -111,60 +111,6 @@ When a PR run is detected (`is_pr_test: true`), the workflow additionally:
 3. Installs all dependencies from source.
 4. Installs the `aisbench` benchmark suite.
 
-## Merge Blocking
-
-A PR-triggered `/nightly` run is a pre-merge validation. Once one has been
-requested on a PR, the `nightly-failure` label blocks merging until the latest
-non-presmoke run of every triggered workflow succeeds:
-
-| Newest non-presmoke run per triggered workflow | Effect |
-|------------------------------------------------|--------|
-| Any `failure`, `cancelled`, `timed_out`, or `startup_failure` | Sets `nightly-failure`; `ci-gate` fails |
-| All `success`, none in flight | Removes the label; `ci-gate` re-evaluated |
-| In flight, no run yet, or another conclusion | Label state is unchanged |
-
-The bot aggregates the newest run of each workflow (`Nightly-A2`, `Nightly-A3`,
-`Nightly-A3-560T`, `Nightly-A5`, `Nightly-310P`) for the PR, so a later passing
-run of one platform cannot erase a failure on another. The `ci-gate` check reads
-the label live and fails with a message telling the author to fix the failure
-and retry with the failed test names (see the notes below; a bare `/nightly`
-dispatches nothing). Whenever the verdict is block or clear, the bot
-re-runs only the `ci-gate` job - never the NPU jobs and never the whole run - so
-unrelated code or test failures stay red and their results are not reset.
-
-Notes:
-
-- `/nightly ... --presmoke` runs are excluded: they neither set nor clear the
-  label. They also use a separate concurrency group, so starting a presmoke run
-  does not cancel a normal run (and vice versa).
-- Scheduled nightly runs carry no PR and are not tracked. A manual
-  `workflow_dispatch` is tracked only when it is given a PR number as
-  `request_id`, exactly like the `/nightly` command does.
-- `/weekly` runs are not part of this gate.
-- A run cancelled by the scheduled drain (a scheduled run force-cancelling
-  in-flight PR runs before its tests start; see Scheduled Runs) carries no
-  verdict: it keeps the current label state instead of blocking. The exemption
-  is tied to the force-cancel step of a scheduled run - a step that Daily runs
-  and manual dispatches skip, and that can run long after the scheduled run
-  started - so a manual cancellation, even one overlapping a scheduled or
-  Daily run, still blocks. A `/nightly` run cancelled by a newer `/nightly`
-  run of the same workflow is superseded and ignored.
-- Completions for a closed or merged PR are ignored: there is no merge gate
-  left to protect, so the label is left as it is.
-- The failure comment on the PR can lag behind an in-place `ci-gate` re-run
-  (the comment bot refreshes on workflow-run completions). The required
-  `ci-gate` check is the authoritative verdict.
-- To retry, comment `/nightly <the failed test names>` or `/nightly all`
-  (`/nightly all --a3-560t` for A3-560T); a bare `/nightly` dispatches nothing.
-  A later passing run clears the label automatically. If you pushed a new
-  commit, also comment `/run` (or ask a maintainer to add a CI label): pushing
-  alone starts no E2E run, so the new head has no `ci-gate` check until one is
-  requested.
-- Removing the label by hand does not by itself re-evaluate an existing
-  `ci-gate` check (the workflow does not trigger on `unlabeled`). Re-run the
-  failed `ci-gate` job from the Actions page, or comment `/rerun`. The next
-  non-presmoke nightly completion re-applies the label if the failure persists.
-
 ## Scheduled Runs
 
 Scheduled nightly runs are dispatched by the external scheduler through
@@ -174,26 +120,6 @@ same workflow so they do not stay ahead of the scheduled run in the
 `npu-scheduler` FIFO queue. The drain is opt-in: a manual dispatch from the
 Actions UI (where `request_id` is also empty) does not cancel PR runs. Without
 `drain_pr_runs=true`, scheduled runs skip the cleanup.
-
-## Inspecting image build versions
-
-The Base and Nightly Dockerfiles save the installed versions in the image and
-print the same snapshot in the build log. Read the saved snapshot without
-starting vLLM or attaching an NPU:
-
-```bash
-docker run --rm --entrypoint cat <image> /usr/share/vllm-ascend/build-info.json
-```
-
-The snapshot includes CANN, PyTorch, TorchNPU (FrameworkPTAdapter), vLLM,
-vLLM Ascend, Triton Ascend, Mooncake, memfabric, memcache, and FLA NPU. A2,
-A3, and A5 images also report the `flash_attn_npu` version. vLLM and vLLM
-Ascend include their source commit SHA alongside the installed version.
-Nightly images include the same fields for AISBench. Each architecture reports
-its own installed versions. Individual fields show their values directly,
-with `not found` for missing data and `unknown` for other probe failures.
-
-Probe definitions and maintenance instructions are in `tools/image_versions/`.
 
 ## Test Matrix Data Source
 
@@ -289,7 +215,7 @@ Run one A2 test:
 Run two specific tests at once (one each on A2 and A3):
 
 ```text
-/nightly qwen3-vl-32b-instruct-w8a8 GLM-5.3-W8A8C8-A3-ALL-COMBINED
+/nightly qwen3-vl-32b-instruct-w8a8 multi-node-GLM-5.2-w8a8-A3
 ```
 
 Run three context-parallel tests on A3-560T:
@@ -310,11 +236,8 @@ Run a single accuracy model (only that model from a group):
 /nightly accuracy-group-1/Qwen3-8B
 ```
 
-After pushing a new commit, post the `/nightly` command again (with test names
-or `all`) to test the new PR HEAD. An existing run keeps the PR commit captured
-when its command was handled. Note that such a run does not create the
-`ci-gate` check for the new head - see Merge Blocking for the `/run` step that
-does.
+After pushing a new commit, post the `/nightly` command again to test the new PR
+HEAD. An existing run keeps the PR commit captured when its command was handled.
 
 ## Profiling from PR Comments
 
@@ -690,8 +613,8 @@ The workflow will:
   extra characters before the slash.
 - Confirm you have at least Triage permission on the repository. Unauthorized
   comments receive a bot error and do not dispatch tests.
-- After pushing a new commit, post the `/nightly` command again (with test
-  names or `all`) so the new run captures the latest PR HEAD.
+- After pushing a new commit, post the `/nightly` command again so the new run
+  captures the latest PR HEAD.
 
 **My `/nightly` comment was blocked during the maintenance window.**
 

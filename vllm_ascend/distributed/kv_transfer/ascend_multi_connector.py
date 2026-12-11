@@ -55,8 +55,9 @@ class AscendMultiConnector(MultiConnector, SupportsHMA):
                 # An explicit Pull entry must retain ordinary Pull selection.
                 if child_transfer.kv_connector == "MooncakePullConnector":
                     continue
-                extra_config = child_transfer.kv_connector_extra_config or {}
-                use_hisparse = has_hisparse and extra_config.get("transfer_backend") == "memfabric"
+                use_hisparse = (
+                    has_hisparse and child_transfer.kv_connector_extra_config.get("transfer_backend") == "memfabric"
+                )
                 children[index] = (
                     MooncakeConnectorV2._get_connector_cls(child_transfer, use_hisparse=use_hisparse),
                     config,

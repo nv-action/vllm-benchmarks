@@ -22,8 +22,7 @@ run-name: >-
   ${{ inputs.request_id != '' &&
       ((inputs.request_id == 'daily' || startsWith(inputs.request_id, 'daily-')) &&
         'Nightly-A5 (Daily)' ||
-        format('Nightly-A5 (PR) {0}{1}', inputs.request_id,
-               inputs.image_repo_suffix != '' && ' [presmoke]' || '')) ||
+        format('Nightly-A5 (PR) {0}', inputs.request_id)) ||
       'Nightly-A5 (scheduled)' }}
 
 on:
@@ -102,7 +101,7 @@ defaults:
     shell: bash -el {0}
 
 concurrency:
-  group: ascend-nightly-${{ github.ref }}-a5-${{ inputs.vllm_ascend_branch }}${{ inputs.request_id && format('-{0}', inputs.request_id) || '' }}${{ inputs.image_repo_suffix }}
+  group: ascend-nightly-${{ github.ref }}-a5-${{ inputs.vllm_ascend_branch }}${{ inputs.request_id && format('-{0}', inputs.request_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -302,11 +301,10 @@ jobs:
       size: ${{ matrix.test_config.size }}
       config_file_path: ${{ matrix.test_config.config_file_path }}
       config_base_path: ${{ matrix.test_config.config_base_path }}
-      run_on_recipe: ${{ matrix.test_config['run-on-recipe'] == true }}
-      name: ${{ format('{0}{1}', matrix.test_config.name, matrix.test_config['run-on-recipe'] == true && '-Recipe' || '') }}
+      name: ${{ matrix.test_config.name }}
       vllm_ascend_ref: ${{ inputs.vllm_ascend_ref || needs.parse-trigger.outputs.ref }}
       vllm_ref: ${{ inputs.vllm_ref || '' }}
-      aop_multi_enabled: ${{ inputs.aop_enabled && matrix.test_config['run-on-recipe'] != true }}
+      aop_multi_enabled: ${{ inputs.aop_enabled }}
       testcase_timeout: 120
       job_timeout: 360
       profile_options_json: ${{ needs.setup-vars.outputs.profile_options }}
@@ -322,11 +320,10 @@ jobs:
       bisect_config_base_path: ${{ matrix.test_config.config_base_path }}
       request_id: ${{ inputs.request_id || '' }}
       download_path: ${{ inputs.download_path }}
-      # Recipe pilots must be selected by name so scheduled runs do not reserve A5 nodes.
       should_run: >-
         ${{
           needs.parse-trigger.outputs.run == 'true' && (
-            (needs.parse-trigger.outputs.filter == 'all' && matrix.test_config['run-on-recipe'] != true) ||
+            needs.parse-trigger.outputs.filter == 'all' ||
             contains(needs.parse-trigger.outputs.filter, format(',{0},', matrix.test_config.name))
           )
         }}
@@ -362,7 +359,6 @@ jobs:
       tests: ${{ matrix.test_config.tests }}
       config_file_path: ${{ matrix.test_config.config_file_path }}
       config_base_path: ${{ matrix.test_config.config_base_path }}
-      run_on_recipe: ${{ matrix.test_config['run-on-recipe'] == true }}
       name: ${{ matrix.test_config.name }}
       vllm_ascend_branch: ${{ matrix.vllm_ascend_branch }}
       should_run: >-
@@ -412,6 +408,7 @@ jobs:
     with:
       image: "swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend${{ inputs.image_repo_suffix }}:nightly-ci-${{ matrix.vllm_ascend_branch }}-a5"
       prefix: nightly-profiling/${{ github.repository }}/${{ github.run_id }}/${{ github.run_attempt }}/multi-node/${{ matrix.vllm_ascend_branch }}-${{ matrix.test_config.name }}
+      ref: ${{ github.sha }}
       should_run: >-
         ${{ needs.parse-trigger.outputs.filter == 'all' ||
             contains(needs.parse-trigger.outputs.filter, format(',{0},', matrix.test_config.name)) }}
@@ -436,6 +433,7 @@ jobs:
     with:
       image: "swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend${{ inputs.image_repo_suffix }}:nightly-ci-${{ matrix.vllm_ascend_branch }}-a5"
       prefix: nightly-profiling/${{ github.repository }}/${{ github.run_id }}/${{ github.run_attempt }}/single-node/${{ matrix.vllm_ascend_branch }}-${{ matrix.test_config.name }}
+      ref: ${{ github.sha }}
       should_run: >-
         ${{ matrix.test_config.config_file_path != '' &&
             (needs.parse-trigger.outputs.filter == 'all' ||

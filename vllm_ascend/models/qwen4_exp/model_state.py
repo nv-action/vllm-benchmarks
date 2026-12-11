@@ -51,16 +51,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         self, vllm_config: VllmConfig, model: nn.Module, encoder_cache: EncoderCache | None, device: torch.device
     ) -> None:
         super().__init__(vllm_config, model, encoder_cache, device)
-        if self.uses_ngram_embedding:
-            # MRV2 constructs model state inside the discardable weights pool.
-            # Expose immutable PLE offsets to the worker's level-2 buffer backup.
-            model.register_buffer("_qwen4_exp_ngram_context_offsets", self.ngram_context_offsets, persistent=False)
-        from vllm.config import get_layers_from_vllm_config
-
-        from .qsa import AscendQwen4ExpQSAAttention
-
-        layers = get_layers_from_vllm_config(vllm_config, AscendQwen4ExpQSAAttention)
-        self.qsa_prepared_input_adapter = Qwen4ExpPreparedInputAdapter(layers.values())
+        self.qsa_prepared_input_adapter = Qwen4ExpPreparedInputAdapter(model)
         if self.uses_ngram_embedding and vllm_config.parallel_config.prefill_context_parallel_size > 1:
             # DualChunkSwap can put two segments of each request on one rank.
             capacity = 2 * self.max_num_reqs
@@ -115,15 +106,14 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         return model_inputs
 
     def prepare_attn(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        from .qsa import qsa_metadata_build_scope
-
+        metadata = super().prepare_attn(*args, **kwargs)
         cudagraph_mode = kwargs.get("cudagraph_mode")
         if cudagraph_mode is None and len(args) > 1:
             cudagraph_mode = args[1]
-        full_graph = cudagraph_mode == CUDAGraphMode.FULL
-        with qsa_metadata_build_scope(full_graph=full_graph):
-            metadata = super().prepare_attn(*args, **kwargs)
-        self.qsa_prepared_input_adapter.prepare_attention_metadata(metadata, full_graph=full_graph)
+        self.qsa_prepared_input_adapter.prepare_attention_metadata(
+            metadata,
+            full_graph=cudagraph_mode == CUDAGraphMode.FULL,
+        )
         return metadata
 
     def _uses_global_mamba_pcp(self) -> bool:

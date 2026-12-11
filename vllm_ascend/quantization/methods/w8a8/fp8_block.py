@@ -296,8 +296,7 @@ class AscendFp8BlockLinearMethod(_BlockWiseFp8LinearScheme):
             # the matmul nor the weight switch may describe this layer as MXFP8;
             # and since each layer owns its own scheme instance, this stays local.
             self.use_mxfp8 = False
-            replace_parameter(layer, "weight", resolved)
-            layer.weight.data = maybe_trans_nz(layer.weight.data)
+            layer.weight = torch.nn.Parameter(maybe_trans_nz(resolved), requires_grad=False)
             return
 
         self.use_mxfp8 = _supports_mx_regroup(resolved.shape[1], self.mxfp8_method.group_size)
@@ -310,8 +309,7 @@ class AscendFp8BlockLinearMethod(_BlockWiseFp8LinearScheme):
                 self.mxfp8_method.group_size,
                 self.model_dtype,
             )
-            replace_parameter(layer, "weight", resolved)
-            layer.weight.data = maybe_trans_nz(layer.weight.data)
+            layer.weight = torch.nn.Parameter(maybe_trans_nz(resolved), requires_grad=False)
             return
 
         quantized, mx_scale = _mx_quantize(resolved, self.mxfp8_method.dynamic_mx_quant_scale_alg)
@@ -320,8 +318,8 @@ class AscendFp8BlockLinearMethod(_BlockWiseFp8LinearScheme):
         # while the MXFP8 method unpacks [out, in // 32]. view() keeps the
         # bytes; reshape() restores the layout the method expects.
         mx_scale = mx_scale.view(torch.uint8).reshape(resolved.shape[0], -1)
-        replace_parameter(layer, "weight", quantized)
-        replace_parameter(layer, "weight_scale", mx_scale)
+        layer.weight = torch.nn.Parameter(quantized, requires_grad=False)
+        layer.weight_scale = torch.nn.Parameter(mx_scale, requires_grad=False)
         self.mxfp8_method.process_weights_after_loading(layer)
 
     def prepare_input_for_overlap(
@@ -452,7 +450,7 @@ class AscendFp8BlockFusedMoEMethod(_BlockWiseFp8MoEScheme):
             scale_name = f"{weight_name}_scale_inv"
             if self.use_mxfp8:
                 mx_scale = self._requantize_experts_inplace(layer, weight_name, scale_name)
-                replace_parameter(layer, f"{weight_name}_scale", mx_scale)
+                layer.register_parameter(f"{weight_name}_scale", torch.nn.Parameter(mx_scale, requires_grad=False))
             else:
                 replace_parameter(layer, weight_name, self._resolve_experts(layer, weight_name, scale_name))
             delattr(layer, scale_name)
@@ -609,15 +607,17 @@ class AscendNativeFp8BlockLinearMethod(_BlockWiseFp8LinearScheme):
                 self.model_dtype,
             )
             delattr(layer, "weight_scale_inv")
-            replace_parameter(layer, "weight", resolved)
-            layer.weight.data = maybe_trans_nz(layer.weight.data)
+            layer.weight = torch.nn.Parameter(maybe_trans_nz(resolved), requires_grad=False)
             return
 
         # G-B ``npu_quant_matmul`` consumes a [in, out] weight with an
         # [in / block, out / block] scale, so transpose both. The weight is
         # stored in NZ when ``weight_nz_mode`` allows it; the scale stays ND.
         layer.weight.data = maybe_trans_nz(_swap_block_axes(layer.weight.data))
-        replace_parameter(layer, "weight_scale", _swap_block_axes(layer.weight_scale_inv.data))
+        layer.register_parameter(
+            "weight_scale",
+            torch.nn.Parameter(_swap_block_axes(layer.weight_scale_inv.data), requires_grad=False),
+        )
         delattr(layer, "weight_scale_inv")
 
     def prepare_input_for_overlap(
@@ -688,7 +688,10 @@ class AscendNativeFp8BlockFusedMoEMethod(_BlockWiseFp8MoEScheme):
             weight = getattr(layer, weight_name)
             scale = getattr(layer, scale_name).data
             weight.data = _swap_block_axes(weight.data)
-            replace_parameter(layer, f"{weight_name}_scale", _swap_block_axes(scale))
+            layer.register_parameter(
+                f"{weight_name}_scale",
+                torch.nn.Parameter(_swap_block_axes(scale), requires_grad=False),
+            )
             delattr(layer, scale_name)
 
     def apply_gmm1(self, mlp_compute_input: MoEMlpComputeInput) -> torch.Tensor:

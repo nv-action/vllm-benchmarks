@@ -88,10 +88,8 @@ class Mxfp8AllReduce:
                     input_.numel(),
                     self.min_numel,
                 )
-            # HCCL reduces in place. Preserve the input to vLLM's out-of-place all_reduce op.
-            output = input_.clone()
-            dist.all_reduce(output, group=self.group)
-            return output
+            dist.all_reduce(input_, group=self.group)
+            return input_
 
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(

@@ -46,9 +46,10 @@ def test_fused_bfg_head_parallel_keeps_unpadded_checkpoint_layout():
         )
     assert tuple(linear.weight.shape) == (10, 6)
     if not vllm_version_is("0.34.0"):
-        # The head-parallel path bypasses the merged-layer constructor.
+        # The inherited loader queries this property even on the custom
+        # head-parallel path that bypasses the merged-layer constructor.
         assert linear._checkpoint_output_sizes == [4, 8, 8]
-        assert not getattr(linear.weight, "fill_on_reload", False)
+        assert linear.padding_fill_params() == []
         linear.weight.data.fill_(3)
         linear._zero_output_padding(linear.weight)
         torch.testing.assert_close(linear.weight, torch.full_like(linear.weight, 3))
@@ -953,6 +954,7 @@ def test_local_tp_projection_stream_order(monkeypatch, groups, mode, comm_mode, 
     for name in (
         "maybe_save_kv_layer_to_connector",
         "wait_for_kv_layer_from_connector",
+        "record_attention_compute_start",
     ):
         monkeypatch.setattr(projection_module, name, MagicMock())
     layer = SimpleNamespace(

@@ -6,36 +6,32 @@ In the container terminal, create `example.py` with the following code:
 ```python
 from vllm import LLM, SamplingParams
 
+prompts = [
+    "Hello, my name is",
+    "The future of AI is",
+]
 
-def main():
-    prompts = [
-        "Hello, my name is",
-        "The future of AI is",
-    ]
-    sampling_params = SamplingParams(
-        temperature=0.0,
-        max_tokens=32,
-    )
+sampling_params = SamplingParams(
+    temperature=0.0,
+    max_tokens=32,
+)
 
-    llm = LLM(model="Qwen/Qwen3-0.6B")
-    outputs = llm.generate(prompts, sampling_params)
+llm = LLM(model="Qwen/Qwen3-0.6B")
+outputs = llm.generate(prompts, sampling_params)
 
-    assert len(outputs) == len(prompts)
-    for output in outputs:
-        generated_text = output.outputs[0].text
-        assert generated_text.strip()
-        print(f"Prompt: {output.prompt!r}, Generated text: {generated_text!r}")
+assert len(outputs) == len(prompts)
 
-
-if __name__ == "__main__":
-    main()
+for output in outputs:
+    generated_text = output.outputs[0].text
+    assert generated_text.strip()
+    print(f"Prompt: {output.prompt!r}, Generated text: {generated_text!r}")
 ```
 
 Run the example:
 
 <!-- doctest: quickstart-standard-offline-run -->
 ```bash
-VLLM_WORKER_MULTIPROC_METHOD=spawn python3 example.py
+python3 example.py
 ```
 
 The following output shows that vLLM has successfully detected the Ascend platform:

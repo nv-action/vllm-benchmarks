@@ -90,12 +90,7 @@ defaults:
 
 permissions:
   contents: read
-  # paths-filter reads the PR changed-file list through the API, which needs
-  # pull-requests: read. Write is deliberately not requested: nothing here
-  # calls the API with the GITHUB_TOKEN (the daily-issue dispatch passes
-  # PAT_TOKEN), and a caller whose permissions block omits pull-requests
-  # would fail workflow validation if this asked for write.
-  pull-requests: read
+  pull-requests: write
 
 jobs:
   selected-tests:
