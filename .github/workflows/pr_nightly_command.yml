@@ -46,7 +46,7 @@ jobs:
       dispatch_a3_560t: ${{ steps.resolve.outputs.dispatch_a3_560t }}
       dispatch_310p: ${{ steps.resolve.outputs.dispatch_310p }}
       dispatch_a5: ${{ steps.resolve.outputs.dispatch_a5 }}
-      vllm_ascend_ref: ${{ steps.resolve.outputs.vllm_ascend_ref }}
+      pr_head_sha: ${{ steps.resolve.outputs.pr_head_sha }}
       aop_enabled: ${{ steps.resolve.outputs.aop_enabled }}
       profile_options_json: ${{ steps.resolve.outputs.profile_options_json }}
       bisect_args_json: ${{ steps.resolve.outputs.bisect_args_json }}
@@ -481,7 +481,7 @@ jobs:
 
           PR_SHA=$(gh api "$PR_URL" --jq '.head.sha')
           PR_NUMBER=$(gh api "$PR_URL" --jq '.number')
-          echo "vllm_ascend_ref=$PR_SHA" >> "$GITHUB_OUTPUT"
+          echo "pr_head_sha=$PR_SHA" >> "$GITHUB_OUTPUT"
           echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
 
           # /presmoke pre-merges the PR: both image layers are built from the PR head
@@ -715,13 +715,17 @@ jobs:
               fi
               ;;
             a2|a3|a3-560t|a5)
+              PR_REF_INPUT=vllm_ascend_ref
+              if [[ "$REPO" == "nv-action/vllm-benchmarks" && ( "$TARGET" == "a3" || "$TARGET" == "a5" ) ]]; then
+                PR_REF_INPUT=benchmark_ref
+              fi
               ARGS=(
                 -f test_cases='${{ needs.authorize.outputs.test_cases }}'
                 -f vllm_ascend_branch='${{ needs.authorize.outputs.branch }}'
                 -f request_id='${{ needs.authorize.outputs.pr_number }}'
                 -f skip_build_image='true'
                 -f image_repo_suffix='${{ needs.authorize.outputs.presmoke_image == 'true' && '-presmoke' || '' }}'
-                -f vllm_ascend_ref='${{ needs.authorize.outputs.vllm_ascend_ref }}'
+                -f "$PR_REF_INPUT=${{ needs.authorize.outputs.pr_head_sha }}"
                 -f aop_enabled='${{ needs.authorize.outputs.aop_enabled }}'
                 -f download_path="$DOWNLOAD_PATH"
                 -f profile_options_json="$PROFILE_OPTIONS_JSON"
@@ -737,7 +741,7 @@ jobs:
                 -f download_path="$DOWNLOAD_PATH"
                 -f skip_build_image='true'
                 -f image_repo_suffix='${{ needs.authorize.outputs.presmoke_image == 'true' && '-presmoke' || '' }}'
-                -f vllm_ascend_ref='${{ needs.authorize.outputs.vllm_ascend_ref }}'
+                -f vllm_ascend_ref='${{ needs.authorize.outputs.pr_head_sha }}'
                 -f aop_enabled='${{ needs.authorize.outputs.aop_enabled }}'
                 -f profile_options_json="$PROFILE_OPTIONS_JSON"
                 -f vllm_ref="$VLLM_REF"
@@ -749,7 +753,7 @@ jobs:
                 -f vllm_ascend_branch='${{ needs.authorize.outputs.branch }}'
                 -f request_id='${{ needs.authorize.outputs.pr_number }}'
                 -f skip_build_image=true
-                -f vllm_ascend_ref='${{ needs.authorize.outputs.vllm_ascend_ref }}'
+                -f vllm_ascend_ref='${{ needs.authorize.outputs.pr_head_sha }}'
                 -f aop_enabled='${{ needs.authorize.outputs.aop_enabled }}'
                 -f vllm_ref="$VLLM_REF"
               )
@@ -760,7 +764,7 @@ jobs:
                 -f vllm_ascend_branch='${{ needs.authorize.outputs.branch }}'
                 -f request_id='${{ needs.authorize.outputs.pr_number }}'
                 -f skip_build_image=true
-                -f vllm_ascend_ref='${{ needs.authorize.outputs.vllm_ascend_ref }}'
+                -f vllm_ascend_ref='${{ needs.authorize.outputs.pr_head_sha }}'
                 -f aop_enabled='${{ needs.authorize.outputs.aop_enabled }}'
                 -f vllm_ref="$VLLM_REF"
                 -f bisect_args_json="$BISECT_ARGS_JSON"
