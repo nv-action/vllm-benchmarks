@@ -68,7 +68,7 @@ Environment inputs: ``GITHUB_REPOSITORY``, ``GH_TOKEN``, ``DISPLAY_TITLE``
 
 import json
 import os
-import re
+import regex as re
 import sys
 import time
 import urllib.error

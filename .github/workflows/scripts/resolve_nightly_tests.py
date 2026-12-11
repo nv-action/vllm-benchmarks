@@ -2,7 +2,7 @@ import argparse
 import base64
 import json
 import os
-import re
+import regex as re
 import string
 import subprocess
 
