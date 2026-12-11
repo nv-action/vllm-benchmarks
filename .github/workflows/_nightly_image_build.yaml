@@ -108,12 +108,9 @@ on:
       SYNC_TOOLS_TOKEN:
         required: false
 
-permissions:
-  contents: read
-
 jobs:
   generate-matrix:
-    runs-on: linux-amd64-cpu-1-hk
+    runs-on: linux-amd64-cpu-2-hk
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       tag_suffix_ubuntu: ${{ steps.set-tag.outputs.tag_suffix_ubuntu }}

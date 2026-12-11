@@ -10,13 +10,14 @@ import json
 from copy import copy
 from typing import Any
 
-from vllm.config.utils import hash_config
-from vllm.distributed.utils import get_pp_indices
-from vllm.v1.kv_cache_interface import MambaSpec
+from vllm.v1.kv_cache_interface import MambaSpec, SlidingWindowSpec, UniformTypeKVCacheSpecs
 
 from vllm_ascend.ascend_config import KVPPConfig
-from vllm_ascend.core.kv_cache_compat import SlidingWindowSpec, UniformTypeKVCacheSpecs, get_group_layout
 from vllm_ascend.core.kv_cache_interface import is_prefix_cacheable
+from vllm_ascend.utils import vllm_version_is
+
+if not vllm_version_is("0.33.0"):
+    from vllm.config.utils import hash_config
 
 
 def make_block_key(
@@ -49,18 +50,10 @@ def layerwise_topology_namespace(vllm_config: Any, kv_cache_config: Any = None) 
     model = vllm_config.model_config
     partitions = []
     previous_end = 0
-    pcp_size = getattr(parallel, "prefill_context_parallel_size", 1)
     for stage in range(parallel.pipeline_parallel_size):
-        if pcp_size > 1:
-            # vLLM 0.33.0 derives the PP stage from rank // TP, ignoring PCP.
-            # Fixed upstream: https://github.com/vllm-project/vllm/pull/65539
-            # TODO: Remove with BaseKVPoolWorker's PP/PCP workaround once vLLM
-            # 0.33.0 support is dropped.
-            start, end = get_pp_indices(model.get_total_num_hidden_layers(), stage, parallel.pipeline_parallel_size)
-        else:
-            stage_config = copy(parallel)
-            stage_config.rank = stage * parallel.tensor_parallel_size
-            start, end = model.get_layers_start_end_indices(stage_config)
+        stage_config = copy(parallel)
+        stage_config.rank = stage * parallel.tensor_parallel_size
+        start, end = model.get_layers_start_end_indices(stage_config)
         if start != previous_end or end <= start:
             raise ValueError("Mooncake PP requires contiguous, nonempty model layer partitions")
         partitions.append((start, end))
@@ -79,10 +72,15 @@ def layerwise_topology_namespace(vllm_config: Any, kv_cache_config: Any = None) 
             size for group in kv_cache_config.kv_cache_groups for size in group_block_size_signature(group)
         )
     speculative = vllm_config.speculative_config
-    # Normalized config copies must not use the object-identity hash cache.
-    model_hash = hash_config(model)
-    cache_hash = hash_config(cache)
-    speculative_hash = hash_config(speculative) if speculative is not None else None
+    if vllm_version_is("0.33.0"):
+        model_hash = model.compute_hash()
+        cache_hash = cache.compute_hash()
+        speculative_hash = speculative.compute_hash() if speculative is not None else None
+    else:
+        # Normalized config copies must not use the object-identity hash cache.
+        model_hash = hash_config(model)
+        cache_hash = hash_config(cache)
+        speculative_hash = hash_config(speculative) if speculative is not None else None
     identity: tuple[Any, ...] = (
         parallel.tensor_parallel_size,
         partitions,
@@ -124,7 +122,7 @@ def validate_dcp_groups(kv_cache_config: Any) -> None:
         return None
     group_block_sizes: list[int] = []
     for group in groups:
-        spec = get_group_layout(group)
+        spec = group.kv_cache_spec
         specs = spec.kv_cache_specs.values() if isinstance(spec, UniformTypeKVCacheSpecs) else (spec,)
         for sub_spec in specs:
             if isinstance(sub_spec, SlidingWindowSpec):
@@ -164,7 +162,7 @@ def group_block_size_signature(group) -> tuple[int, ...]:
     shape to the set of block sizes it contains rather than reading a single
     representative (which depends on dict order).
     """
-    spec = get_group_layout(group)
+    spec = group.kv_cache_spec
     specs = spec.kv_cache_specs.values() if isinstance(spec, UniformTypeKVCacheSpecs) else (spec,)
     return tuple(sorted({int(sub.block_size) for sub in specs}))
 

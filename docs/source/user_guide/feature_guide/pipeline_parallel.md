@@ -1,7 +1,7 @@
 # Pipeline Parallelism
 
 Pipeline Parallelism (PP) partitions a model's Transformer hidden layers into
-consecutive pipeline stages. Each stage is executed by one Tensor Parallelism (TP)
+consecutive pipeline stages. Each stage is executed by one Tensor Parallel (TP)
 group, or by one worker when the TP size is `1`, and sends intermediate
 activations to the next stage. For example, `--pipeline-parallel-size 2`
 divides the hidden layers between two pipeline stages.
@@ -295,7 +295,7 @@ the model and hardware requirements in the relevant feature guide.
 | Prefix caching | Supported. |
 | Pooling | Supported. |
 | KV Cache Pool | Supported. |
-| LM head TP | Supported. |
+| Lmhead TP | Supported. |
 | MLAPO | Supported. |
 | Multimodal inputs (mm) | Supported. |
 | Multistream MoE | Supported. |

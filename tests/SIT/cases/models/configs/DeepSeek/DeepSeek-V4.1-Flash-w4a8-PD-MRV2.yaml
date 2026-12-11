@@ -4,16 +4,6 @@ num_nodes: 2
 npu_per_node: 16
 dp_load_balancing: external
 
-recipe:
-  hf_id: deepseek-ai/DeepSeek-V4.1-Flash
-  hardware: ascend_910c
-  variant: ascend_w4a8
-  deploy_type: pd_cluster
-  preset: ascend_a3_w4a8_pd
-  extra_env:
-    TORCH_EXTENSIONS_DIR: "/tmp/te_fresh"
-    CANN_OP_BUIDER_NO_FREINT_CACHE: "1"
-
 routing:
   type: "disaggregated_prefill"
   groups:
@@ -42,6 +32,7 @@ config:
 
 env_common: &env_common
   VLLM_USE_MODELSCOPE: "true"
+  VLLM_USE_V2_MODEL_RUNNER: "1"
   SERVER_PORT: "${PORT}"
   ASCEND_RT_VISIBLE_DEVICES: "${VISIBLE_DEVICES}"
   VLLM_RPC_TIMEOUT: "3600000"

@@ -260,18 +260,12 @@ class RotatingAscendFileHandler(logging.FileHandler):
         super().emit(record)
 
     def _rotate(self) -> None:
-        next_sequence = self._sequence + 1
-        new_file = os.path.join(self._log_dir, f"{self._base_name}_{next_sequence:03d}.log")
-        previous_stream = self.stream
-        previous_base_filename = self.baseFilename
+        self.stream.close()
+        self.stream = None  # type: ignore[assignment]
+        self._sequence += 1
+        new_file = os.path.join(self._log_dir, f"{self._base_name}_{self._sequence:03d}.log")
         self.baseFilename = new_file
-        try:
-            self.stream = self._open()
-        except Exception:
-            self.baseFilename = previous_base_filename
-            raise
-        self._sequence = next_sequence
-        previous_stream.close()
+        self.stream = self._open()
 
 
 _file_logging_configured = False
@@ -321,7 +315,7 @@ def configure_ascend_logging() -> None:
     This approach is safe for upstream tests and multiprocessing.
     """
     ascend_logger = logging.getLogger("vllm_ascend")
-    if any(handler is not _file_handler for handler in ascend_logger.handlers):
+    if ascend_logger.handlers:
         return
 
     # Parse stream parameter

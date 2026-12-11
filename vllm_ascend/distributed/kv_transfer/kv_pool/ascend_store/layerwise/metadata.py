@@ -4,20 +4,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
-import torch
 
-from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.attention_fence import AttentionLoadGate
+from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.attention_fence import AttentionComputeStartGate
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.metadata import (
     PoolKey,
     ReqMeta,
 )
-
-
-def sliding_window_pages(endpoint: int, retained_tokens: int, page_tokens: int) -> slice:
-    """Return the logical page range needed at a sliding-window endpoint."""
-    first = max(0, endpoint - retained_tokens) // page_tokens
-    stop = (endpoint + page_tokens - 1) // page_tokens
-    return slice(first, stop)
 
 
 @dataclass(order=True)
@@ -180,5 +172,4 @@ class LayerLoadTask:
     wait_for_save_layers: tuple[int, ...]
     transfer_tasks: list[LayerTransferTask]
     layer_id: int
-    load_gate: AttentionLoadGate | None = None
-    compute_boundary: torch.npu.Event | None = None
+    attention_start_gate: AttentionComputeStartGate | None = None

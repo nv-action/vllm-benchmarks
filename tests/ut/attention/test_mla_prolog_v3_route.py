@@ -13,19 +13,19 @@ from vllm.model_executor.layers.attention import MLAAttention
 from vllm.model_executor.layers.linear import UnquantizedLinearMethod
 from vllm.model_executor.offloader.base import NoopOffloader
 from vllm.model_executor.offloader.prefetch import PrefetchOffloader
+from vllm.v1.kv_cache_interface import SlidingWindowMLASpec
 
 import vllm_ascend.attention.mla_v1 as mla_v1
 from vllm_ascend.attention.context_parallel.mla_cp import AscendMlaDCPImpl
 from vllm_ascend.attention.mla_v1 import AscendMLAImpl
 from vllm_ascend.attention.utils import supports_strided_mla_cache
-from vllm_ascend.core.kv_cache_compat import SlidingWindowMLASpec
 from vllm_ascend.model_executor.offloader.prefetch import AscendPrefetchOffloader
 from vllm_ascend.quantization.methods import (
     AscendW8A8DynamicLinearMethod,
     AscendW8A8FP8DynamicLinearMethod,
     AscendW8A8LinearMethod,
 )
-from vllm_ascend.utils import enable_sfa, vllm_version_is
+from vllm_ascend.utils import enable_sfa
 
 NOPE_DIM = 512
 ROPE_DIM = 64
@@ -37,8 +37,6 @@ def _make_impl() -> AscendMLAImpl:
     impl = AscendMLAImpl.__new__(AscendMLAImpl)
     impl.layer_name = "model.layers.0.self_attn.attn"
     impl.use_flashmla = False
-    impl.use_quant_flashmla = False
-    impl._is_k3_dspark_draft = False
     impl.dcp_q_replicate_enabled = False
     impl.use_mla_rope = True
     impl.qk_rope_head_dim = ROPE_DIM
@@ -177,6 +175,7 @@ def _make_post_load_impl(monkeypatch, impl_type=AscendMLAImpl):
         speculative_config=None,
         kv_transfer_config=None,
         compilation_config=SimpleNamespace(static_forward_context={}),
+        use_v2_model_runner=False,
     )
     owner = MLAAttention.__new__(MLAAttention)
     nn.Module.__init__(owner)
@@ -211,9 +210,11 @@ def _make_post_load_impl(monkeypatch, impl_type=AscendMLAImpl):
     return impl
 
 
+@pytest.mark.parametrize("use_v2_runner", [False, True])
 @pytest.mark.parametrize("native_weights", [False, True])
-def test_post_load_prepares_private_prolog_weights(monkeypatch, native_weights):
+def test_post_load_prepares_private_prolog_weights(monkeypatch, use_v2_runner, native_weights):
     impl = _make_post_load_impl(monkeypatch)
+    impl.vllm_config.use_v2_model_runner = use_v2_runner
     if native_weights:
         for projection in (impl.fused_qkv_a_proj, impl.q_proj):
             projection.weight = projection.weight.T.contiguous()
@@ -229,17 +230,14 @@ def test_post_load_prepares_private_prolog_weights(monkeypatch, native_weights):
     assert prepared["weight_uk"] is impl.mlapo_W_UK_T
 
 
-def test_post_load_prepares_sliding_window_prolog_weights(monkeypatch):
+@pytest.mark.parametrize("use_v2_runner", [False, True])
+def test_post_load_prepares_sliding_window_prolog_weights(monkeypatch, use_v2_runner):
     impl = _make_post_load_impl(monkeypatch)
     config = impl.vllm_config
+    config.use_v2_model_runner = use_v2_runner
     owner = config.compilation_config.static_forward_context[impl.layer_name]
     owner.sliding_window = BLOCK_SIZE
-    if vllm_version_is("0.34.0"):
-        assert isinstance(owner.get_kv_cache_spec(config), SlidingWindowMLASpec)
-    else:
-        from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
-
-        assert owner.get_kv_cache_config(config).manager_cls is SlidingWindowManager
+    assert isinstance(owner.get_kv_cache_spec(config), SlidingWindowMLASpec)
 
     impl.process_weights_after_loading(torch.bfloat16)
 
@@ -366,12 +364,7 @@ def test_post_load_skips_unused_prolog_weights(monkeypatch, excluded_path):
 
     impl.process_weights_after_loading(torch.bfloat16)
 
-    # V2 no longer keeps these global cache modes on the legacy writer layout,
-    # so the sparse-offload/compress paths prepare the private weights.
-    if excluded_path in ("sparse_offload", "compress"):
-        assert impl._prolog_v3_weights is not None
-    else:
-        assert impl._prolog_v3_weights is None
+    assert impl._prolog_v3_weights is None
 
 
 @pytest.mark.parametrize(
@@ -387,17 +380,17 @@ def test_post_load_generic_spec_uses_same_layout_exclusions(monkeypatch, field, 
     impl = _make_post_load_impl(monkeypatch)
     config = impl.vllm_config
     owner = config.compilation_config.static_forward_context[impl.layer_name]
-    cache_spec = (
-        owner.get_kv_cache_spec(config) if vllm_version_is("0.34.0") else owner.get_kv_cache_config(config).spec
-    )
+    cache_spec = owner.get_kv_cache_spec(config)
     assert supports_strided_mla_cache(config, owner, cache_spec)
     object.__setattr__(cache_spec, field, value)
 
     assert not supports_strided_mla_cache(config, owner, cache_spec)
 
 
-def test_dcp_post_load_prepares_prolog_weights_after_current_kv_buffers(monkeypatch):
+@pytest.mark.parametrize("use_v2_runner", [False, True])
+def test_dcp_post_load_prepares_prolog_weights_after_current_kv_buffers(monkeypatch, use_v2_runner):
     impl = _make_post_load_impl(monkeypatch, AscendMlaDCPImpl)
+    impl.vllm_config.use_v2_model_runner = use_v2_runner
     prepare = impl._prepare_prolog_v3_weights
 
     def prepare_after_buffers():
@@ -1563,8 +1556,10 @@ def test_wide_draft_forward_uses_regular_projection_for_fused_cache():
     impl.mla_preprocess_only_decode.assert_not_called()
 
 
-def test_dense_writer_prepares_weights_with_sparse_target(monkeypatch):
+@pytest.mark.parametrize("use_v2_runner", [False, True])
+def test_dense_writer_prepares_weights_with_sparse_target(monkeypatch, use_v2_runner):
     impl = _make_post_load_impl(monkeypatch)
+    impl.vllm_config.use_v2_model_runner = use_v2_runner
     impl.vllm_config.parallel_config.decode_context_parallel_size = 1
     impl.vllm_config.model_config.hf_text_config.index_topk = 2048
     impl.use_flashmla = True
@@ -1576,9 +1571,11 @@ def test_dense_writer_prepares_weights_with_sparse_target(monkeypatch):
     assert impl._prolog_v3_weights is not None
 
 
-def test_fia_draft_skips_unused_prolog_weights_with_sparse_target(monkeypatch):
+@pytest.mark.parametrize("use_v2_runner", [False, True])
+def test_fia_draft_skips_unused_prolog_weights_with_sparse_target(monkeypatch, use_v2_runner):
     impl = _make_post_load_impl(monkeypatch)
     config = impl.vllm_config
+    config.use_v2_model_runner = use_v2_runner
     config.model_config.hf_text_config.index_topk = 2048
     config.parallel_config.decode_context_parallel_size = 1
     assert enable_sfa(config)

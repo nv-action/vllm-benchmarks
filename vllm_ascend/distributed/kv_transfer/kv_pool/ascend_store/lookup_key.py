@@ -11,10 +11,9 @@ from vllm.utils.network_utils import make_zmq_socket
 from vllm.v1.core.kv_cache_utils import BlockHash
 from vllm.v1.serial_utils import MsgpackDecoder, MsgpackEncoder
 
-from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.metadata import StoreLookupResult, TailKeyBoundary
 from vllm_ascend.utils import vllm_version_is
 
-if vllm_version_is("0.34.0"):
+if vllm_version_is("0.33.0"):
     from vllm.distributed.kv_transfer.kv_connector.v1.mooncake.store.protocol import (  # type: ignore[import-not-found]
         LOOKUP_MSG,
         RESET_MSG,
@@ -31,10 +30,6 @@ else:
 
 if TYPE_CHECKING:
     from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.pool_worker import BaseKVPoolWorker
-
-
-# Request token counts are unsigned 32-bit values.
-_LOOKUP_INT_BYTES_LEN = 4
 
 
 def get_zmq_rpc_path_lookup(vllm_config: VllmConfig) -> str:
@@ -61,7 +56,6 @@ def get_zmq_rpc_path_lookup(vllm_config: VllmConfig) -> str:
 class LookupKeyClient:
     def __init__(self, vllm_config: VllmConfig):
         self.encoder = MsgpackEncoder()
-        self.decoder = MsgpackDecoder(tuple[int, tuple[TailKeyBoundary, ...]])
         self.ctx = zmq.Context()  # type: ignore[attr-defined]
         socket_path = get_zmq_rpc_path_lookup(vllm_config)
         self.socket = make_zmq_socket(
@@ -79,10 +73,9 @@ class LookupKeyClient:
         block_hashes: list[BlockHash],
         kv_cache_group_ids: list[int] | None = None,
         hbm_hit_tokens: int = 0,
-    ) -> StoreLookupResult:
-        """Return the recoverable prefix length and per-group tail-key boundaries."""
+    ) -> int:
         if self._closed:
-            return StoreLookupResult(0)
+            return 0
 
         kv_cache_group_ids = kv_cache_group_ids or [0]
         hash_strs = [h.hex() for h in block_hashes]
@@ -90,21 +83,20 @@ class LookupKeyClient:
         kv_group_frames = self.encoder.encode(kv_cache_group_ids)
         all_frames = [
             LOOKUP_MSG,
-            token_len.to_bytes(_LOOKUP_INT_BYTES_LEN, byteorder="big"),
+            token_len.to_bytes(4, byteorder="big"),
             *kv_group_frames,
-            hbm_hit_tokens.to_bytes(_LOOKUP_INT_BYTES_LEN, byteorder="big"),
+            hbm_hit_tokens.to_bytes(4, byteorder="big"),
             *hash_frames,
         ]
         try:
             self.socket.send_multipart(all_frames, copy=False)
-            resp = self.socket.recv_multipart()
+            resp = self.socket.recv()
         except zmq.ZMQError:  # type: ignore[attr-defined]
             logger.exception("KV pool lookup failed; reporting 0 hit tokens")
             self.close()
-            return StoreLookupResult(0)
+            return 0
 
-        hit_length, boundaries = self.decoder.decode(resp)
-        return StoreLookupResult(hit_length, boundaries)
+        return int.from_bytes(resp, "big")
 
     def reset(self) -> bool:
         """Ask rank 0 to drain queued puts, then ``remove_all(force=True)``."""
@@ -135,7 +127,6 @@ class LookupKeyServer:
         vllm_config: VllmConfig,
     ):
         self.decoder = MsgpackDecoder()
-        self.encoder = MsgpackEncoder()
         self.ctx = zmq.Context()  # type: ignore[attr-defined]
         socket_path = get_zmq_rpc_path_lookup(vllm_config)
         self.socket = make_zmq_socket(
@@ -184,22 +175,22 @@ class LookupKeyServer:
                                 "KV pool lookup response token_len=%d groups=%s hit_tokens=%d",
                                 token_len,
                                 kv_group_ids,
-                                result.hit_length,
+                                result,
                             )
-                            response = self.encoder.encode((result.hit_length, result.tail_key_boundaries))
+                            response = result.to_bytes(4, "big")
                         elif msg_type == RESET_MSG:
                             self.pool_worker.reset_store()
                             logger.info("AscendStore reset via remove_all succeeded.")
-                            response = [RESP_OK]
+                            response = RESP_OK
                         else:
                             logger.warning("LookupKeyServer received unknown msg_type: %r", msg_type)
-                            response = [RESP_ERR]
+                            response = RESP_ERR
                     except Exception as e:
                         logger.error("Error handling lookup request: %s", e)
-                        response = [RESP_ERR]
+                        response = RESP_ERR
 
                     try:
-                        self.socket.send_multipart(response)
+                        self.socket.send(response)
                     except zmq.ZMQError:  # type: ignore[attr-defined]
                         if self.running:
                             logger.exception("Failed to send KV pool lookup response")
