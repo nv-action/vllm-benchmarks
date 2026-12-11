@@ -316,6 +316,7 @@ jobs:
       tests: ${{ matrix.test_config.tests }}
       name: ${{ matrix.test_config.name }}
       vllm_ascend_ref: ${{ inputs.vllm_ascend_ref || needs.parse-trigger.outputs.ref }}
+      vllm_ascend_remote_url: https://github.com/${{ github.repository }}.git
       vllm_ref: ${{ inputs.vllm_ref || '' }}
       aop_multi_enabled: ${{ inputs.aop_enabled }}
       testcase_timeout: 120
@@ -375,6 +376,7 @@ jobs:
       tests: ${{ matrix.test_config.tests }}
       name: ${{ format('{0}{1}', matrix.test_config.name, needs.setup-vars.outputs.run_on_recipe == 'true' && matrix.test_config['run-on-recipe'] == true && '-Recipe' || '') }}
       vllm_ascend_ref: ${{ inputs.vllm_ascend_ref || needs.parse-trigger.outputs.ref }}
+      vllm_ascend_remote_url: https://github.com/${{ github.repository }}.git
       vllm_ref: ${{ inputs.vllm_ref || '' }}
       aop_multi_enabled: ${{ inputs.aop_enabled && !(needs.setup-vars.outputs.run_on_recipe == 'true' && matrix.test_config['run-on-recipe'] == true) }}
       testcase_timeout: 120
