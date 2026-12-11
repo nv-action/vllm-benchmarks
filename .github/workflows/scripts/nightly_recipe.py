@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shlex
 import sys
 from collections.abc import Callable
 from hashlib import sha256
@@ -172,6 +173,13 @@ def render_pd_cluster(config: dict[str, Any], render: dict[str, Any]) -> dict[st
         launch[role] = {"argv": argv, "env": env}
     check_launch_digest(recipe["launch_sha256"], launch)
 
+    extra_env = recipe.get("extra_env", {})
+    if not isinstance(extra_env, dict) or any(
+        not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or not isinstance(value, str)
+        for key, value in extra_env.items()
+    ):
+        raise ValueError("PD Recipe extra_env must map shell variable names to strings")
+
     placeholders = {
         "$PREFILL_NODE_1": f"${{NODE_{role_indices['prefill']}_IP}}",
         "$DECODE_NODE_1": f"${{NODE_{role_indices['decode']}_IP}}",
@@ -211,22 +219,18 @@ def render_pd_cluster(config: dict[str, Any], render: dict[str, Any]) -> dict[st
             "envs": {
                 **sit_env,
                 **{key: placeholders.get(value, value) for key, value in env.items()},
+                **extra_env,
                 "ASCEND_RT_VISIBLE_DEVICES": "${VISIBLE_DEVICES}",
             },
             "server_cmd_template": [placeholders.get(arg, arg) for arg in argv[3:]],
         }
 
-    smoke = recipe["smoke_benchmark"]
     return {
         **config,
         "test_name": f"{config['test_name']}-Recipe",
         "data_parallel_multi_port": True,
         "config": nodes,
         "templates": templates,
-        "benchmarks": {smoke: config["benchmarks"][smoke]},
-        "test_content": ["chat_completion"],
-        "chat_prompts": ["Reply with a short greeting."],
-        "api_keyword_args": {"max_tokens": 2048},
     }
 
 
@@ -266,6 +270,19 @@ def print_recipe_banner(url: str, render: dict[str, Any], case: dict[str, Any]) 
     print(border, flush=True)
 
 
+def print_pd_recipe_banner(config: dict[str, Any]) -> None:
+    print("This testcase runs on Recipe. The commands are below.", flush=True)
+    print("Pod IP placeholders are resolved at startup.", flush=True)
+    for label, role in (("Prefill", "prefiller"), ("Decode", "decoder")):
+        (index,) = config["routing"]["groups"][role]
+        template = config["templates"][index]
+        print(f"{label} (node {index}):", flush=True)
+        for key in config["recipe"].get("extra_env", {}):
+            print(f"export {key}={shlex.quote(template['envs'][key])}", flush=True)
+        argv = ["vllm", "serve", config["model"], *template["server_cmd_template"]]
+        print(shlex.join(argv), flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
@@ -282,6 +299,7 @@ def main() -> int:
         effective = apply_render(config, render)
         if render["deploy_type"] == "pd_cluster":
             print(f"RECIPE NIGHTLY: {effective['test_name']} ({render['docker_image']})", flush=True)
+            print_pd_recipe_banner(effective)
         else:
             print_recipe_banner(url, render, effective["test_cases"][0])
         args.output.write_text(yaml.safe_dump(effective, sort_keys=False), encoding="utf-8")

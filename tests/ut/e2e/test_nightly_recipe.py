@@ -4,7 +4,9 @@ import importlib.util
 import json
 import os
 import unittest
+from contextlib import redirect_stdout
 from hashlib import sha256
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -140,6 +142,10 @@ class TestNightlyPDRecipe(unittest.TestCase):
                 {"node_index": 1, "envs": {}},
             ],
             "benchmarks": {"warmup": {"baseline": 0}, "legacy-load": {"baseline": 500}},
+            "test_content": ["spec_decode_acceptance", "chat_completion"],
+            "acceptance_rate": {"baseline": 0.69, "tolerance": 0.05, "benchmark": "legacy-load"},
+            "chat_prompts": ["Use the SIT prompt."],
+            "api_keyword_args": {"max_tokens": 128},
             "recipe": {
                 "hf_id": "org/model",
                 "hardware": "ascend_910c",
@@ -200,11 +206,43 @@ class TestNightlyPDRecipe(unittest.TestCase):
         self.assertEqual(result["templates"][0]["envs"]["NO_PROXY"], "localhost")
         self.assertEqual(result["templates"][1]["envs"]["ASCEND_RT_VISIBLE_DEVICES"], "${VISIBLE_DEVICES}")
         self.assertIn("${NODE_1_IP}", result["templates"][1]["server_cmd_template"])
-        self.assertEqual(result["benchmarks"], {"warmup": {"baseline": 0}})
-        self.assertEqual(result["test_content"], ["chat_completion"])
         self.assertEqual(
             nightly_recipe.recipe_url(self.config["recipe"]), "https://recipes.vllm.ai/org/model/presets/a3_pd.json"
         )
+
+    def test_pd_recipe_keeps_sit_tests_and_order(self) -> None:
+        effective = nightly_recipe.apply_render(self.config, self.render)
+        for key in ("benchmarks", "test_content", "acceptance_rate", "chat_prompts", "api_keyword_args"):
+            with self.subTest(key=key):
+                self.assertEqual(effective[key], self.config[key])
+        self.assertEqual(list(effective["benchmarks"]), ["warmup", "legacy-load"])
+
+    def test_pd_recipe_logs_extra_exports_and_role_commands(self) -> None:
+        self.config["recipe"]["extra_env"] = {"TORCH_EXTENSIONS_DIR": "/tmp/a b", "HCCL_BUFFSIZE": "1600"}
+        effective = nightly_recipe.apply_render(self.config, self.render)
+
+        output = StringIO()
+        with redirect_stdout(output):
+            nightly_recipe.print_pd_recipe_banner(effective)
+        log = output.getvalue()
+
+        self.assertIn("This testcase runs on Recipe", log)
+        prefill, decode = log.split("Decode (node 1):")
+        self.assertIn("Prefill (node 0):", prefill)
+        for index, section in enumerate((prefill, decode)):
+            with self.subTest(index=index):
+                self.assertIn("export TORCH_EXTENSIONS_DIR='/tmp/a b'", section)
+                self.assertIn("export HCCL_BUFFSIZE=1600", section)
+                self.assertIn("vllm serve org/checkpoint", section)
+                self.assertIn(f"NODE_{index}_IP", section)
+                self.assertEqual(effective["templates"][index]["envs"]["HCCL_BUFFSIZE"], "1600")
+
+    def test_pd_recipe_rejects_invalid_extra_env(self) -> None:
+        for extra_env in (["A=B"], {"INVALID-KEY": "value"}, {"CACHE_PATH": 1}):
+            with self.subTest(extra_env=extra_env):
+                self.config["recipe"]["extra_env"] = extra_env
+                with self.assertRaisesRegex(ValueError, "extra_env"):
+                    nightly_recipe.apply_render(self.config, self.render)
 
     def test_changed_decode_environment_rejects_the_entire_preset(self) -> None:
         self.render["decode"]["node_commands"][0]["env"]["HCCL_BUFFSIZE"] = "512"
