@@ -364,7 +364,7 @@ jobs:
     with:
       soc_version: a3
       runner: linux-aarch64-a3-800t-0
-      image: "quay.io/ascend/vllm-ascend:v0.34.0rc1-a3@sha256:49bbf712010a34848db69bfbdf4153c60b007711db76eb313bbe6555a5ccb97c"
+      image: "swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend:nightly-ci-releases-v0.34.0-a3"
       ascend_log_prefix: ${{ needs.setup-vars.outputs.ascend_log_prefix }}/${{ matrix.vllm_ascend_branch }}
       vllm_ascend_branch: ${{ matrix.vllm_ascend_branch }}
       replicas: 1
