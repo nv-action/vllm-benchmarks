@@ -69,7 +69,27 @@ def prepare_attention_update(
     relative when previous_anchor is supplied; the remaining LSEs are
     absolute. Every real query has a finite current-chunk prefix LSE.
     """
+    # The kernel indexes every LSE with ``lses[0].numel()`` rows and assumes
+    # all inputs share one dtype/device, so mismatched inputs would either
+    # crash or silently compute on the wrong elements. Reject them explicitly
+    # to surface misuse rather than a wrong result.
+    # Use raise (not assert) so the guards survive `python -O` and still surface
+    # contract violations instead of crashing the kernel or silently computing
+    # on the wrong elements.
+    if len(lses) == 0:
+        raise ValueError("lses must be non-empty.")
+    if len(lses) > 16:
+        raise ValueError(f"at most 16 LSE inputs supported, got {len(lses)}.")
     rows = lses[0].numel()
+    first_dtype = lses[0].dtype
+    first_device = lses[0].device
+    for i, lse in enumerate(lses):
+        if lse.numel() != rows:
+            raise ValueError(f"lses[{i}] has {lse.numel()} elements, expected {rows} (same as lses[0]).")
+        if lse.dtype != first_dtype:
+            raise ValueError(f"lses[{i}] dtype {lse.dtype} != lses[0] dtype {first_dtype}.")
+        if lse.device != first_device:
+            raise ValueError(f"lses[{i}] device {lse.device} != lses[0] device {first_device}.")
     relative = torch.empty((len(lses), rows), dtype=torch.float32, device=lses[0].device)
     anchor = lses[0].new_empty(rows)
     if rows:
