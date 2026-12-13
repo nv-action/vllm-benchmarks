@@ -492,6 +492,36 @@ jobs:
             pids+=($!)
           done
 
+          # Read-only snapshots for the host pinned-memory FAQ (207001).
+          if [[ "${{ inputs.soc_version }}" == "a3" && "${{ inputs.run_on_recipe }}" == "true" && "$size" == 2 ]]; then
+            kubectl exec -i "${LWS_NAME}-0-1" -c vllm-worker -n "$NAMESPACE" -- /bin/sh -s <<'DECODE_MEMORY' &
+          page_size=$(getconf PAGESIZE) || exit 1
+          sample=0
+          while [ "$sample" -lt 40 ]; do
+            printf '[decode-memory] %s base_page_bytes=%s\n' "$(date -u +%FT%TZ)" "$page_size"
+            awk -v page="$page_size" '
+              BEGIN { for (span = page; span < 2097152; span *= 2) order++ }
+              $4 == "Normal" && NF >= order + 5 {
+                blocks = $(order + 5)
+                for (i = order + 6; i <= NF; i++) blocks += $i * 2^(i - order - 5)
+                printf "[decode-memory] node=%s Normal order=%d free_at_order=%d free_2MiB_including_larger=%.0f\n", $2, order, $(order + 5), blocks
+                seen++
+              }
+              END { if (!seen) print "[decode-memory] No readable Normal-zone rows in /proc/buddyinfo" }
+            ' /proc/buddyinfo
+            free -h | sed 's/^/[decode-memory] /'
+            for metric in memory.current memory.max memory.events; do
+              if [ -r "/sys/fs/cgroup/$metric" ]; then
+                sed "s/^/[decode-memory] cgroup $metric /" "/sys/fs/cgroup/$metric"
+              fi
+            done
+            sample=$((sample + 1))
+            sleep 30
+          done
+          DECODE_MEMORY
+            pids+=($!)
+          fi
+
           LEADER_TMP=$(mktemp)
           if [ "${{ inputs.aop_multi_enabled }}" = "true" ]; then
             leader_identity() {
