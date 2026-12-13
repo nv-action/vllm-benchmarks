@@ -13,6 +13,7 @@ recipe:
   extra_env:
     TORCH_EXTENSIONS_DIR: "/tmp/te_fresh"
     CANN_OP_BUIDER_NO_FREINT_CACHE: "1"
+    VLLM_CACHE_ROOT: "/tmp/vllm-main-a3-cold-cache"
 
 routing:
   type: "disaggregated_prefill"
