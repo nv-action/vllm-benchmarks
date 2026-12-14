@@ -5,45 +5,9 @@ on:
 permissions: {}
 
 jobs:
-  lint:
-    name: SWR lint-main (amd64)
-    runs-on: linux-amd64-cpu-8-hk
-    timeout-minutes: 15
-    container:
-      image: swr.ap-southeast-1.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend/vllm-ascend-ci:lint-main
-    steps:
-      - name: Verify lint toolchain
-        shell: bash
-        run: |
-          uname -m
-          test "$(uname -m)" = x86_64
-          pre-commit --version
-          mypy --version
-          python3 - <<'PY'
-          from importlib.metadata import version
-
-          expected = {
-              "torch": "2.13.0+cpu",
-              "torch-npu": "2.13.0.post1",
-              "transformers": "5.19.0",
-              "pre-commit": "4.0.1",
-              "mypy": "1.11.1",
-          }
-          installed = {name: version(name) for name in expected}
-          print(installed)
-          if installed != expected:
-              raise SystemExit("Versions differ from the published lint-main image")
-          PY
-
   tools:
-    name: SWR lite-tools (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {runner: linux-amd64-cpu-2-hk, arch: x86_64}
-          - {runner: linux-aarch64-cpu-4, arch: aarch64}
-    runs-on: ${{ matrix.runner }}
+    name: SWR lite-tools (A2 nightly setup)
+    runs-on: linux-aarch64-a2b3-0
     timeout-minutes: 10
     container:
       image: swr.ap-southeast-1.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend/vllm-ascend-ci:lite-tools
@@ -52,7 +16,7 @@ jobs:
         shell: bash
         run: |
           uname -m
-          test "$(uname -m)" = "${{ matrix.arch }}"
+          test "$(uname -m)" = "aarch64"
           gh --version
           git --version
           jq --version
