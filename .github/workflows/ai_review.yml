@@ -36,7 +36,8 @@ jobs:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
           sparse-checkout: |
-            .github/agent-review/
+            .github/workflows/scripts/ai_review.py
+            .github/agent-review/allowlist.txt
           sparse-checkout-cone-mode: false
 
       - name: Authorize the event before it can affect a running review
@@ -44,7 +45,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PAT_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: python3 .github/agent-review/scripts/cli.py authorize
+        run: python3 .github/workflows/scripts/ai_review.py authorize
 
   review:
     needs: authorize
@@ -97,14 +98,14 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           output="$RUNNER_TEMP/ai-review/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -p "$output"
-          python3 -u .github/agent-review/scripts/cli.py review 2>&1 | tee "$output/review.log"
+          python3 -u .github/workflows/scripts/ai_review.py review 2>&1 | tee "$output/review.log"
 
       - name: Mask the gateway key in the review artifact
         id: redact
         if: always()
         env:
           AI_REVIEW_KEY: ${{ secrets.AI_REVIEW_KEY }}
-        run: python3 .github/agent-review/scripts/cli.py redact-artifact "$RUNNER_TEMP/ai-review/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        run: python3 .github/workflows/scripts/ai_review.py redact-artifact "$RUNNER_TEMP/ai-review/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
       - name: Upload all review outputs and DSH sessions
         if: always() && steps.redact.outcome == 'success'

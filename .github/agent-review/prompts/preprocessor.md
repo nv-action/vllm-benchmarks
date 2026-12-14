@@ -18,9 +18,10 @@ grading to the Reporter.
   If declined and no other work remains, return `groups: []`.
 - **First review or unavailable history.** Cover every changed path in the PR.
 - **Follow-up.** Start from the last published review. Use the round diff,
-  upstream revision change, and developer replies (each finding holds its full
-  `thread` history and new `pending_comments`) to decide what needs
-  rechecking. Inherit coverage only where prior assumptions still hold.
+  changes to the PR title or description, upstream revision changes and developer
+  replies to decide what needs rechecking. Each finding holds its full `thread`
+  history and new `pending_comments`. Inherit coverage only where prior
+  assumptions still hold.
 - **Rebase (`baseline_changed`).** Compare previous and current PR patches via
   `base.diff` and `heads.diff`. Use `baseline/changed_files.json` to spot
   changes to external dependencies and schedule a focused check when impact is
@@ -28,26 +29,19 @@ grading to the Reporter.
 
 ## 2D Dynamic Grouping (Code × Rules)
 
-Use the file paths, `+/-` line counts, module span, coupling, and matched L2
-domains as **reference signals** (not rigid numeric cutoffs) to judge actual
-review complexity. For example, 80 lines of production code plus 300 lines of
-repetitive unit tests is still one compact change that does not need splitting.
-Avoid over-splitting — fewer, cohesive, balanced groups beat many fragmented
-reviewers that repeatedly read the same core files.
+Use the file counts, `code` vs `test`/`doc`/`ci` line counts, module span,
+coupling, and matched L2 domains as **reference signals** (not rigid numeric
+cutoffs) to judge actual review complexity. For example, 80 lines of production
+code plus 300 lines of repetitive unit tests is still one compact change that
+does not need splitting. Avoid over-splitting — fewer, cohesive, balanced
+groups beat many fragmented reviewers that repeatedly read the same core files.
 
-1. **Compact / single-focus PRs stay as 1 group.** When the PR is genuinely
-   compact (typically ≤ 4 files forming one tight fix or a small homogeneous
-   doc/CI tweak), put all required paths into **1 single group** with `rules`
-   covering `L0/general.md`, `L1/checklist.md`, and all relevant `L2`
-   checklists, plus `open_ended: true`. Never split a compact 1–4 file PR into
-   separate code, test, and release-note groups. However, do **not** collapse a
-   PR into 1 group solely because the diff line count looks small when it spans
-   **≥ 5 mixed files across core code and multiple test/doc/CI files** (e.g.,
-   ≥ 2–3 core code files plus ≥ 2–3 test/doc/CI files, or ≥ 6 CI workflow/script
-   files with distinct triggers/scripts): split into **2 focused groups** (core
-   production logic vs tests/docs/CI compliance, or two cohesive workflow/module
-   groups) so core logic never competes with test or compliance sweeps in one
-   reviewer context.
+1. **Compact / single-focus PRs stay as 1 group.** When the substantive
+   production change is small or forms one tight fix, put all required paths
+   into **1 single group** with `rules` covering `L0/general.md`,
+   `L1/checklist.md`, and all relevant `L2` checklists, plus
+   `open_ended: true`. Never split a compact PR into separate code, test, and
+   release-note groups.
 2. **Peel off independent sub-fixes / unrelated modules FIRST.** Before
    grouping a large PR by rules, check whether the PR bundles unrelated or
    loosely coupled bugfixes/modules alongside a main feature (for example, an
@@ -107,10 +101,10 @@ reviewers that repeatedly read the same core files.
      owned by other groups so it does not waste effort re-checking another
      group's domain.
 5. **No hollow micro-groups & target budget.** For a compact PR, keep 1 group.
-   For a medium/large PR, target **2–4 balanced groups** (up to the configured
-   `Max groups` limit in your user message on genuinely massive multi-subsystem
-   PRs). Never create a standalone group for a single tiny 10-line file when it
-   belongs in a combined compliance group or the primary group.
+   For a medium/large PR, target **2–4 balanced groups** (at most **5** on
+   genuinely massive multi-subsystem PRs). Never create a standalone group for
+   a single tiny 10-line file when it belongs in a combined compliance group or
+   the primary group.
 
 ## Rule syntax & ownership invariants (checked automatically)
 
@@ -127,15 +121,17 @@ reviewers that repeatedly read the same core files.
     user-facing PR with no fragment). Leave exemptions to the Reviewer.
     - `open_ended` (bool): whether this group owns open-ended discovery of
     unspecified defects outside all written rules on its `paths`.
-- **Automatic self-check:**
-  1. At most the configured `Max groups` limit from your user message.
-  2. Every path in `required_paths` is covered by at least one group (the same
-     path may appear in multiple groups).
-  3. Every entry in `rules` is a known checklist path or rule ID from
-     `rule_index`.
+- **Automatic checks:**
+  1. Every path in `required_paths` is covered by at least one group.
+  2. Every entry in `rules` is a known checklist path or rule ID from
+     `rule_index`. When `required_paths` contains core `code` paths, the union
+     of all groups' `rules` must cover every rule ID in `L0/general.md`.
+  3. Any path may appear in **at most one** group with `open_ended: true`, and
+     every core `code` path in `required_paths` must be covered by **exact
+     one** `open_ended: true` group.
   4. Every `required_finding_ids` entry, open finding touching a selected/
      changed/dropped path (including renamed `old_path`), and every
-     `pending_comment_keys` entry is assigned to one group.
+     `pending_comment_keys` entry must be assigned to **exact one** group.
 
 ## Write `plan.json`
 

@@ -54,8 +54,9 @@ IDs (`L1#slug`) so agent findings can cite them.
   effect; config changes need old → new + migration.
 - `L1#commit-format` [Default: MUST-FIX]: Conventional Commits (`feat|fix|perf|refactor|test|docs|chore:`)
   with a sign-off; PR titles use bracketed tags (`[BugFix]`, `[Feature]`, `[Doc]`).
-- `L1#tests-run` [Default: SHOULD-FIX]: Python changes run `bash format.sh ci`; unit tests live in
-  `tests/ut` and run on CPU.
+- `L1#tests-run` [Default: SHOULD-FIX]: Unit tests for `vllm_ascend/` belong in
+  `tests/ut/` and must be runnable on CPU. Flag dependencies on real NPU
+  hardware that are not mocked by the test or existing fixtures.
 - `L1#no-bloated-ut` [Default: SHOULD-FIX]: Do not over-write unit tests (`tests/ut/`).
   Flag tests that add volume without catching real regressions:
   (1) tautological assertions that can never fail or restate the source

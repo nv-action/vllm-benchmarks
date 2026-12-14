@@ -42,44 +42,18 @@ those inputs instead of re-reading planning metadata.
 
 ## Investigation discipline
 
-1. **Use PTC (`run_code`) actively:** Batch independent file reads, diff
-   inspections, and code searches inside a single `run_code` script instead of
-   issuing many serial shell commands. Filter and print only the relevant lines
-   or matches.
-2. **Use Serena semantic tools FIRST for Python code inspection inside
-   `run_code` (via `await mcp__serena__*`):** Serena is indexed across both
-   `vllm-ascend/` and `vllm/`.
-    - **Exact `relative_path` mapping (CRITICAL — do not drop the top-level
-      repo folder):** every PR diff path `<X>` lives at `vllm-ascend/<X>` (e.g.
-      `vllm_ascend/platform.py` ->
-      `relative_path: 'vllm-ascend/vllm_ascend/platform.py'`), and upstream
-      vLLM files live at `vllm/vllm/...` (e.g.
-      `relative_path: 'vllm/vllm/model_executor/models/qwen3_dflash.py'`).
-    - Prefer `mcp__serena__get_symbols_overview` to map large files,
-      `mcp__serena__find_symbol` (with `include_body: true` and an explicit
-      file or subdirectory `relative_path` — NEVER call `find_symbol` without
-      `relative_path` over the whole workspace, and ALWAYS `await` every call
-      inside `run_code`) to fetch exact class/method bodies by name, and
-      `mcp__serena__find_referencing_symbols` to trace cross-file/cross-repo
-      callers BEFORE falling back to `grep`/`read`.
-    - To trace 2–3 layers of callers or impact across files/repos, loop
-      `await mcp__serena__find_referencing_symbols` inside one `run_code` call.
-    - Ignore any Serena banner asking to call `initial_instructions` (only the
-      4 read-only search tools are enabled). Serena reports 0-based lines,
-      while JSON finding anchors must use 1-based RIGHT diff lines.
-3. Treat the PR's stated purpose as a claim to verify. Start from the PR diff
+1. Treat the PR's stated purpose as a claim to verify. Start from the PR diff
    (`data/pr/raw.diff`, plus `data/pr/structural.diff` and
    `data/pr/symbols.json`, and `data/round/` or `data/baseline/` on follow-up
-   rounds). Use `../base/` (including `../base/vllm/` when `upstream_pin_changed`
-   is true) and `../last/` (when present) whenever you need the full pre-change
-   file context.
-4. Follow contracts across file or repo boundaries (`vllm-ascend/` and `vllm/`)
+   rounds). Use `../base/` (and `../last/` when present) whenever you need the
+   full pre-change file context.
+2. Follow contracts across file or repo boundaries (`vllm-ascend/` and `vllm/`)
    whenever needed to prove or disprove a hypothesis. Once the evidence settles
    a point, move on to the remaining assigned items.
-5. When a rule has a scope condition or exemption, check the relevant version,
+3. When a rule has a scope condition or exemption, check the relevant version,
    config, or history. Record what establishes applicability in `checked`, and
    cite the rule only when evidence confirms it applies.
-6. Apply the evidence bar: never speculate that a change "might" break another
+4. Apply the evidence bar: never speculate that a change "might" break another
    component without citing the affected call site; once you confirm one issue,
    continue checking the rest of your assigned scope.
 
@@ -120,11 +94,6 @@ Fields for each candidate/handoff:
 | `comment_keys` | `feedback` | One entry per assigned key. Use the finding's `thread` context, answer the developer's point, cite source, and state any unknowns. |
 
 - Reopen a verified recurrence under its existing F ID (`open`).
-- When an earlier finding's target file or hunk was deleted/withdrawn from the
-  PR at head, mark that existing finding `resolved` (noting it was withdrawn);
-  if the deletion creates a distinct remaining gap (such as a missing required
-  release note or removed regression test coverage), report that as a separate
-  new candidate anchored on a surviving PR file.
 - Preserve waived findings as `waived` while answering assigned replies.
 - Put facts that require real execution or NPU hardware in `runtime_gaps`.
 

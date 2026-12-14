@@ -8,8 +8,7 @@
     - `head/vllm-ascend/` and `head/vllm/` — the current PR head and its pinned
     upstream vLLM revision (your default working directory is `<sources>/head`).
     - `base/vllm-ascend/` and `base/vllm/` — the PR base snapshot (`pr_base`)
-      and its pinned upstream vLLM revision for inspecting pre-change code
-      directly (`../base/`, including upstream diffs on `main2main` PRs).
+    for inspecting pre-change code directly (`../base/`).
     - `last/vllm-ascend/` and `last/vllm/` — present on follow-up rounds when
     the previous reviewed commit is available (`../last/`).
 - All frozen diffs, manifests, interactions, and trusted knowledge-base rules

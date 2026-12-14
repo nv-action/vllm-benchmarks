@@ -29,31 +29,18 @@ finding IDs and posts comments.
 
 - For a written rule, confirm from the notes that its trigger holds, the
   requirement is violated, and exemptions were considered. Apply the rule's
-  explicit or default severity:
-    - When a reviewer proves a reachable trigger and real broken production
-      behavior (crash, wrong output, broken guard/fallback, broken caller
-      contract, or broken CI gate) under a `[Default: MUST-FIX]` rule, **keep
-      `MUST-FIX`** — do not conservatively downgrade it to `SHOULD-FIX` unless
-      evidence shows the failure is unreachable in supported modes,
-      non-blocking, or covered by a documented exemption.
-    - Conversely, do not escalate `SHOULD-FIX`/`NIT` rules (style, doc wording,
-      release-note polish, or unit-test gaps) to `MUST-FIX` unless they break a
-      merge-blocking contract or CI gate.
+  explicit severity or default; do not inflate severity without verified
+  merge-blocking impact.
 - For documentation skills (`doc-quality`, `feature-guide`, `model-tutorial`),
   map upstream severity F → `MUST-FIX`, S → `SHOULD-FIX`, N/H → `NIT`.
-- For `general` issues outside itemized rules: `MUST-FIX` requires a supported
-  trigger and merge-blocking consequence; `SHOULD-FIX` is a meaningful
-  non-blocking defect; `NIT` is a minor concrete defect.
+- For `general` issues: `MUST-FIX` requires a supported trigger and
+  merge-blocking consequence; `SHOULD-FIX` is a meaningful non-blocking defect;
+  `NIT` is a minor concrete defect.
 
 ## Reconcile this round
 
 - **Updates:** Write one `open` or `resolved` update per reviewed F ID in
   `rechecks` (excluding `waived`). Reopen recurrences under their existing ID.
-  When an earlier finding's target file or hunk was deleted/withdrawn from the
-  PR at head, mark that old finding `resolved` (withdrawn); if removing it
-  leaves a distinct remaining defect (e.g., a missing required release note
-  `L2-rn#fragment-required`), report that as a separate new finding anchored on
-  a surviving PR file rather than keeping the old defect `open`.
 - **Replies:** Answer each frozen `pending_comment` once, copying `finding_id`
   and `comment_key` verbatim and stating the finding's disposition.
 - **Maintainer notes:** Note unverified runtime/NPU gaps or key tradeoffs in
