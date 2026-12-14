@@ -10,8 +10,7 @@ from vllm_ascend.worker.v2.kv_connector import MambaCopyKVConnector
 
 
 @pytest.mark.parametrize("sync_load", [True, False])
-@pytest.mark.parametrize("non_aggregating_parent", [True, False])
-def test_bulk_copy_reads_state_after_pre_forward(monkeypatch, sync_load, non_aggregating_parent):
+def test_bulk_copy_reads_state_after_pre_forward(monkeypatch, sync_load):
     """A remote load must update the source before it is copied for forward."""
     from vllm_ascend.worker.v2.model_states import mamba_hybrid
     from vllm_ascend.worker.v2.model_states.mamba_hybrid import AscendMambaHybridModelState
@@ -30,7 +29,6 @@ def test_bulk_copy_reads_state_after_pre_forward(monkeypatch, sync_load, non_agg
     state = AscendMambaHybridModelState.__new__(AscendMambaHybridModelState)
     state.__dict__.update(
         _align_mode=True,
-        prefix_caching=True,
         _pending_bulk_copy=None,
         _mamba_state_idx_gpu=None,
         _mamba_src_col_gpu=None,
@@ -43,13 +41,14 @@ def test_bulk_copy_reads_state_after_pre_forward(monkeypatch, sync_load, non_agg
     )
     monkeypatch.setattr(mamba_hybrid, "preprocess_mamba_align_fused_kernel", DecisionKernel())
     monkeypatch.setattr(mamba_hybrid, "has_kv_transfer_group", lambda: True)
-    child = SimpleNamespace(requires_mamba_state_copy_after_load=True)
-    connector_group = SimpleNamespace(sub_connectors=[child]) if non_aggregating_parent else child
-    monkeypatch.setattr(mamba_hybrid, "get_kv_transfer_group", lambda: connector_group)
+    monkeypatch.setattr(
+        mamba_hybrid,
+        "get_kv_transfer_group",
+        lambda: SimpleNamespace(requires_mamba_state_copy_after_load=True),
+    )
     batch = SimpleNamespace(num_reqs=1, idx_mapping=None, query_start_loc=None)
     AscendMambaHybridModelState.preprocess_state(state, batch, (), None, None)
     assert events == ["decision"]
-    assert state._pending_bulk_copy is not None
 
     def load(scheduler_output, **kwargs):
         events.append("pre_forward")

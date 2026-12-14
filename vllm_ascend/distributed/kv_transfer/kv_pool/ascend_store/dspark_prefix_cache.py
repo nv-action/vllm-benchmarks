@@ -188,8 +188,8 @@ class DSparkPrefixCache:
         ):
             raise RuntimeError("DSpark prefix KV copy failed")
 
-    def _gvas(self, keys: list[str]) -> list[int]:
-        infos = self.backend.batch_get_key_info(keys)
+    def _gvas(self, keys: list[str], *, for_load: bool = False) -> list[int]:
+        infos = self.backend.batch_get_key_info(keys, for_load=for_load)
         if infos is None or len(infos) != len(keys):
             raise RuntimeError("DSpark prefix key metadata response is incomplete")
         result = []
@@ -211,7 +211,7 @@ class DSparkPrefixCache:
             raise RuntimeError("DSpark prefix restoration requires the scheduler's validated pool hit")
         for start in range(0, len(keys), _RPC_BLOCKS):
             chunk = keys[start : start + _RPC_BLOCKS]
-            self._gvas(chunk)
+            self._gvas(chunk, for_load=True)
             leased: list[str] = []
             try:
                 statuses = self.backend.batch_add_lease(chunk, _LEASE_TTL_MS)
@@ -219,7 +219,7 @@ class DSparkPrefixCache:
                     leased = [key for key, result in zip(chunk, statuses) if result == 0]
                 if statuses is None or len(statuses) != len(chunk) or any(result != 0 for result in statuses):
                     raise RuntimeError("DSpark prefix read lease failed")
-                # Refresh the addresses after the lease pins the allocation.
+                # Rewarm before leasing only: a leased object must not move.
                 gvas = self._gvas(chunk)
                 self._copy(range(start, start + len(chunk)), gvas, blocks_by_group, 1)
             finally:

@@ -619,12 +619,9 @@ class Glm5NextModel(nn.Module, EagleModelMixin):
             # Sparse MLA tiles top-k in 128 columns; padded slots remain masked.
             sparse_topk_block_n = 128
             buffer_width = ((buffer_width + sparse_topk_block_n - 1) // sparse_topk_block_n) * sparse_topk_block_n
-            # Align to 128 for Sparse MLA, but keep padding columns as -1 so
-            # MTP skip_topk reuse never feeds uninitialized indices into QSFA
-            # after TP indexer row sharding.
-            topk_indices_buffer = torch.full(
-                (vllm_config.scheduler_config.max_num_batched_tokens, buffer_width),
-                -1,
+            topk_indices_buffer = torch.empty(
+                vllm_config.scheduler_config.max_num_batched_tokens,
+                buffer_width,
                 dtype=torch.int32,
                 device=self.device,
             )
@@ -832,21 +829,12 @@ class Glm5NextModel(nn.Module, EagleModelMixin):
         if _is_moe(self.config):
             # Params for weights, fp8 weight scales, fp8 activation scales
             # (param_name, weight_name, expert_id, shard_id)
-            num_redundant_experts = next(
-                (
-                    layer.mlp.n_redundant_experts
-                    for layer in self.layers
-                    if isinstance(layer, Glm5NextDecoderLayer) and isinstance(layer.mlp, Glm5NextMoE)
-                ),
-                0,
-            )
             expert_params_mapping = fused_moe_make_expert_params_mapping(
                 self,
                 ckpt_gate_proj_name="gate_proj",
                 ckpt_down_proj_name="down_proj",
                 ckpt_up_proj_name="up_proj",
                 num_experts=self.config.n_routed_experts,
-                num_redundant_experts=num_redundant_experts,
             )
         else:
             expert_params_mapping = []
@@ -909,30 +897,28 @@ class Glm5NextModel(nn.Module, EagleModelMixin):
                 weight_loader(param, loaded_weight, shard_id)
                 break
             else:
-                is_expert_weight = False
-                for param_name, weight_name, expert_id, expert_shard_id in expert_params_mapping:
+                for idx, (
+                    param_name,
+                    weight_name,
+                    expert_id,
+                    expert_shard_id,
+                ) in enumerate(expert_params_mapping):
                     if weight_name not in name:
                         continue
-                    is_expert_weight = True
-                    name_mapped = name.replace(weight_name, param_name)
-                    if is_pp_missing_parameter(name_mapped, self):
+                    name = name.replace(weight_name, param_name)
+                    if is_pp_missing_parameter(name, self):
                         continue
-                    param = params_dict[name_mapped]
+                    param = params_dict[name]
                     weight_loader = param.weight_loader
-                    success = weight_loader(
+                    weight_loader(
                         param,
                         loaded_weight,
-                        name_mapped,
+                        name,
                         expert_id=expert_id,
                         shard_id=expert_shard_id,
-                        return_success=True,
                     )
-                    if success:
-                        name = name_mapped
-                        break
+                    break
                 else:
-                    if is_expert_weight:
-                        continue
                     # Skip loading extra bias for GPTQ models.
                     if name.endswith(".bias") and name not in params_dict and not _is_linear_attn(self.config):  # noqa: E501
                         continue

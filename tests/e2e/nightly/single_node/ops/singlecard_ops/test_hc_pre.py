@@ -5,8 +5,6 @@ import torch
 import torch.nn.functional as F
 import torch_npu
 
-from vllm_ascend.device.device_config import get_ascend_device_type
-from vllm_ascend.device.hardware import AscendDeviceType
 from vllm_ascend.utils import bootstrap_custom_op_env, enable_custom_op
 
 # The A5 hardware profile does not enable RUNTIME_CUSTOM_OPS, so enable_custom_op()
@@ -23,7 +21,6 @@ enable_custom_op()
 HC_MULT = 4
 DSV4_FLASH_HIDDEN_SIZE = 4096
 HIDDEN_SIZE = DSV4_FLASH_HIDDEN_SIZE
-SECOND_HIDDEN_SIZE = 5120
 EXTENDED_HIDDEN_SIZE = 7168
 MIX_HC = 24
 HC_SINKHORN_ITERS = 20
@@ -35,15 +32,6 @@ Y_DIFF_THRESHOLD = 4e-3
 Y_REQUIRED_PASS_RATE = 0.98
 AUX_DIFF_THRESHOLD = 1e-4
 AUX_REQUIRED_PASS_RATE = 0.995
-A3_ONLY = pytest.mark.skipif(
-    get_ascend_device_type() != AscendDeviceType.A3, reason="Exercises the optimized A3 HC pre kernel"
-)
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _collect_garbage_after_module():
-    yield
-    gc.collect()
 
 
 def _make_hc_pre_inputs(shape: tuple[int, ...]):
@@ -175,6 +163,7 @@ def _compare_hc_pre_with_cpu(shape: tuple[int, ...]):
 @torch.inference_mode()
 def test_npu_hc_pre_v2_bf16_3d_input():
     _compare_hc_pre_with_cpu((2, HC_MULT, HIDDEN_SIZE))
+    gc.collect()
     torch.npu.empty_cache()
     torch.npu.reset_peak_memory_stats()
 
@@ -182,6 +171,7 @@ def test_npu_hc_pre_v2_bf16_3d_input():
 @torch.inference_mode()
 def test_npu_hc_pre_v2_bf16_4d_input():
     _compare_hc_pre_with_cpu((1, 2, HC_MULT, HIDDEN_SIZE))
+    gc.collect()
     torch.npu.empty_cache()
     torch.npu.reset_peak_memory_stats()
 
@@ -189,6 +179,7 @@ def test_npu_hc_pre_v2_bf16_4d_input():
 @torch.inference_mode()
 def test_npu_hc_pre_v2_bf16_dsv4_flash_hidden_size():
     _compare_hc_pre_with_cpu((4, HC_MULT, DSV4_FLASH_HIDDEN_SIZE))
+    gc.collect()
     torch.npu.empty_cache()
     torch.npu.reset_peak_memory_stats()
 
@@ -196,29 +187,23 @@ def test_npu_hc_pre_v2_bf16_dsv4_flash_hidden_size():
 @torch.inference_mode()
 def test_npu_hc_pre_v2_bf16_extended_hidden_size():
     _compare_hc_pre_with_cpu((2, HC_MULT, EXTENDED_HIDDEN_SIZE))
+    gc.collect()
     torch.npu.empty_cache()
     torch.npu.reset_peak_memory_stats()
 
 
 @torch.inference_mode()
-@pytest.mark.parametrize(
-    ("shape", "use_pre_mix"),
-    [
-        pytest.param((2, HC_MULT, HIDDEN_SIZE), True, id="external-pre-mix"),
-        pytest.param((65, HC_MULT, 1464), True, id="unaligned-bf16-row", marks=A3_ONLY),
-        pytest.param((65, HC_MULT, SECOND_HIDDEN_SIZE), False, id="internal-pre-mix", marks=A3_ONLY),
-    ],
-)
-def test_npu_hc_pre_v3_matches_reference(shape: tuple[int, ...], use_pre_mix: bool):
+def test_npu_hc_pre_v3_uses_external_pre_mix():
+    shape = (2, HC_MULT, HIDDEN_SIZE)
     x, hc_fn, hc_scale, hc_base = _make_hc_pre_inputs(shape)
-    pre_mix = torch.rand(shape[:-1], dtype=torch.float32) if use_pre_mix else None
+    pre_mix = torch.rand(shape[:-1], dtype=torch.float32)
     expected_y, expected_post, expected_comb_frag, expected_pre = _hc_pre_cpu(x, hc_fn, hc_scale, hc_base, pre_mix)
     y, post, comb_frag, pre = torch.ops._C_ascend.npu_hc_pre_v3(
         x.npu(),
         hc_fn.npu(),
         hc_scale.npu(),
         hc_base.npu(),
-        pre_mix.npu() if pre_mix is not None else None,
+        pre_mix.npu(),
         hc_mult=HC_MULT,
         hc_sinkhorn_iters=HC_SINKHORN_ITERS,
         norm_eps=NORM_EPS,
@@ -244,6 +229,7 @@ def test_npu_hc_pre_v3_matches_reference(shape: tuple[int, ...], use_pre_mix: bo
             diff_threshold=diff_threshold,
             required_pass_rate=required_pass_rate,
         )
+    gc.collect()
     torch.npu.empty_cache()
     torch.npu.reset_peak_memory_stats()
 
@@ -268,22 +254,10 @@ def test_npu_hc_pre_v3_matches_reference(shape: tuple[int, ...], use_pre_mix: bo
 # identical, and assert bitwise (torch.equal) equality of every output row
 # with row 0.
 
+SECOND_HIDDEN_SIZE = 5120
 # Crosses SMALL_BS_THRESHOLD (bs <= 32 hits the ProcessOriginal copy) and tile edges.
-ROW_POSITION_CASES = [
-    # Compare the shortest and longest iteration counts on both sides of each boundary.
-    (num_tokens, hc_sinkhorn_iters)
-    for num_tokens in (32, 33, 128, 129)
-    for hc_sinkhorn_iters in (1, 20)
-] + [
-    (1, 1),
-    (1, 20),
-    (3, 2),
-    (8, 4),
-    (16, 1),
-    (16, 20),
-    (65, 2),
-    (65, 4),
-]
+TOKEN_COUNT_SWEEP = (1, 3, 8, 16, 32, 33, 65, 128, 129)
+SINKHORN_ITERS_SWEEP = (1, 2, 4, 20)
 HC_BASE_KINDS = ("zeros", "normal", "small")
 # Representative points for the hc_base sweep; the 5120 case covers a second hidden size.
 HC_BASE_SWEEP_CASES = (
@@ -423,7 +397,8 @@ def _check_v2_row_position_invariance(
 
 
 @torch.inference_mode()
-@pytest.mark.parametrize("num_tokens,hc_sinkhorn_iters", ROW_POSITION_CASES)
+@pytest.mark.parametrize("hc_sinkhorn_iters", SINKHORN_ITERS_SWEEP)
+@pytest.mark.parametrize("num_tokens", TOKEN_COUNT_SWEEP)
 def test_npu_hc_pre_v3_row_position_invariance(num_tokens: int, hc_sinkhorn_iters: int) -> None:
     """Identical token rows must give bitwise identical outputs, for any row position."""
     _check_v3_row_position_invariance(
@@ -432,6 +407,7 @@ def test_npu_hc_pre_v3_row_position_invariance(num_tokens: int, hc_sinkhorn_iter
         hc_sinkhorn_iters,
         _make_hc_base("normal"),
     )
+    gc.collect()
     torch.npu.empty_cache()
 
 
@@ -462,6 +438,7 @@ def test_npu_hc_pre_v3_row_position_invariance_small_hidden(num_tokens: int, hid
         hc_eps=HC_EPS,
     )
     _assert_rows_bitwise_identical("comb", comb)
+    gc.collect()
     torch.npu.empty_cache()
 
 
@@ -484,11 +461,13 @@ def test_npu_hc_pre_v3_row_position_invariance_hc_base_sweep(
         hc_sinkhorn_iters,
         _make_hc_base(hc_base_kind),
     )
+    gc.collect()
     torch.npu.empty_cache()
 
 
 @torch.inference_mode()
-@pytest.mark.parametrize("num_tokens,hc_sinkhorn_iters", ROW_POSITION_CASES)
+@pytest.mark.parametrize("hc_sinkhorn_iters", SINKHORN_ITERS_SWEEP)
+@pytest.mark.parametrize("num_tokens", TOKEN_COUNT_SWEEP)
 def test_npu_hc_pre_v2_row_position_invariance(num_tokens: int, hc_sinkhorn_iters: int) -> None:
     """v2 (no pre_mix) must also be row-position invariant.
 
@@ -501,6 +480,7 @@ def test_npu_hc_pre_v2_row_position_invariance(num_tokens: int, hc_sinkhorn_iter
         hc_sinkhorn_iters,
         _make_hc_base("normal"),
     )
+    gc.collect()
     torch.npu.empty_cache()
 
 
@@ -560,4 +540,5 @@ def test_npu_hc_pre_v3_matches_cpu_reference() -> None:
             diff_threshold=diff_threshold,
             required_pass_rate=required_pass_rate,
         )
+    gc.collect()
     torch.npu.empty_cache()

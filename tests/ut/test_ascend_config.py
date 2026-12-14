@@ -24,7 +24,7 @@ from importlib.util import find_spec as real_find_spec
 from statistics import NormalDist
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from vllm.config import DeviceConfig, KVTransferConfig
 from vllm.config import VllmConfig as _VllmConfig
@@ -59,24 +59,32 @@ from vllm_ascend.device.hardware_profile import get_hardware_profile
 from vllm_ascend.utils import clear_enable_sp, enable_sp, shared_expert_dp_enabled
 
 
+def test_shared_engram_requires_v2_runner():
+    config = AscendConfig(
+        shared_engram={"backend": "a3", "endpoint": "127.0.0.1:29500"},
+        sparse_kv_offload_config=SparseKVOffloadConfig(),
+    )
+    vc = SimpleNamespace(use_v2_model_runner=False, engram_config=SimpleNamespace(cpu_offload=True))
+    try:
+        config.derive_and_validate(vc)
+    except ValueError as exc:
+        assert "Model Runner V2" in str(exc)
+    else:
+        raise AssertionError("V1 must reject shared Engram")
+
+
 def test_shared_engram_config_schema():
     import pytest
     from pydantic import TypeAdapter
 
-    config = SharedEngramConfig(backend="a3", endpoints=["owner:29500"])
-    assert config.backend == "a3" and config.endpoints == ["owner:29500"]
-    # `endpoint` remains accepted as the legacy single-owner spelling.
-    assert SharedEngramConfig(backend="a3", endpoint="owner:29500").endpoints == ["owner:29500"]
+    config = SharedEngramConfig(backend="a3", endpoint="owner:29500")
+    assert config.backend == "a3" and config.endpoint == "owner:29500"
     for values in (
         {"endpoint": "owner:29500"},
         {"backend": "a3"},
-        {"backend": "unknown", "endpoints": ["owner:29500"]},
-        {"backend": "a3", "endpoints": ["owner:0"]},
-        {"backend": "a3", "endpoints": []},
-        {"backend": "a3", "endpoints": ["owner:29500", "owner:29500"]},
-        {"backend": "a3", "endpoints": ["owner:29500"], "endpoint": "other:29500"},
-        {"backend": "a3", "endpoint": ["owner:29500", "other:29500"]},
-        {"backend": "a3", "endpoints": ["owner:29500"], "unexpected": True},
+        {"backend": "unknown", "endpoint": "owner:29500"},
+        {"backend": "a3", "endpoint": "owner:0"},
+        {"backend": "a3", "endpoint": "owner:29500", "unexpected": True},
     ):
         with pytest.raises(ValueError):
             TypeAdapter(SharedEngramConfig).validate_python(values)
@@ -147,15 +155,9 @@ class TestQuantizedAllReduceConfig(TestBase):
             with self.subTest(is_a5=is_a5), patch("vllm_ascend.ascend_config.is_950", return_value=is_a5):
                 config = QuantizedAllReduceConfig()
                 self.assertFalse(config.enable)
-                # None means "pick the per-TP int8 default measured on A2".
-                self.assertIsNone(config.min_numel)
+                self.assertEqual(config.min_numel, 16777216)
                 self.assertEqual(config.quant_dtype, expected_dtype)
                 self.assertEqual(dataclasses.asdict(config)["quant_dtype"], expected_dtype)
-
-    def test_auto_min_numel_accepts_null(self):
-        config = QuantizedAllReduceConfig(enable=True, min_numel=None)
-        self.assertTrue(config.enable)
-        self.assertIsNone(config.min_numel)
 
     def test_explicit_values_and_lax_bool(self):
         config = QuantizedAllReduceConfig(enable="true", min_numel="2097152")  # type: ignore[arg-type]
@@ -337,33 +339,6 @@ class TestAscendConfig(TestBase):
     def test_eplb_load_collection_phase_defaults_to_all(self):
         self.assertEqual(EplbConfig().load_collection_phase, "all")
 
-    def test_eplb_static_configuration(self):
-        self.assertEqual(EplbConfig().mode, "dynamic")
-        self.assertEqual(
-            EplbConfig(expert_placement_path="  /tmp/deployment.json  ").expert_placement_path,
-            "/tmp/deployment.json",
-        )
-        self.assertEqual(
-            EplbConfig(
-                mode="static",
-                expert_placement_path="deployment.json",
-                load_collection_phase="decode",
-            ).load_collection_phase,
-            "decode",
-        )
-        invalid_cases: tuple[dict[str, Any], ...] = (
-            {"mode": "static"},
-            {"mode": "auto"},
-            {"expert_placement_path": ""},
-            {"expert_placement_path": "   "},
-            {"expert_placement_path": ".json"},
-            {"expert_placement_path": "/tmp/.json"},
-            {"expert_placement_path": "/tmp/placement.txt"},
-        )
-        for kwargs in invalid_cases:
-            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
-                EplbConfig(**kwargs)
-
     def test_eplb_load_collection_phase_validation(self):
         self.assertEqual(
             EplbConfig(load_collection_phase="prefill").load_collection_phase,
@@ -375,16 +350,6 @@ class TestAscendConfig(TestBase):
         )
         with self.assertRaisesRegex(ValueError, "load_collection_phase must be one of"):
             EplbConfig(load_collection_phase="prompt")
-
-    def test_eplb_expert_placement_path_validation(self):
-        self.assertIsNone(EplbConfig().expert_placement_path)
-        self.assertEqual(
-            EplbConfig(expert_placement_path="  /tmp/placement.json  ").expert_placement_path,
-            "/tmp/placement.json",
-        )
-        for invalid_path in ("", "   ", ".json", "/tmp/.json", "/tmp/placement.txt"):
-            with self.subTest(path=invalid_path), self.assertRaisesRegex(ValueError, "expert_placement_path"):
-                EplbConfig(expert_placement_path=invalid_path)
 
     def test_stair_config_defaults_and_overrides(self):
         defaults = EplbConfig().stair_config
@@ -526,47 +491,11 @@ class TestAscendConfig(TestBase):
 
     @_clean_up_ascend_config
     @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
-    def test_init_ascend_config_rejects_mooncake_staging_override(self, mock_fix_incompatible_config):
-        test_vllm_config = VllmConfig()
-        test_vllm_config.additional_config = {"mooncake_staging_config": {"window_chunks": 8, "bank_count": 2}}
-        with self.assertRaisesRegex(ValueError, "mooncake_staging_config"):
-            init_ascend_config(test_vllm_config)
-
-    @_clean_up_ascend_config
-    @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
     def test_init_ascend_config_rejects_bad_quantized_all_reduce(self, mock_fix_incompatible_config):
         test_vllm_config = VllmConfig()
         test_vllm_config.additional_config = {"quantized_all_reduce_config": {"min_numel": 0}}
         with self.assertRaises(ValueError):
             init_ascend_config(test_vllm_config)
-
-    @_clean_up_ascend_config
-    @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
-    @patch("vllm_ascend.ascend_config.is_950", return_value=True)
-    def test_quantized_all_reduce_requires_explicit_min_numel_on_a5(self, mock_is_950, mock_fix_incompatible_config):
-        # The per-TP gates are A2 measurements; A5 int8 has no calibration, so
-        # None must fail at config time instead of silently reusing an A2 gate.
-        test_vllm_config = VllmConfig()
-        test_vllm_config.parallel_config.tensor_parallel_size = 4
-        test_vllm_config.additional_config = {"quantized_all_reduce_config": {"enable": True, "quant_dtype": "int8"}}
-        with self.assertRaisesRegex(ValueError, "measured on Atlas A2 only"):
-            init_ascend_config(test_vllm_config)
-
-    @_clean_up_ascend_config
-    @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
-    @patch("vllm_ascend.ascend_config.is_950", return_value=True)
-    def test_quantized_all_reduce_accepts_explicit_min_numel_on_a5(self, mock_is_950, mock_fix_incompatible_config):
-        test_vllm_config = VllmConfig()
-        test_vllm_config.parallel_config.tensor_parallel_size = 4
-        test_vllm_config.additional_config = {
-            "quantized_all_reduce_config": {
-                "enable": True,
-                "quant_dtype": "int8",
-                "min_numel": 16777216,
-            }
-        }
-        ascend_config = init_ascend_config(test_vllm_config)
-        self.assertEqual(ascend_config.quantized_all_reduce_config.min_numel, 16777216)
 
     @_clean_up_ascend_config
     @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
@@ -624,15 +553,6 @@ class TestAscendConfig(TestBase):
         ascend_fusion_config = ascend_config.ascend_fusion_config
         self.assertTrue(ascend_fusion_config.fusion_ops_gmmswigluquant)
         self.assertFalse(ascend_config.rl_config.enabled)
-        self.assertEqual(ascend_config.fp8_mode, "mxfp8")
-
-    @_clean_up_ascend_config
-    @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
-    def test_init_ascend_config_accepts_native_fp8_mode(self, mock_fix_incompatible_config):
-        test_vllm_config = VllmConfig()
-        test_vllm_config.additional_config = {"fp8_mode": "native"}
-        ascend_config = init_ascend_config(test_vllm_config)
-        self.assertEqual(ascend_config.fp8_mode, "native")
 
     @_clean_up_ascend_config
     @patch("vllm_ascend.ascend_config.logger")
@@ -729,7 +649,7 @@ class TestAscendConfig(TestBase):
             },
             "multistream_overlap_shared_expert": True,
             "enable_force_eplb": True,
-            "eplb_config": {"load_collection_phase": "decode"},
+            "eplb_config": {"num_redundant_experts": 2},
             "refresh": True,
             "enable_kv_nz": False,
             "xlite_graph_config": {"enabled": False, "full_mode": True},
@@ -737,7 +657,7 @@ class TestAscendConfig(TestBase):
             "mega_moe_max_tokens": 32768,
         }
         ascend_config = init_ascend_config(test_vllm_config)
-        self.assertEqual(ascend_config.eplb_config.load_collection_phase, "decode")
+        self.assertEqual(ascend_config.eplb_config.num_redundant_experts, 2)
         self.assertTrue(ascend_config.multistream_overlap_shared_expert)
         self.assertTrue(ascend_config.enable_force_eplb)
         self.assertEqual(ascend_config.mega_moe_max_tokens, 32768)
@@ -825,21 +745,16 @@ class TestAscendConfig(TestBase):
 
     @_clean_up_ascend_config
     @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
-    def test_init_ascend_config_resolves_npugraph_ex(self, mock_fix_incompatible_config):
-        for breakable in (False, True):
-            with (
-                self.subTest(breakable=breakable),
-                patch.dict(os.environ, {"VLLM_USE_BREAKABLE_CUDAGRAPH": str(int(breakable))}),
-            ):
-                test_vllm_config = VllmConfig()
-                test_vllm_config.additional_config = {
-                    "ascend_compilation_config": {"enable_npugraph_ex": True, "enable_static_kernel": True},
-                    "refresh": True,
-                }
-                ascend_compilation_config = init_ascend_config(test_vllm_config).ascend_compilation_config
-                self.assertEqual(ascend_compilation_config.enable_npugraph_ex, not breakable)
-                self.assertTrue(ascend_compilation_config.enable_static_kernel)
-                self.assertTrue(ascend_compilation_config.enable_super_kernel)
+    def test_init_ascend_config_enable_npugraph_ex(self, mock_fix_incompatible_config):
+        test_vllm_config = VllmConfig()
+        test_vllm_config.additional_config = {
+            "ascend_compilation_config": {"enable_npugraph_ex": True, "enable_static_kernel": True},
+            "refresh": True,
+        }
+        ascend_compilation_config = init_ascend_config(test_vllm_config).ascend_compilation_config
+        self.assertTrue(ascend_compilation_config.enable_npugraph_ex)
+        self.assertTrue(ascend_compilation_config.enable_static_kernel)
+        self.assertTrue(ascend_compilation_config.enable_super_kernel)
 
     @_clean_up_ascend_config
     @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
@@ -1008,9 +923,16 @@ class TestAscendConfig(TestBase):
         self.assertFalse(ascend_compilation_config.enable_static_kernel)
         self.assertFalse(ascend_compilation_config.enable_super_kernel)
         warning_messages = [call.args[0] for call in mock_warning.call_args_list]
-        self.assertIn("Disabling npugraph_ex for the current hardware profile.", warning_messages)
-        self.assertIn("Disabling static kernel compilation for the current hardware profile.", warning_messages)
-        self.assertIn("Disabling SuperKernel for the current hardware profile.", warning_messages)
+        self.assertIn("npugraph_ex is not supported by the current hardware profile. Disabling it.", warning_messages)
+        self.assertIn(
+            "static kernel requires npugraph_ex, which is not supported by the current hardware profile. Disabling it.",
+            warning_messages,
+        )
+        self.assertIn(
+            "super kernel requires static kernel, which is not supported by the current hardware profile. "
+            "Disabling it.",
+            warning_messages,
+        )
 
     @_clean_up_ascend_config
     @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
@@ -1265,6 +1187,7 @@ class TestSparseKVOffloadConfig(TestBase):
                 pipeline_parallel_size=1,
             ),
             kv_transfer_config=KVTransferConfig(kv_connector="SfaRemoteD2HConnector", kv_role="kv_consumer"),
+            use_v2_model_runner=False,
         )
 
         config = SparseKVOffloadConfig.from_additional_config(
@@ -1293,6 +1216,7 @@ class TestSparseKVOffloadConfig(TestBase):
                 pipeline_parallel_size=1,
             ),
             kv_transfer_config=KVTransferConfig(kv_connector="SfaRemoteD2HConnector", kv_role="kv_consumer"),
+            use_v2_model_runner=True,
             speculative_config=None,
         )
 
@@ -1314,6 +1238,7 @@ class TestSparseKVOffloadConfig(TestBase):
                 pipeline_parallel_size=1,
             ),
             kv_transfer_config=KVTransferConfig(kv_connector="SfaRemoteD2HConnector", kv_role="kv_consumer"),
+            use_v2_model_runner=True,
             speculative_config=None,
         )
         fused = SparseKVOffloadConfig.from_additional_config(vllm_config, {"enabled": True, "topk_buffer_size": 4096})
@@ -1332,7 +1257,7 @@ class TestSparseKVOffloadConfig(TestBase):
         )
         self.assertTrue(fused_mtp2.use_fused_copy_sfa)
 
-    def test_remote_dspark_does_not_restrict_fused_copy(self):
+    def test_remote_dspark_requires_v2_but_does_not_restrict_mtp(self):
         vllm_config = SimpleNamespace(
             model_config=SimpleNamespace(hf_text_config=SimpleNamespace(index_topk=2048)),
             parallel_config=SimpleNamespace(
@@ -1341,8 +1266,18 @@ class TestSparseKVOffloadConfig(TestBase):
                 pipeline_parallel_size=1,
             ),
             kv_transfer_config=KVTransferConfig(kv_connector="SfaRemoteD2HConnector", kv_role="kv_consumer"),
+            use_v2_model_runner=False,
             speculative_config=SimpleNamespace(method="dspark", num_speculative_tokens=3),
         )
+        with self.assertRaisesRegex(ValueError, "V2 remote prompt-context initialization"):
+            SparseKVOffloadConfig.from_additional_config(
+                vllm_config,
+                {"enabled": True, "topk_buffer_size": 8192},
+            )
+
+        with self.assertRaisesRegex(ValueError, "V2 remote prompt-context initialization"):
+            SparseKVOffloadConfig.from_additional_config(vllm_config, {"enabled": True})
+        vllm_config.use_v2_model_runner = True
         fused = SparseKVOffloadConfig.from_additional_config(
             vllm_config,
             {"enabled": True, "topk_buffer_size": 8192},
@@ -1350,6 +1285,7 @@ class TestSparseKVOffloadConfig(TestBase):
         self.assertTrue(fused.use_fused_copy_sfa)
         config = SparseKVOffloadConfig.from_additional_config(vllm_config, {"enabled": True})
         self.assertTrue(config.use_fused_copy_sfa)
+        vllm_config.use_v2_model_runner = False
         vllm_config.speculative_config.method = "mtp"
         config = SparseKVOffloadConfig.from_additional_config(
             vllm_config,
@@ -1375,51 +1311,6 @@ class TestSchedulerConfig(TestBase):
         self.assertFalse(config.short_request_first_config.enabled)
         self.assertFalse(hasattr(config, "_additional_config"))
         self.assertFalse(hasattr(config, "_balance_env_value"))
-
-    def test_enabled_balance_scheduling_warns_without_disabling(self):
-        for additional_config in (
-            {"scheduler_config": {"enable_balance_scheduling": True}},
-            {"enable_balance_scheduling": True},
-            {"scheduler_config": {"enable_balance_scheduling": "true"}},
-            {
-                "scheduler_config": {"enable_balance_scheduling": True},
-                "enable_balance_scheduling": False,
-            },
-        ):
-            with self.subTest(additional_config=additional_config):
-                with patch("vllm_ascend.ascend_config.logger.warning_once") as warning:
-                    config = SchedulerConfig.from_additional_config(additional_config)
-
-                self.assertTrue(config.enable_balance_scheduling)
-                messages = [call.args[0] for call in warning.call_args_list if "Balance scheduling" in call.args[0]]
-                self.assertEqual(len(messages), 1)
-                self.assertIn("deprecated as of vLLM Ascend v0.33.0", messages[0])
-                self.assertIn("removed in a future release", messages[0])
-                self.assertIn("remains active while enabled", messages[0])
-                self.assertIn("additional_config.scheduler_config.enable_balance_scheduling=false", messages[0])
-                self.assertIn("https://github.com/vllm-project/vllm-ascend/issues/23229", messages[0])
-
-    def test_disabled_balance_scheduling_does_not_warn_about_feature_deprecation(self):
-        for additional_config in (
-            {},
-            {"scheduler_config": {"enable_balance_scheduling": False}},
-            {"enable_balance_scheduling": False},
-            {"scheduler_config": {"enable_balance_scheduling": "false"}},
-            {
-                "scheduler_config": {"enable_balance_scheduling": False},
-                "enable_balance_scheduling": True,
-            },
-            {
-                "scheduler_config": {"enable_balance_scheduling": "false"},
-                "enable_balance_scheduling": True,
-            },
-        ):
-            with self.subTest(additional_config=additional_config):
-                with patch("vllm_ascend.ascend_config.logger.warning_once") as warning:
-                    config = SchedulerConfig.from_additional_config(additional_config)
-
-                self.assertFalse(config.enable_balance_scheduling)
-                self.assertFalse(any("Balance scheduling" in call.args[0] for call in warning.call_args_list))
 
     @patch("vllm_ascend.ascend_config.logger.warning_once")
     def test_none_config_uses_defaults_and_legacy_fallback(self, mock_warning_once):
@@ -1492,7 +1383,7 @@ class TestSchedulerConfig(TestBase):
         self.assertTrue(config.enable_balance_scheduling)
         self.assertTrue(config.recompute_scheduler_enable)
         self.assertTrue(config.short_request_first_config.enabled)
-        self.assertEqual(mock_warning_once.call_count, 4)
+        self.assertEqual(mock_warning_once.call_count, 3)
 
     @patch("vllm_ascend.ascend_config.logger.warning_once")
     def test_nested_config_wins_and_legacy_fields_fill_missing_values(self, mock_warning_once):
@@ -1511,7 +1402,7 @@ class TestSchedulerConfig(TestBase):
         self.assertTrue(config.recompute_scheduler_enable)
         self.assertTrue(config.short_request_first_config.enabled)
         self.assertTrue(config.enable_balance_scheduling)
-        self.assertEqual(mock_warning_once.call_count, 4)
+        self.assertEqual(mock_warning_once.call_count, 3)
 
 
 class TestSubconfigPydanticTypeValidation(TestBase):
@@ -1626,7 +1517,6 @@ class TestSubconfigPydanticTypeValidation(TestBase):
             vc = self._oproj_tp_vllm_config()
             vc.parallel_config.pipeline_parallel_size = 1
             vc.model_config.hf_text_config = SimpleNamespace(model_type="glm5_next_text", linear_num_heads=64)
-            vc.model_config.hf_config = vc.model_config.hf_text_config
             return vc
 
         for size in (2, 4, 8):
@@ -1644,10 +1534,8 @@ class TestSubconfigPydanticTypeValidation(TestBase):
             FinegrainedTPConfig(qkv_iproj_tensor_parallel_size=2)._validate_preconditions(vc)
         vc = deployment()
         vc.model_config.hf_text_config.model_type = "other"
-        with self.assertRaisesRegex(ValueError, "supports GLM-5.3-Flash and Kimi-K3.1 only"):
+        with self.assertRaisesRegex(ValueError, "GLM-5.3-Flash only"):
             FinegrainedTPConfig(qkv_iproj_tensor_parallel_size=2)._validate_preconditions(vc)
-        for size in (0, 1):
-            FinegrainedTPConfig(qkv_iproj_tensor_parallel_size=size)._validate_preconditions(vc)
         with self.assertRaisesRegex(ValueError, "divide the KDA head count"):
             FinegrainedTPConfig(qkv_iproj_tensor_parallel_size=3)._validate_preconditions(deployment())
         vc = deployment()
@@ -1656,16 +1544,6 @@ class TestSubconfigPydanticTypeValidation(TestBase):
             FinegrainedTPConfig(qkv_iproj_tensor_parallel_size=4)._validate_preconditions(vc)
         with self.assertRaisesRegex(ValueError, "qkv_iproj_tensor_parallel_size must be non-negative"):
             FinegrainedTPConfig(qkv_iproj_tensor_parallel_size=-1)
-
-    def test_gproj_tp_rejects_models_without_gate_sharding(self):
-        vc = self._oproj_tp_vllm_config()
-        for model_type in ("glm5_next", "kimi_linear", "other"):
-            with self.subTest(model_type=model_type):
-                vc.model_config.hf_config = SimpleNamespace(model_type=model_type)
-                with self.assertRaisesRegex(ValueError, "supported only on Kimi K3.1 Pro"):
-                    FinegrainedTPConfig(gproj_tensor_parallel_size=2)._validate_preconditions(vc)
-                for size in (0, 1):
-                    FinegrainedTPConfig(gproj_tensor_parallel_size=size)._validate_preconditions(vc)
 
     def test_oproj_tp_rejects_pcp(self):
         config = FinegrainedTPConfig(oproj_tensor_parallel_size=2)
@@ -1709,6 +1587,10 @@ class TestSubconfigPydanticTypeValidation(TestBase):
         config._validate_preconditions(self._oproj_tp_vllm_config(max_num_seqs=300, num_speculative_tokens=1))
         self.assertEqual(config.oproj_tensor_parallel_size, 1)
         self.assertEqual(config.mlp_tensor_parallel_size, 1)
+
+    def test_eplb_config_int_field_lax(self):
+        cfg = EplbConfig(eplb_policy_type="2")
+        self.assertEqual(cfg.eplb_policy_type, 2)
 
 
 class TestUpstreamConfigCompatibility(TestBase):
@@ -1920,22 +1802,6 @@ class TestUpstreamConfigCompatibility(TestBase):
     @patch(
         "vllm_ascend.device.hardware_profile.get_current_hardware_profile",
         return_value=get_hardware_profile(AscendDeviceType.A5),
-    )
-    def test_mc2_hierarchy_comm_accepts_a5(self, _mock_profile):
-        vllm_config = SimpleNamespace(model_config=SimpleNamespace(get_num_experts=lambda: 512))
-
-        config = AscendConfig(
-            sparse_kv_offload_config=SimpleNamespace(enabled=False),
-            mc2_comm_alg="hierarchy",
-        )
-
-        config._validate_mc2_comm_alg(vllm_config)
-        self.assertEqual(config.enable_fused_mc2, 0)
-        self.assertEqual(config.get_mc2_comm_alg(), "hierarchy")
-
-    @patch(
-        "vllm_ascend.device.hardware_profile.get_current_hardware_profile",
-        return_value=get_hardware_profile(AscendDeviceType._310P),
     )
     def test_mc2_hierarchy_comm_rejects_unsupported_device(self, _mock_profile):
         config = AscendConfig(
@@ -2438,6 +2304,16 @@ class TestTopLevelSwitchTypeValidation(TestBase):
 
     @_clean_up
     @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
+    def test_eplb_string_false_survives_factory(self, mock_fix):
+        vc = VllmConfig()
+        vc.additional_config = {"eplb_config": {"dynamic_eplb": "false"}}
+
+        config = init_ascend_config(vc)
+
+        self.assertFalse(config.eplb_config.dynamic_eplb)
+
+    @_clean_up
+    @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
     def test_refresh_string_false_reuses_cached_config(self, mock_fix):
         vc = VllmConfig()
         vc.additional_config = {"refresh": "false"}
@@ -2643,6 +2519,7 @@ class TestKVPPConfig(TestBase):
         for section, field, value, message in restrictions:
             with self.subTest(field=field):
                 config = make_kvpp_config()
+                config.use_v2_model_runner = True
                 setattr(getattr(config, section) if section else config, field, value)
                 # Reach KVPP validation through the real platform entry point.
                 with self.assertRaisesRegex(ValueError, message):
@@ -2677,16 +2554,20 @@ class TestEngramSharedMemoryDefaults(TestBase):
             (1, 2, True),
             (2, 4, True),
         )
-        for dp, pcp, auto_shared in topologies:
-            for shared in (False, True):
-                with self.subTest(dp=dp, pcp=pcp, shared=shared):
-                    config = VllmConfig(device_config=DeviceConfig(device="cpu"))
-                    config.parallel_config.data_parallel_size = dp
-                    config.parallel_config.prefill_context_parallel_size = pcp
-                    config.engram_config = SimpleNamespace(cpu_offload=True, dp_shared_memory=shared)
-                    ascend_config = AscendConfig(sparse_kv_offload_config=SparseKVOffloadConfig())
-                    ascend_config.derive_and_validate(config)
-                    self.assertEqual(config.engram_config.dp_shared_memory, shared or auto_shared)
+        for use_v2 in (False, True):
+            for dp, pcp, auto_shared in topologies:
+                for shared in (False, True):
+                    with self.subTest(use_v2=use_v2, dp=dp, pcp=pcp, shared=shared):
+                        config = VllmConfig(device_config=DeviceConfig(device="cpu"))
+                        config.parallel_config.data_parallel_size = dp
+                        config.parallel_config.prefill_context_parallel_size = pcp
+                        config.engram_config = SimpleNamespace(cpu_offload=True, dp_shared_memory=shared)
+                        ascend_config = AscendConfig(sparse_kv_offload_config=SparseKVOffloadConfig())
+                        with patch.object(
+                            _VllmConfig, "use_v2_model_runner", new_callable=PropertyMock, return_value=use_v2
+                        ):
+                            ascend_config.derive_and_validate(config)
+                        self.assertEqual(config.engram_config.dp_shared_memory, shared or (use_v2 and auto_shared))
 
     def test_dp_shared_memory_not_set_when_cpu_offload_false(self):
         """dp_shared_memory requires cpu_offload=True (upstream constraint).
@@ -2701,17 +2582,22 @@ class TestEngramSharedMemoryDefaults(TestBase):
             (1, 2, True),
             (2, 4, True),
         )
-        for dp, pcp, _auto_shared in topologies:
-            for shared in (False, True):
-                with self.subTest(dp=dp, pcp=pcp, shared=shared):
-                    config = VllmConfig(device_config=DeviceConfig(device="cpu"))
-                    config.parallel_config.data_parallel_size = dp
-                    config.parallel_config.prefill_context_parallel_size = pcp
-                    config.engram_config = SimpleNamespace(cpu_offload=False, dp_shared_memory=shared)
-                    ascend_config = AscendConfig(sparse_kv_offload_config=SparseKVOffloadConfig())
-                    ascend_config.derive_and_validate(config)
-                    # dp_shared_memory must remain unchanged when cpu_offload=False.
-                    self.assertEqual(config.engram_config.dp_shared_memory, shared)
+        for use_v2 in (False, True):
+            for dp, pcp, _auto_shared in topologies:
+                for shared in (False, True):
+                    with self.subTest(use_v2=use_v2, dp=dp, pcp=pcp, shared=shared):
+                        config = VllmConfig(device_config=DeviceConfig(device="cpu"))
+                        config.parallel_config.data_parallel_size = dp
+                        config.parallel_config.prefill_context_parallel_size = pcp
+                        config.engram_config = SimpleNamespace(cpu_offload=False, dp_shared_memory=shared)
+                        ascend_config = AscendConfig(sparse_kv_offload_config=SparseKVOffloadConfig())
+                        with patch.object(
+                            _VllmConfig, "use_v2_model_runner", new_callable=PropertyMock, return_value=use_v2
+                        ):
+                            ascend_config.derive_and_validate(config)
+                        # dp_shared_memory must remain unchanged — never auto-enabled
+                        # when cpu_offload=False, regardless of DP/PCP/V2 topology.
+                        self.assertEqual(config.engram_config.dp_shared_memory, shared)
 
     def test_no_engram_config_is_preserved(self):
         config = VllmConfig(device_config=DeviceConfig(device="cpu"))

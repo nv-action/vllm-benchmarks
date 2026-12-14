@@ -49,8 +49,9 @@ def test_host_lookup_chunk_boundary_and_graph(width, mxfp8):
     device = torch.device("npu", torch.npu.current_device())
     owner = torch.nn.Module()
     codes = HostUvaBuffer((rows, width), method.weight_dtype, device, "codes", owner)
+    scales = None
     try:
-        scales = torch.empty((rows, width // 32), dtype=method.scale_dtype, device=device)
+        scales = HostUvaBuffer((rows, width // 32), method.scale_dtype, device, "scales", owner)
         selected = [0, 1, CHUNK_ROWS, CHUNK_ROWS + 1]
         values = torch.arange(4 * width).reshape(4, width).remainder(15).sub(7).to(method.weight_dtype)
         exponents = torch.arange(width // 32, dtype=torch.uint8).add(124).expand(4, -1).clone()
@@ -64,7 +65,7 @@ def test_host_lookup_chunk_boundary_and_graph(width, mxfp8):
             decoded[0, 0] = 0
         for index, row in enumerate(selected):
             codes.tensor[row].copy_(values[index])
-            scales[row].copy_(exponents[index] if mxfp8 else decoded[index])
+            scales.tensor[row].copy_(exponents[index] if mxfp8 else decoded[index])
         start = 37
         local_ids = torch.tensor([*selected, -1, rows])
         ids = (local_ids + start).to(device)
@@ -73,7 +74,7 @@ def test_host_lookup_chunk_boundary_and_graph(width, mxfp8):
         expected = torch.cat((expected, torch.zeros((2, width), dtype=torch.bfloat16)))
 
         def lookup():
-            lookup_quantized(codes.ptrs, scales, ids, output, start, start + rows, CHUNK_ROWS, is_mxfp8=mxfp8)
+            lookup_quantized(codes.ptrs, scales.ptrs, ids, output, start, start + rows, CHUNK_ROWS, is_mxfp8=mxfp8)
 
         lookup()
         torch.testing.assert_close(output.cpu(), expected, rtol=0, atol=0, equal_nan=True)
@@ -86,9 +87,11 @@ def test_host_lookup_chunk_boundary_and_graph(width, mxfp8):
         # Graphs retain device pointers into the host buffers.
         del graph
         empty = torch.empty((0, width), dtype=torch.bfloat16, device=device)
-        lookup_quantized(codes.ptrs, scales, ids[:0], empty, start, start + rows, CHUNK_ROWS, is_mxfp8=mxfp8)
+        lookup_quantized(codes.ptrs, scales.ptrs, ids[:0], empty, start, start + rows, CHUNK_ROWS, is_mxfp8=mxfp8)
     finally:
         torch.npu.synchronize()
+        if scales is not None:
+            scales.close()
         codes.close()
 
 
@@ -108,15 +111,16 @@ def test_host_lookup_dynamic_shapes_without_recompilation(mxfp8, id_dtype, monke
     device = torch.device("npu", torch.npu.current_device())
     owner = torch.nn.Module()
     codes = HostUvaBuffer((rows, width), method.weight_dtype, device, "codes", owner)
+    scales = None
     graph = None
     try:
-        scales = torch.empty((rows, width // 32), dtype=method.scale_dtype, device=device)
+        scales = HostUvaBuffer((rows, width // 32), method.scale_dtype, device, "scales", owner)
         values = torch.arange(rows * width).reshape(rows, width).remainder(15).sub(7).to(method.weight_dtype)
         codes.tensor.copy_(values)
-        scales.fill_(127 if mxfp8 else 1)
+        scales.tensor.fill_(127 if mxfp8 else 1)
         ids = torch.tensor([0], dtype=id_dtype, device=device)
         output = torch.empty((1, width), dtype=torch.bfloat16, device=device)
-        lookup_quantized(codes.ptrs, scales, ids, output, 0, rows, CHUNK_ROWS, is_mxfp8=mxfp8)
+        lookup_quantized(codes.ptrs, scales.ptrs, ids, output, 0, rows, CHUNK_ROWS, is_mxfp8=mxfp8)
         torch.npu.synchronize()
 
         def forbid_compile(*args, **kwargs):
@@ -132,14 +136,14 @@ def test_host_lookup_dynamic_shapes_without_recompilation(mxfp8, id_dtype, monke
             ids = backing[..., 1]
             ids.copy_(host_ids)
             output = torch.empty((*shape, width), dtype=torch.bfloat16, device=device)
-            lookup_quantized(codes.ptrs, scales, ids, output, start, start + rows, CHUNK_ROWS, is_mxfp8=mxfp8)
+            lookup_quantized(codes.ptrs, scales.ptrs, ids, output, start, start + rows, CHUNK_ROWS, is_mxfp8=mxfp8)
             owned = (host_ids >= start) & (host_ids < start + rows)
             expected = values.float()[(host_ids.long() - start).clamp(0, rows - 1)].bfloat16()
             expected = torch.where(owned.unsqueeze(-1), expected, 0)
             torch.testing.assert_close(output.cpu(), expected, rtol=0, atol=0)
         graph = torch.npu.NPUGraph()
         with torch.npu.graph(graph):
-            lookup_quantized(codes.ptrs, scales, ids, output, start, start + rows, CHUNK_ROWS, is_mxfp8=mxfp8)
+            lookup_quantized(codes.ptrs, scales.ptrs, ids, output, start, start + rows, CHUNK_ROWS, is_mxfp8=mxfp8)
         ids.fill_(start)
         graph.replay()
         torch.testing.assert_close(output.cpu(), values[0].float().bfloat16().expand_as(output.cpu()), rtol=0, atol=0)
@@ -147,6 +151,8 @@ def test_host_lookup_dynamic_shapes_without_recompilation(mxfp8, id_dtype, monke
         torch.npu.synchronize()
         if graph is not None:
             graph.reset()
+        if scales is not None:
+            scales.close()
         codes.close()
 
 
@@ -159,8 +165,6 @@ def test_host_lookup_dynamic_shapes_without_recompilation(mxfp8, id_dtype, monke
         "width",
         "ids_dtype",
         "pointer_dtype",
-        "scale_pointer_table",
-        "scale_dtype",
         "pointer_size",
         "pointer_layout",
         "device",
@@ -172,12 +176,12 @@ def test_host_lookup_dynamic_shapes_without_recompilation(mxfp8, id_dtype, monke
 )
 def test_host_lookup_rejects_unsupported_inputs(invalid):
     # Pointer values are deliberately not valid addresses: every case must be
-    # rejected from metadata before a kernel can dereference the code pointer table.
+    # rejected from metadata before a kernel can dereference either table.
     device = torch.device("npu", torch.npu.current_device())
     pointers = torch.zeros(1, dtype=torch.int64, device=device)
     args = dict(
         code_chunk_ptrs=pointers,
-        scales=torch.empty((32, 5), dtype=torch.float32, device=device),
+        scale_chunk_ptrs=pointers,
         embedding_ids=torch.zeros(2, dtype=torch.int64, device=device),
         output=torch.empty((2, 160), dtype=torch.bfloat16, device=device),
         shard_start=0,
@@ -196,11 +200,7 @@ def test_host_lookup_rejects_unsupported_inputs(invalid):
     elif invalid == "ids_dtype":
         args["embedding_ids"] = args["embedding_ids"].float()
     elif invalid == "pointer_dtype":
-        args["code_chunk_ptrs"] = pointers.int()
-    elif invalid == "scale_pointer_table":
-        args["scales"] = pointers
-    elif invalid == "scale_dtype":
-        args["scales"] = args["scales"].byte()
+        args["scale_chunk_ptrs"] = pointers.int()
     elif invalid == "pointer_size":
         args["code_chunk_ptrs"] = pointers[:0]
     elif invalid == "pointer_layout":

@@ -134,7 +134,6 @@ class GroupCoordinatorPatch(GroupCoordinator):
         self.use_cpu_custom_send_recv = False
         self.group_name = group_name
         self.group_ranks = group_ranks
-        self.dead_dp_ranks: set[int] = set()
 
         try:
             self._init_device_groups(create_cpu_group=True)
@@ -225,11 +224,7 @@ class GroupCoordinatorPatch(GroupCoordinator):
         self._release_hccl_resources()
 
         device_group = getattr(self, "device_group", None)
-        # ``backend`` is only set by __init__; a coordinator built without it
-        # (e.g. upstream unit tests that use ``GroupCoordinator.__new__``) must
-        # still be destroyable. Missing backend means "not hccl", so the device
-        # group is destroyed directly, same as upstream GroupCoordinator.
-        if device_group is not None and getattr(self, "backend", None) != "hccl":
+        if device_group is not None and self.backend != "hccl":
             torch.distributed.destroy_process_group(device_group)
         if hasattr(self, "device_group"):
             del self.device_group

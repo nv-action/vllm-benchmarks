@@ -25,14 +25,6 @@ on:
         type: string
         default: ''
         description: CONFIG_BASE_PATH used by the YAML loader inside the pod
-      run_on_recipe:
-        type: boolean
-        default: false
-      tests:
-        required: false
-        type: string
-        default: ''
-        description: pytest entry run in each pod instead of the generic multi-node runner
       test_frequency:
         required: false
         type: string
@@ -180,12 +172,12 @@ defaults:
 # only cancel in-progress runs of the same workflow
 # and ignore the lint / 8 cards test type
 concurrency:
-  group: ascend-nightly-${{ github.workflow_ref }}-${{ github.ref }}-${{ inputs.vllm_ascend_branch }}-${{ inputs.soc_version }}-${{ inputs.config_file_path }}${{ inputs.run_on_recipe && '-recipe' || '' }}${{ inputs.request_id && format('-{0}', inputs.request_id) || '' }}
+  group: ascend-nightly-${{ github.workflow_ref }}-${{ github.ref }}-${{ inputs.vllm_ascend_branch }}-${{ inputs.soc_version }}-${{ inputs.config_file_path }}${{ inputs.request_id && format('-{0}', inputs.request_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   e2e:
-    name: ${{ inputs.run_on_recipe && inputs.name || inputs.config_file_path }}
+    name: ${{ inputs.config_file_path }}
     # Stream logs enforces the test-run budget (120 min for scheduled runs,
     # 240 min or 1440 min with AOP for PR runs). The job timeout is the overall
     # budget and must also cover checkout, LWS creation, NPU queue wait and log
@@ -278,35 +270,14 @@ jobs:
           } >> $GITHUB_OUTPUT
 
       - name: Prepare scripts
-        id: prepare-scripts
         run: |
           install -D tests/e2e/common/multi_node/run.sh /root/.cache/tests/run.sh
           install -D tests/e2e/common/multi_node/download_archive.sh /root/.cache/tests/download_archive.sh
           install -D tests/e2e/nightly/scripts/bisect_args.sh /root/.cache/tests/bisect_args.sh
           install -D .github/workflows/scripts/collect_download.py /root/.cache/tests/collect_download.py
-          if ${{ startsWith(inputs.request_id, 'daily-') }} && bash .github/workflows/scripts/stage_ci_actions.sh; then
-            echo 'daily_issue_action_ready=true' >> "$GITHUB_OUTPUT" || true
-          fi
-
-      - name: Prepare PD Recipe
-        if: inputs.run_on_recipe
-        env:
-          CONFIG_FILE: ${{ inputs.config_file_path }}
-          SOURCE_CONFIG_DIR: ${{ inputs.config_base_path }}
-          CI_IMAGE: ${{ inputs.image }}
-        run: |
-          set -euo pipefail
-          recipe_dir="$LOG_PREFIX/recipe"
-          mkdir -p "$recipe_dir/external_dp"
-          python3 -c 'import regex, yaml' 2>/dev/null || python3 -m pip install -q regex pyyaml
-          echo "Recipe P/D commands will run in CI image: $CI_IMAGE"
-          python3 .github/workflows/scripts/nightly_recipe.py \
-            "$SOURCE_CONFIG_DIR/$CONFIG_FILE" "$recipe_dir/$CONFIG_FILE"
-          cp tests/e2e/common/multi_node/external_dp/{external_dp_config,runtime}.py "$recipe_dir/external_dp/"
 
       - name: Launch cluster
         env:
-          RUN_ON_RECIPE: ${{ inputs.run_on_recipe }}
           BISECT_GOOD_COMMIT: ${{ inputs.bisect_good_commit }}
           BISECT_BAD_COMMIT: ${{ inputs.bisect_bad_commit }}
           BISECT_FAIL_CONFIRM_RETRIES: ${{ inputs.bisect_fail_confirm_retries }}
@@ -317,31 +288,18 @@ jobs:
           BISECT_FORCE_INITIAL_BUILD: ${{ inputs.bisect_force_initial_build }}
           BISECT_CONFIG_BASE_PATH: ${{ inputs.bisect_config_base_path }}
           OPENLIBING_SECRET: ${{ secrets.OPENLIBING_SECRET }}
-          REQUESTED_PATHS: ${{ inputs.download_path }}
+          DOWNLOAD_SPEC: ${{ inputs.download_path }}
         run: |
           set -euo pipefail
 
           size="${{ inputs.size }}"
-          DOWNLOAD_SPEC="$REQUESTED_PATHS"
-          DEFAULT_DOWNLOAD_PATHS=$(python3 .github/workflows/scripts/collect_download.py "" \
-            --defaults-file .github/workflows/configs/log_download_defaults.json --print-defaults)
-          python3 .github/workflows/scripts/collect_download.py "$DOWNLOAD_SPEC" \
-            --defaults-json "$DEFAULT_DOWNLOAD_PATHS" --list --node-count "$size" > /dev/null
-          echo "DOWNLOAD_SPEC=$DOWNLOAD_SPEC" >> "$GITHUB_ENV"
-          echo "DEFAULT_DOWNLOAD_PATHS=$DEFAULT_DOWNLOAD_PATHS" >> "$GITHUB_ENV"
+          if [ -n "$DOWNLOAD_SPEC" ]; then
+            python3 .github/workflows/scripts/collect_download.py "$DOWNLOAD_SPEC" --list --node-count "$size" > /dev/null
+          fi
           replicas="${{ inputs.replicas }}"
           image="${{ inputs.image }}"
           config_file_path="${{ inputs.config_file_path }}"
           config_base_path="${{ inputs.config_base_path }}"
-          recipe_configmap=""
-          if [[ "$RUN_ON_RECIPE" == "true" ]]; then
-              config_base_path="$LOG_PREFIX/recipe"
-              config_file_path="$config_base_path/$config_file_path"
-              recipe_configmap="$LWS_NAME-recipe"
-              echo "Preparing multi-node launch path: Recipe (config=$config_file_path, ConfigMap=$recipe_configmap)"
-          else
-              echo "Preparing multi-node launch path: SIT (config=$config_base_path/$config_file_path)"
-          fi
           fail_tag="FAIL_TAG_${{ inputs.config_file_path }}"
           is_pr_test="${{ inputs.request_id != '' }}"
           # All multi-node LWS pods are queued by the unified FIFO scheduler.
@@ -370,14 +328,11 @@ jobs:
             -D lws_name="$LWS_NAME" \
             -D log_prefix="$LOG_PREFIX" \
             -D download_spec="$DOWNLOAD_SPEC" \
-            -D default_download_paths="$DEFAULT_DOWNLOAD_PATHS" \
             -D size="$size" \
             -D replicas="$replicas" \
             -D image="$image" \
             -D config_file_path="$config_file_path" \
             -D config_base_path="$config_base_path" \
-            -D recipe_configmap="$recipe_configmap" \
-            -D tests="${{ inputs.tests }}" \
             -D npu_per_node="$npu_per_node" \
             -D fail_tag="$fail_tag" \
             -D is_pr_test="$is_pr_test" \
@@ -407,24 +362,6 @@ jobs:
             -D bisect_force_initial_build="$BISECT_FORCE_INITIAL_BUILD" \
             -D bisect_config_base_path="$BISECT_CONFIG_BASE_PATH" \
             --outfile lws.yaml
-
-          if [[ -n "$recipe_configmap" ]]; then
-              # Pin the rendered config and bootstrap scripts together for both Pods.
-              # Keep the ConfigMap in the LWS manifest for the existing cleanup step.
-              {
-                  kubectl -n "$NAMESPACE" create configmap "$recipe_configmap" --dry-run=client -o yaml \
-                    --from-file="case.yaml=$config_file_path" \
-                    --from-file="$config_base_path/external_dp/external_dp_config.py" \
-                    --from-file="$config_base_path/external_dp/runtime.py" \
-                    --from-file=tests/e2e/common/multi_node/run.sh \
-                    --from-file=tests/e2e/common/multi_node/download_archive.sh \
-                    --from-file=tests/e2e/nightly/scripts/bisect_args.sh \
-                    --from-file=.github/workflows/scripts/collect_download.py
-                  printf '\n---\n'
-                  cat lws.yaml
-              } > lws-with-recipe.yaml
-              mv lws-with-recipe.yaml lws.yaml
-          fi
 
           python3 -m tools.profiling.capture initialize --root "$LOG_PREFIX/profile_artifact"
           kubectl apply -f ./lws.yaml
@@ -650,18 +587,15 @@ jobs:
 
       - name: Dispatch Daily Issue update
         id: daily-report
-        if: >-
-          ${{ !cancelled() && steps.prepare-scripts.outputs.daily_issue_action_ready == 'true' &&
-              steps.stream_logs.outcome == 'failure' }}
-        continue-on-error: true
-        uses: ./../../_temp/ci-workflow/.github/actions/dispatch-daily-issue
+        if: ${{ !cancelled() && startsWith(inputs.request_id, 'daily-') && steps.stream_logs.outcome == 'failure' }}
+        uses: ./.github/actions/dispatch-daily-issue
         with:
           github-token: ${{ secrets.PAT_TOKEN }}
           request-id: ${{ inputs.request_id }}
           case-name: ${{ inputs.name }}
 
       - name: Update good_table.csv on success
-        if: ${{ steps.stream_logs.outcome == 'success' && inputs.request_id == '' && !inputs.run_on_recipe }}
+        if: ${{ steps.stream_logs.outcome == 'success' && inputs.request_id == '' }}
         env:
           TEST_NAME: ${{ inputs.name || inputs.config_file_path }}
           TEST_PATH: ${{ inputs.config_file_path }}
@@ -776,11 +710,12 @@ jobs:
 
       - name: Post process
         if: always()
+        env:
+          DOWNLOAD_PATH: ${{ inputs.download_path }}
         run: |
-          DOWNLOAD_PATH="${DOWNLOAD_SPEC:-}"
           # Archive once after the test finishes, before deleting running pods.
           # The exit trap covers pods that exit earlier.
-          if [ -n "$DOWNLOAD_PATH" ] || [ "${DEFAULT_DOWNLOAD_PATHS:-[]}" != "[]" ]; then
+          if [ -n "$DOWNLOAD_PATH" ]; then
             while IFS=$'\t' read -r node requested_path; do
               index="${node#node}"
               if [ "$index" -eq 0 ]; then
@@ -796,8 +731,7 @@ jobs:
                 echo "::warning::Could not archive $requested_path from $pod before deletion"
               fi
             done < <(python3 .github/workflows/scripts/collect_download.py \
-              "$DOWNLOAD_PATH" --defaults-json "${DEFAULT_DOWNLOAD_PATHS:-[]}" \
-              --list --node-count ${{ inputs.size }})
+              "$DOWNLOAD_PATH" --list --node-count ${{ inputs.size }})
           fi
 
           echo "Current pod status:"
@@ -828,23 +762,19 @@ jobs:
           done
 
       - name: Collect requested paths from test pods
-        if: always()
+        if: ${{ always() && inputs.download_path != '' }}
         id: collect_download
         continue-on-error: true
         env:
+          DOWNLOAD_PATH: ${{ inputs.download_path }}
           ARTIFACT_LABEL: ${{ inputs.vllm_ascend_branch }}-${{ inputs.name || inputs.config_file_path }}
         run: |
-          set -e
-          [ -n "${DOWNLOAD_SPEC:-}" ] || [ "${DEFAULT_DOWNLOAD_PATHS:-[]}" != "[]" ] || exit 0
-          python3 .github/workflows/scripts/collect_download.py "${DOWNLOAD_SPEC:-}" \
-            --defaults-json "${DEFAULT_DOWNLOAD_PATHS:-[]}" \
-            --list --node-count ${{ inputs.size }} > /tmp/download-paths.tsv
+          python3 .github/workflows/scripts/collect_download.py "$DOWNLOAD_PATH" --list --node-count ${{ inputs.size }} > /tmp/download-paths.tsv
           mkdir -p /tmp/download-artifact
           for attempt in $(seq 1 12); do
             pending=0
             while IFS=$'\t' read -r NODE REQUESTED_PATH; do
               [ -f "${LOG_PREFIX}/${NODE}_download.tar.gz" ] && continue
-              [ -f "${LOG_PREFIX}/${NODE}_download.empty" ] && continue
               index="${NODE#node}"
               if [ "$index" -eq 0 ]; then
                 pod="${LWS_NAME}-0"
@@ -861,33 +791,25 @@ jobs:
             sleep 5
           done
           copied=0
-          missing=0
           while IFS=$'\t' read -r NODE REQUESTED_PATH; do
             source_archive="${LOG_PREFIX}/${NODE}_download.tar.gz"
             if [ -f "$source_archive" ]; then
               cp "$source_archive" "/tmp/download-artifact/${NODE}.tar.gz"
               echo "Collected ${NODE}: ${REQUESTED_PATH} -> ${NODE}.tar.gz ($(wc -c < "$source_archive") bytes)"
               copied=$((copied + 1))
-            elif [ -f "${LOG_PREFIX}/${NODE}_download.empty" ]; then
-              echo "No configured paths existed on ${NODE}; skipping its archive"
             else
               echo "::warning::No archive from ${NODE} for ${REQUESTED_PATH}"
-              missing=$((missing + 1))
             fi
           done < /tmp/download-paths.tsv
           if [ "$copied" -eq 0 ]; then
-            if [ "$missing" -gt 0 ]; then
-              echo "::warning::No requested paths were archived by test pods"
-              exit 1
-            fi
-            echo "No configured paths existed on the test pods"
-            exit 0
+            echo "::warning::No requested paths were archived by test pods"
+            exit 1
           fi
           safe_label=$(printf '%s' "$ARTIFACT_LABEL" | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-100)
           echo "name=nightly-download-${safe_label}" >> "$GITHUB_OUTPUT"
 
       - name: Upload requested paths
-        if: ${{ always() && steps.collect_download.outputs.name != '' }}
+        if: ${{ always() && steps.collect_download.outcome == 'success' }}
         id: upload_download
         continue-on-error: true
         uses: actions/upload-artifact@v7
