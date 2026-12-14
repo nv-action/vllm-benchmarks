@@ -253,6 +253,8 @@ jobs:
             docker run --rm --network none --platform "linux/${arch}" \
               -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace \
               "${IMAGE_REPOSITORY}@${arch_digest}" bash -euo pipefail -c '
+                gh --version
+                python3 -c "import yaml, regex; from obs import ObsClient; print(ObsClient.__name__)"
                 git config --global --add safe.directory /workspace
                 git ls-files -s -- csrc setup.py CMakeLists.txt cmake > /tmp/csrc-manifest
                 tar --zstd -cf /tmp/cache.tar.zst -C /tmp csrc-manifest
