@@ -42,7 +42,7 @@ jobs:
       matrix:
         include:
           - {runner: linux-amd64-cpu-2-hk, arch: x86_64}
-          - {runner: linux-aarch64-cpu-2, arch: aarch64}
+          - {runner: linux-aarch64-cpu-4, arch: aarch64}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     container:
