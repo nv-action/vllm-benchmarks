@@ -42,8 +42,6 @@ Tests are run against both the community vLLM version and the latest release.
 
 Trigger specific nightly test cases on A2 and A3. Supports only PR comments. Test case names correspond to the `test_config.name` entries defined in `schedule_nightly_test_a2.yaml` and `schedule_nightly_test_a3.yaml`.
 
-> **Merge blocking:** a PR-triggered `/nightly` run is a pre-merge validation. A non-presmoke run that concludes `failure`, `cancelled`, `timed_out`, or `startup_failure` sets the `nightly-failure` label, and `ci-gate` blocks merging until the latest run of every triggered workflow succeeds. `/nightly --presmoke` runs do not affect the label, and `/weekly` is not part of this gate. See [Merge Blocking](../developer_guide/contribution/nightly_ci_test.md#merge-blocking).
-
 **Usage:**
 
 | Syntax | Scope |
@@ -313,14 +311,15 @@ Force-cancel all workflow runs on the current PR commit. This cancels runs direc
 
 ### `/ai-review` family
 
-An allowlisted operator starts AI review by applying the `ai-review` label.
-The PR author or a listed operator can then request another round. See [AI Code Review](ai-review.md).
+Trigger and manage the AI review agent on a pull request. An allowlisted
+maintainer starts review by applying `ai-review`; the PR author does not
+need to be allowlisted. See [AI Code Review](ai-review.md).
 
 | Command | Effect |
 |---|---|
 | `/ai-review explanation` | Request one review of the latest code, using the supplied explanation and existing findings |
-| `/ai-review-waive F003 reason` or `/ai-review-waive all reason` | Waive the selected open findings for the reviewed commit, update their inline annotations and recalculate the result without calling the model (allowlisted operators only) |
-| `/ai-review-stop` | Stop review and remove the review labels; reapply `ai-review` to restart (allowlisted operators only) |
+| `/ai-review-waive F003 reason` or `/ai-review-waive all reason` | Waive the selected open findings for the reviewed commit, update their inline annotations and recalculate the result without calling the model (maintainer only) |
+| `/ai-review-stop` | Stop review and remove the review labels; reapply `ai-review` to restart (maintainer only) |
 
 Use new top-level PR comments; inline replies do not trigger these commands.
 The bot appends feedback and the Actions link directly to your command
@@ -365,8 +364,8 @@ use the general dispatcher flow:
 | `/revert` | PR author, or users with triage+ permission on the repository |
 | `/nightly` | Users with triage+ permission on the repository only |
 | `/download` | Users with triage+ permission on the repository only |
-| `/ai-review` | PR author or allowlisted operators, while `ai-review` is enabled |
-| `/ai-review-waive` | Allowlisted operators |
-| `/ai-review-stop` | Allowlisted operators |
+| `/ai-review` | PR author or users with write permission, while `ai-review` is enabled |
+| `/ai-review-waive` | Users with write permission on the repository |
+| `/ai-review-stop` | Users with write permission on the repository |
 
-Commands that require a repository role verify it via the GitHub API (`repos/{owner}/{repo}/collaborators/{user}/permission`).
+Permission is verified via the GitHub API (`repos/{owner}/{repo}/collaborators/{user}/permission`).

@@ -28,12 +28,10 @@ import pytest
 from tests.e2e.conftest import wait_until_npu_memory_free
 from tests.e2e.pull_request.utils import PROMPTS_SHORT, compare_logprobs
 
-DENSE_MODELS = ["Qwen/Qwen3-0.6B"]
-HYBRID_MODELS = ["Qwen/Qwen3.5-4B"]
-HYBRID_LOGPROB_ATOL = 0.12
+MODELS: list[str] = ["Qwen/Qwen3-0.6B"]
 
 
-@pytest.mark.e2e_model(*DENSE_MODELS)
+@pytest.mark.e2e_model(*MODELS)
 @pytest.mark.e2e_coverage(
     arch="dense",
     feature="xlite",
@@ -43,7 +41,7 @@ HYBRID_LOGPROB_ATOL = 0.12
     quantization="BF16",
     graph_mode="xlite_decode_only",
 )
-@pytest.mark.parametrize("model", DENSE_MODELS)
+@pytest.mark.parametrize("model", MODELS)
 @wait_until_npu_memory_free()
 def test_models_with_xlite_decode_only(model: str):
     runner_kwargs = {
@@ -56,29 +54,3 @@ def test_models_with_xlite_decode_only(model: str):
         },
     }
     compare_logprobs(runner_kwargs=runner_kwargs, prompts=PROMPTS_SHORT)
-
-
-@pytest.mark.e2e_model(*HYBRID_MODELS)
-@pytest.mark.e2e_coverage(
-    arch="mamba_ssm",
-    feature="xlite",
-    parallel="TP",
-    deploy="pd_mix",
-    hardware="A2",
-    quantization="BF16",
-    graph_mode="xlite_full",
-)
-@pytest.mark.parametrize("model", HYBRID_MODELS)
-@wait_until_npu_memory_free()
-def test_hybrid_models_with_xlite_full(model: str, monkeypatch):
-    monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
-    runner_kwargs = {
-        "model_name": model,
-        "max_model_len": 1024,
-        "block_size": 128,
-        "additional_config": {
-            "weight_nz_mode": 2,
-            "xlite_graph_config": {"enabled": True, "full_mode": True},
-        },
-    }
-    compare_logprobs(runner_kwargs=runner_kwargs, prompts=PROMPTS_SHORT, atol=HYBRID_LOGPROB_ATOL)

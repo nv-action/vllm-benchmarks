@@ -31,7 +31,7 @@ from vllm.v1.utils import record_function_or_nullcontext
 
 from vllm_ascend.ascend_config import DyntraLBConfig
 from vllm_ascend.core.scheduler_output import make_cached_request_data
-from vllm_ascend.utils import scheduler_collects_stats, vllm_version_is
+from vllm_ascend.utils import vllm_version_is
 
 if not vllm_version_is("0.34.0"):
     from vllm.v1.core.sched.output import IterationDetails
@@ -144,7 +144,6 @@ class DyntraLBPolicyMixin(_SchedulerBase):
         self.modifications: dict | None = None
         self.lb_freeze: bool = False
         self._lb_paused_req_ids: set[str] = set()
-        self._pending_lb_paused_req_ids: set[str] = set()
         self._lb_kv_prefetch_enabled: bool = False
         self._lb_admission_candidates: list[Request] = []
         self._lb_admit_req_ids: set[str] | None = None
@@ -325,7 +324,7 @@ class DyntraLBPolicyMixin(_SchedulerBase):
             )
             blocks = self.kv_cache_manager.create_kv_cache_blocks(computed)
             num_local = max(per_group_hits)
-            if scheduler_collects_stats(self.kv_cache_manager):
+            if self.kv_cache_manager.log_stats:
                 assert self.kv_cache_manager.prefix_cache_stats is not None
                 self.kv_cache_manager.prefix_cache_stats.record(
                     num_tokens=request.num_tokens,
@@ -357,7 +356,6 @@ class DyntraLBPolicyMixin(_SchedulerBase):
         drop_stale_output: bool = False,
     ) -> None:
         self._lb_paused_req_ids.discard(request.request_id)
-        self._pending_lb_paused_req_ids.discard(request.request_id)
         if hasattr(request, "num_stale_output_tokens"):
             super()._preempt_request(
                 request,
@@ -378,10 +376,9 @@ class DyntraLBPolicyMixin(_SchedulerBase):
         assert request.status == RequestStatus.RUNNING, "Only running requests can be lb-paused"
         request.status = RequestStatus.PREEMPTED
         self._lb_paused_req_ids.add(request.request_id)
-        self._pending_lb_paused_req_ids.add(request.request_id)
         if self._enable_diagnostics:
             logger.info("DYNTRA_LB_PAUSE request_id=%s", request.request_id)
-        if scheduler_collects_stats(self):
+        if self.log_stats:
             request.record_event(EngineCoreEventType.PREEMPTED, timestamp)
         self.kv_holding_waiting.prepend_request(request)
 
@@ -392,16 +389,6 @@ class DyntraLBPolicyMixin(_SchedulerBase):
         super()._update_after_schedule(scheduler_output)
         for req_id in scheduler_output.num_scheduled_tokens:
             self._lb_paused_req_ids.discard(req_id)
-        if self._pending_lb_paused_req_ids:
-            # Evict worker-side RequestState slots for LB-paused requests after
-            # KV/EC connector metadata has been built so physical KV blocks stay
-            # retained while replacement requests can claim slots. Assign a new
-            # set rather than mutating in place so connector metadata holding a
-            # reference to preempted_req_ids stays untouched.
-            scheduler_output.preempted_req_ids = (
-                set(scheduler_output.preempted_req_ids or ()) | self._pending_lb_paused_req_ids
-            )
-            self._pending_lb_paused_req_ids = set()
 
     def _free_request(
         self,
@@ -409,7 +396,6 @@ class DyntraLBPolicyMixin(_SchedulerBase):
         delay_free_blocks: bool = False,
     ) -> dict[str, Any] | None | tuple[dict[str, Any] | None, dict[str, Any] | None]:
         self._lb_paused_req_ids.discard(request.request_id)
-        self._pending_lb_paused_req_ids.discard(request.request_id)
         return super()._free_request(request, delay_free_blocks)
 
 
@@ -436,7 +422,7 @@ class DyntraLBScheduler(DyntraLBPolicyMixin, Scheduler):
 
         iteration_details = None
         if not vllm_version_is("0.34.0") and (
-            (scheduler_collects_stats(self) and self.observability_config.enable_logging_iteration_details)
+            (self.log_stats and self.observability_config.enable_logging_iteration_details)
             or self.vllm_config.profiler_config.profiler is not None
         ):
             iteration_details = IterationDetails()
@@ -480,15 +466,16 @@ class DyntraLBScheduler(DyntraLBPolicyMixin, Scheduler):
 
             if (
                 request.num_output_placeholders > 0
-                # Exclude placeholders and count the output guaranteed by in-flight
-                # steps. v0.34.0 assumes one; main supports configurable async depth.
-                and request.num_computed_tokens
-                + (2 if vllm_version_is("0.34.0") else 1 + self._min_in_flight_output_tokens(request))
-                - request.num_output_placeholders
+                # This is (num_computed_tokens + 1) - (num_output_placeholders - 1).
+                # Since output placeholders are also included in the computed tokens
+                # count, we subtract (num_output_placeholders - 1) to remove any draft
+                # tokens, so that we can be sure no further steps are needed even if
+                # they are all rejected.
+                and request.num_computed_tokens + 2 - request.num_output_placeholders
                 >= request.num_prompt_tokens + request.max_tokens
             ):
                 # Async scheduling: Avoid scheduling an extra step when we are sure that
-                # the in-flight steps reach request.max_tokens. We don't schedule
+                # the previous step has reached request.max_tokens. We don't schedule
                 # partial draft tokens since this prevents uniform decode optimizations.
                 req_index += 1
                 continue
@@ -547,14 +534,11 @@ class DyntraLBScheduler(DyntraLBPolicyMixin, Scheduler):
                     request.num_computed_tokens,
                     num_new_tokens,
                     encoder_compute_budget,
-                    shift_computed_tokens=self.num_prefill_lookahead,
+                    shift_computed_tokens=1 if self.use_eagle else 0,
                 )
 
             if self.need_mamba_block_aligned_split:
                 num_new_tokens = self._mamba_block_aligned_split(request, num_new_tokens)
-
-            # A partial prefill must leave enough known tokens for all draft modules.
-            num_new_tokens = self._reserve_prefill_lookahead(request, request.num_computed_tokens, num_new_tokens)
 
             if num_new_tokens == 0:
                 # The request cannot be scheduled because one of the following
@@ -685,13 +669,12 @@ class DyntraLBScheduler(DyntraLBPolicyMixin, Scheduler):
                     duplicate_encoder_inputs,
                 )
 
-        # Record the LoRAs of all running requests, including those not
-        # scheduled in this step, which can join a later batch.
+        # Record the LoRAs in scheduled_running_reqs
         scheduled_loras: set[int] = set()
         if self.lora_config:
             scheduled_loras = set(
                 req.lora_request.lora_int_id
-                for req in self.running
+                for req in scheduled_running_reqs
                 if req.lora_request and req.lora_request.lora_int_id > 0
             )
             assert len(scheduled_loras) <= self.lora_config.max_loras
@@ -943,21 +926,20 @@ class DyntraLBScheduler(DyntraLBPolicyMixin, Scheduler):
                             num_computed_tokens,
                             num_new_tokens,
                             encoder_compute_budget,
-                            shift_computed_tokens=self.num_prefill_lookahead,
+                            shift_computed_tokens=1 if self.use_eagle else 0,
                         )
                         if num_new_tokens == 0:
                             # The request cannot be scheduled.
                             break
 
-                    if self.need_mamba_block_aligned_split:
-                        num_new_tokens = self._mamba_block_aligned_split(
-                            request,
-                            num_new_tokens,
-                            num_new_local_computed_tokens,
-                            num_external_computed_tokens,
-                        )
-
-                    num_new_tokens = self._reserve_prefill_lookahead(request, num_computed_tokens, num_new_tokens)
+                # Skip block alignment when setting up async receive (no local work).
+                if self.need_mamba_block_aligned_split and not load_kv_async:
+                    num_new_tokens = self._mamba_block_aligned_split(
+                        request,
+                        num_new_tokens,
+                        num_new_local_computed_tokens,
+                        num_external_computed_tokens,
+                    )
                     if num_new_tokens == 0:
                         break
 
@@ -1060,7 +1042,7 @@ class DyntraLBScheduler(DyntraLBPolicyMixin, Scheduler):
                 if num_external_computed_tokens > 0:
                     # load_kv_async is False here
                     has_sync_kv_loads = True
-                if scheduler_collects_stats(self):
+                if self.log_stats:
                     request.record_event(EngineCoreEventType.SCHEDULED, scheduled_timestamp)
                 if request.status == RequestStatus.WAITING:
                     scheduled_new_reqs.append(request)
@@ -1186,7 +1168,7 @@ class DyntraLBScheduler(DyntraLBPolicyMixin, Scheduler):
 
         if vllm_version_is("0.34.0"):
             scheduled_encoder_input_stats = None
-            if scheduler_collects_stats(self) and self.observability_config.enable_logging_iteration_details:
+            if self.log_stats and self.observability_config.enable_logging_iteration_details:
                 scheduled_encoder_input_stats = self._make_scheduled_encoder_input_stats(scheduled_encoder_inputs)
             schedule_metadata["scheduled_encoder_input_stats"] = scheduled_encoder_input_stats
 

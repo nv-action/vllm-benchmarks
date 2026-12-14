@@ -133,7 +133,10 @@
 ```python
 import torch
 
-from vllm_ascend.ops.triton.apply_grammar_bitmask import apply_grammar_bitmask_npu
+from vllm.triton_utils import triton
+from vllm_ascend.ops.triton.apply_grammar_bitmask import (
+    _apply_grammar_bitmask_kernel,
+)
 
 device = torch.device("npu:0")
 
@@ -174,7 +177,12 @@ bitmask = torch.full(
     device=device,
 )
 
-apply_grammar_bitmask_npu(
+grid = (
+    rows,
+    triton.cdiv(vocab_size, block_size),
+)
+
+_apply_grammar_bitmask_kernel[grid](
     logits,
     logits.stride(0),
     logits_indices,

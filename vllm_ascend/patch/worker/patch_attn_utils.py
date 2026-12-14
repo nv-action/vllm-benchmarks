@@ -13,7 +13,6 @@ from vllm_ascend.patch.worker.patch_bind_kv_cache import (
     bind_kv_cache,
     bind_kv_cache_to_layers,
 )
-from vllm_ascend.utils import vllm_version_is
 from vllm_ascend.worker.utils import prepare_ascend_kernel_block_sizes
 from vllm_ascend.worker.v2.attn_utils import (
     allocate_kv_cache_main,
@@ -108,12 +107,7 @@ vllm.v1.worker.gpu.attn_utils.bind_kv_cache_to_layers = bind_kv_cache_to_layers
 v1_worker_utils.bind_kv_cache = bind_kv_cache
 v1_worker_utils.bind_kv_cache_to_layers = bind_kv_cache_to_layers
 
-if vllm_version_is("0.34.0"):
-    vllm.v1.worker.gpu.model_runner.get_kv_cache_spec = get_kv_cache_spec
-else:
-    from vllm_ascend.worker.v2.attn_utils import get_kv_cache_layer_configs
-
-    vllm.v1.worker.gpu.model_runner.get_kv_cache_layer_configs = get_kv_cache_layer_configs
+vllm.v1.worker.gpu.model_runner.get_kv_cache_spec = get_kv_cache_spec
 
 
 if hasattr(v1_worker_utils.AttentionGroup, "_with_kernel_block_table"):
@@ -125,10 +119,7 @@ if hasattr(v1_worker_utils.AttentionGroup, "_with_kernel_block_table"):
         ubatch_idx: int = 0,
     ) -> CommonAttentionMetadata:
         # 310P supplies kernel block IDs to the metadata builder already.
-        if (
-            self.kernel_block_size is not None
-            and getattr(self.get_metadata_builder(ubatch_idx), "block_table_is_kernel_granular", False) is True
-        ):
+        if getattr(self, "block_table_is_kernel_granular", False):
             return common_attn_metadata
         return _original_with_kernel_block_table(self, common_attn_metadata, ubatch_idx)
 

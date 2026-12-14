@@ -4,11 +4,12 @@
 import pytest
 import torch
 import torch_npu  # noqa: F401
+from vllm.triton_utils import triton
 
 from vllm_ascend.device.device_config import get_ascend_device_type
 from vllm_ascend.device.hardware import AscendDeviceType
 from vllm_ascend.ops.triton.apply_grammar_bitmask import (
-    apply_grammar_bitmask_npu,
+    _apply_grammar_bitmask_kernel,
 )
 
 ROWS = 64
@@ -103,7 +104,11 @@ def test_apply_grammar_bitmask_business_shape():
     cu_num_logits_npu = cu_num_logits.to(device)
     bitmask_npu = bitmask.to(device)
 
-    apply_grammar_bitmask_npu(
+    grid = (
+        ROWS,
+        triton.cdiv(VOCAB_SIZE, BLOCK_SIZE),
+    )
+    _apply_grammar_bitmask_kernel[grid](
         actual,
         actual.stride(0),
         mapping_npu,

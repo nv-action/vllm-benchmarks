@@ -60,11 +60,7 @@ def vision_info():
         vision_min_pixels=147456,
         vision_max_wh_ratio=8,
     )
-    mm_config = MultiModalConfig()
-    ctx = SimpleNamespace(
-        get_hf_config=lambda *args, **kwargs: config,
-        get_mm_config=lambda: mm_config,
-    )
+    ctx = SimpleNamespace(get_hf_config=lambda *args, **kwargs: config)
     return prep.DeepseekV4VLProcessingInfo(ctx)
 
 

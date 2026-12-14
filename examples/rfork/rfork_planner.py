@@ -434,11 +434,9 @@ def _parse_int(value: str, key: str, *, minimum: int = 0) -> int:
     try:
         parsed = int(value)
     except ValueError as exc:
-        # Do not echo the raw header value back to the caller: it is
-        # client-controlled and would leak into the HTTP response.
-        raise HeaderError(f"invalid integer header {key}") from exc
+        raise HeaderError(f"invalid integer header {key}: {value}") from exc
     if parsed < minimum:
-        raise HeaderError(f"header {key} must be >= {minimum}")
+        raise HeaderError(f"header {key} must be >= {minimum}, got {parsed}")
     return parsed
 
 

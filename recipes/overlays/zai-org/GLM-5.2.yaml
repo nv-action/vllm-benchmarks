@@ -29,7 +29,6 @@ strategy_min_gpus:
     pd_cluster: 64
 variants:
   ascend_w8a8c8:
-    hub: modelscope
     model_id: Eco-Tech/GLM-5.2-w8a8c8
     label: W8A8C8
     precision: int8
