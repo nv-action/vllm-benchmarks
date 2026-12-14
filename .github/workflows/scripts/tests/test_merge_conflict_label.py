@@ -3,6 +3,7 @@
 """Regression tests for the merge conflict workflow."""
 
 import urllib.error
+from collections import Counter
 from unittest.mock import Mock
 
 import merge_conflict_label as bot
@@ -52,9 +53,9 @@ def api(monkeypatch):
         (True, False, []),
     ],
 )
-def test_pr_update_only_checks_itself(api, monkeypatch, tmp_path, mergeable, labeled, expected):
+def test_pr_update_only_checks_itself(api, monkeypatch, tmp_path, capsys, mergeable, labeled, expected):
     event = tmp_path / "event.json"
-    event.write_text('{"number": 42}')
+    event.write_text('{"number": 42, "action": "synchronize"}')
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request_target")
     api.return_value = {
@@ -67,6 +68,11 @@ def test_pr_update_only_checks_itself(api, monkeypatch, tmp_path, mergeable, lab
     assert [c.args for c in api.call_args_list[1:]] == [
         (method, f"repos/o/r/issues/42/{path}", *body) for method, path, *body in expected
     ]
+    log = capsys.readouterr().out
+    assert "pull_request_target.synchronize: checking o/r PR #42" in log
+    if not expected:
+        assert "No change needed" in log
+        assert "scanned=1, added=0, removed=0, unknown=0" in log
 
 
 def test_unknown_does_not_block_later_pages_or_clear_existing_label(api, capsys):
@@ -86,10 +92,13 @@ def test_unknown_does_not_block_later_pages_or_clear_existing_label(api, capsys)
     ]
     assert calls[3] == ("DELETE", "repos/o/r/issues/3/labels/merge-conflicts")
     assert [c[2]["variables"] for c in calls[4:]] == [{"ids": ["PR_1"]}] * len(bot.RETRY_DELAYS)
-    assert "::warning::" in capsys.readouterr().out
+    log = capsys.readouterr().out
+    assert "Page 1: 2 PRs, mergeable=1, conflicting=0, unknown=1" in log
+    assert "Page 2:" in log and "::warning::" in log
+    assert "scanned=3, added=0, removed=1, unknown=1" in log
 
 
-def test_recheck_discards_stale_add_and_remove_and_retries_new_unknown(api):
+def test_recheck_discards_stale_add_and_remove_and_retries_new_unknown(api, capsys):
     api.side_effect = [
         page([snapshot(1, "CONFLICTING"), snapshot(2, "MERGEABLE", True), snapshot(3, "CONFLICTING")]),
         {"state": "open", "mergeable": True, "labels": []},  # Rebased during the scan.
@@ -103,12 +112,15 @@ def test_recheck_discards_stale_add_and_remove_and_retries_new_unknown(api):
     bot.main()
     writes = [c.args[:2] for c in api.call_args_list if c.args[0] != "GET" and c.args[1] != "graphql"]
     assert writes == [("POST", "repos/o/r/issues/3/labels"), ("POST", "repos/o/r/issues/3/comments")]
+    assert "scanned=3, added=1, removed=0, unknown=0" in capsys.readouterr().out
 
 
 def test_concurrent_remove_does_not_hide_other_api_failures(api):
     pr = {"state": "open", "mergeable": True, "labels": [{"name": bot.LABEL}]}
     api.side_effect = [pr, urllib.error.HTTPError("", 404, "Already removed", {}, None)]
-    bot.reconcile("o/r", 1)
+    changes = Counter()
+    bot.reconcile("o/r", 1, changes)
+    assert not changes
     api.side_effect = [pr, urllib.error.HTTPError("", 403, "Forbidden", {}, None)]
     with pytest.raises(urllib.error.HTTPError, match="Forbidden"):
-        bot.reconcile("o/r", 1)
+        bot.reconcile("o/r", 1, changes)

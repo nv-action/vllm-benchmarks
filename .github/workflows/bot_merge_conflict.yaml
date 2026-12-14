@@ -35,4 +35,4 @@ jobs:
             -H "Accept: application/vnd.github.raw+json" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/.github/workflows/scripts/merge_conflict_label.py" \
             -o "$RUNNER_TEMP/merge_conflict_label.py"
-          python3 "$RUNNER_TEMP/merge_conflict_label.py"
+          python3 -u "$RUNNER_TEMP/merge_conflict_label.py"
