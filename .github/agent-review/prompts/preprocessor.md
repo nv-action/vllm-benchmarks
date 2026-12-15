@@ -1,33 +1,41 @@
 # Review Preprocessor
 
-Plan this round's review scope and grouping using the pre-computed PR stats in
-your user message together with `manifest.json`, `interactions.json`, and the
-linked diffs. Leave deep source investigation to the Reviewers and severity
-grading to the Reporter.
+Decide what needs review this round, then group that work. Start with the
+supplied changes and discussions. Consult the diff or source only to clarify
+which work is affected. Once the scope is clear, leave the investigation to
+the Reviewers and severity grading to the Reporter.
 
 ## Choose the review scope
 
-- Cover every path in `required_paths`. Under `interaction`, every entry in
-  `required_finding_ids` and `pending_comment_keys` is mandatory. Add extra
-  paths only when evidence calls for it.
+- **First review or unavailable history.** Cover the full PR.
+- **Follow-up.** Start with this round's required paths, finding IDs and pending
+  comments. Use the round diff, new replies, changed PR claims and upstream
+  changes to decide whether any other conclusions need a fresh look. For each
+  addition, name the new evidence and the behavior it affects in `reason`.
+  Describe what stays covered in `inherited_scope` and leave it out of `groups`.
+- **File review vs. finding recheck.** Put a file in `paths` only when you
+  want its changes reviewed this round. For a question about an existing finding,
+  assign its ID and pending comment keys. The Reviewer can read the implementation,
+  callers and tests with `paths: []`. Use the same approach to verify an issue
+  on a file withdrawn from the PR. Keep `open_ended: false` for focused rechecks.
 - **Focus note.** When `interactions.operator_note` is present, adjust the plan
   accordingly (you may reassign a previously reviewed module or create a
   dedicated group with the requested check in `reason`). Write a concise
   Markdown `focus_reply` (2–4 short bullets using backticks) in the requester's
   language explaining what you scheduled or why you declined part or all of it.
+  Save technical answers for the review itself.
   If declined and no other work remains, return `groups: []`.
-- **First review or unavailable history.** Cover every changed path in the PR.
-- **Follow-up.** Start from the last published review. Use the round diff,
-  changes to the PR title or description, upstream revision changes and developer
-  replies to decide what needs rechecking. Each finding holds its full `thread`
-  history and new `pending_comments`. Inherit coverage only where prior
-  assumptions still hold.
 - **Rebase (`baseline_changed`).** Compare previous and current PR patches via
   `base.diff` and `heads.diff`. Use `baseline/changed_files.json` to spot
   changes to external dependencies and schedule a focused check when impact is
   unclear.
 
 ## 2D Dynamic Grouping (Code × Rules)
+
+Apply the grouping rules below only to the files selected for review this
+round. Group replies and rechecks by the evidence needed to answer them.
+Independent discussions can go to different reviewers even on an unchanged PR.
+For a group with only historical work, assign just the rules needed to settle it.
 
 Use the file counts, `code` vs `test`/`doc`/`ci` line counts, module span,
 coupling, and matched L2 domains as **reference signals** (not rigid numeric
@@ -109,7 +117,7 @@ groups beat many fragmented reviewers that repeatedly read the same core files.
 ## Rule syntax & ownership invariants (checked automatically)
 
 - Each group has:
-    - `paths`: PR changed paths this group inspects (the same path MAY appear in
+    - `paths`: PR changed paths this group owns for review (the same path MAY appear in
     multiple groups checking different rules; paths outside the current PR diff
     are forbidden).
     - `rules`: list of entries from `manifest.knowledge_base.rule_index`. Each
@@ -135,27 +143,24 @@ groups beat many fragmented reviewers that repeatedly read the same core files.
 
 ## Write `plan.json`
 
-Write valid JSON to the supplied output path and run the self-check. Example:
+Write valid JSON to the supplied output path and run the self-check.
+For example, the author asks about an existing finding with no further code changes.
 
 ```json
 {
-  "pr_intent": "Return None when the requested worker index is out of range.",
-  "round_context": "Initial R1 review covering 1 core file and 1 unit test.",
-  "inherited_scope": "",
+  "pr_intent": "Reject invalid worker indices.",
+  "round_context": "The author asks whether a negative index can reach the lookup in F002.",
+  "inherited_scope": "The diff is unchanged. Keep the earlier file reviews and all unrelated findings.",
   "focus_reply": "",
   "groups": [
     {
-      "scope": "Worker selection logic and unit tests",
-      "reason": "Check index boundaries, caller contracts, and regression test coverage.",
-      "paths": ["example/select.py", "tests/ut/test_select.py"],
-      "rules": [
-        "L0/general.md",
-        "L1/checklist.md",
-        "L2/model-execution/checklist.md"
-      ],
-      "open_ended": true,
-      "finding_ids": [],
-      "comment_keys": []
+      "scope": "Worker lookup for negative indices",
+      "reason": "Check the order of validation and lookup to answer the question about F002.",
+      "paths": [],
+      "rules": [],
+      "open_ended": false,
+      "finding_ids": ["F002"],
+      "comment_keys": ["review:105"]
     }
   ],
   "collapsed_noise": []

@@ -29,14 +29,13 @@ AI_REVIEW_PASSED_LABEL = "ai-review-passed"
 MARKER_PREFIX = "<!-- ai-review-"
 GUIDE_MARKER = "<!-- ai-review-guide -->"
 SUMMARY_MARKER = "<!-- ai-review-summary -->"
-NOTICE_MARKER = "<!-- ai-review-notice -->"
 FINDING_MARKER = "<!-- ai-review-finding -->"
 STATE_DATA_MARKER = "\n<!-- ai-review-state\n"
 SEVERITIES = ("MUST-FIX", "SHOULD-FIX", "NIT")
 MAX_ROUNDS = 15
 MAX_SUMMARY_CHARS = 65_000  # Leave space for the running, failed or discarded banner.
-REPLY_FOLD_CHARS = 300
-REPLY_FOLD_LINES = 4
+REPLY_FOLD_CHARS = 500
+REPLY_FOLD_LINES = 5
 SUBAGENT_POLL_INTERVAL = 5
 SUBAGENT_REPORT_INTERVAL = 30
 DIFF_OPTIONS = ("--no-color", "--no-textconv", "--find-renames")
@@ -129,10 +128,6 @@ def project_url():
 
 def actions_run_url():
     return f"{project_url()}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-
-
-def parse_allowlist(text: str) -> set[str]:
-    return {name for line in text.splitlines() if (name := line.partition("#")[0].strip())}
 
 
 def remove_labels(repo, pr, labels, *names):
@@ -406,9 +401,9 @@ def summary_body(pr, state):
             [
                 "",
                 "<details>",
-                f"<summary>Round History ({len(history)})</summary>",
+                "<summary>Review History</summary>",
                 "",
-                "| Round | New | Resolved | Waived | Reopened | Open |",
+                "| Event | New | Resolved | Waived | Reopened | Open |",
                 "| --- | --- | --- | --- | --- | ---: |",
             ]
         )
@@ -528,7 +523,7 @@ def waive_findings(repo, pr, comment_url, state, summary_id, targets, actor):
         review_mutation("resolveReviewThread", "thread { id }", threadId=f["thread_id"])
         f.update(status="waived", evidence=reason, waived_by=actor)
 
-    round_changes(state, before, f"After R{state['round_total']} (manual)", comment_url)
+    round_changes(state, before, f"Waived by {actor}", comment_url)
     save_summary(repo, pr, state, summary_id)
 
     # A push or label removal can happen while posting the replies.
@@ -561,46 +556,38 @@ def clean_review_comments(repo, pr, labels, bot_id):
 
 
 def startup_guide(pull, actor):
-    allowlist_url = f"{project_url()}/blob/{os.environ['GITHUB_SHA']}/.github/agent-review/allowlist.txt"
     return (
         f"{GUIDE_MARKER}\n"
         "> [!NOTE]\n"
         f"> **AI Review started** for @{pull['user']['login']} (enabled by `{actor}`)"
         f" · [View run]({actions_run_url()})\n\n"
-        "<details>\n"
+        "<details open>\n"
         "<summary>How to use AI Review</summary>\n\n"
-        "**Quick workflow**\n\n"
-        "1. **Round 1 runs automatically** and posts each finding as an inline thread.\n"
-        "2. **Push fixes or reply in a thread** if you disagree or want to add context.\n"
-        "3. **Comment `/ai-review`** to run the next round (pushing commits alone won't trigger a review).\n\n"
-        "**Commands**\n\n"
-        "| Command | What it does | Who |\n"
+        "Round 1 runs automatically. Follow the links in the summary to review each finding, "
+        "then push a fix or reply in the thread.\n\n"
+        "**For another round, post `/ai-review` as a new PR comment** in the **Conversation** tab. "
+        "Pushes and thread replies alone won't start a review.\n\n"
+        "| Command | What it does | Who can use it |\n"
         "| --- | --- | --- |\n"
-        "| `/ai-review` *(optional `<focus>`)* | **Run the next round.** `<focus>` is optional — "
-        "add a note to focus on a file or question (e.g. `/ai-review check error handling`). "
-        "| Author / Allowlist |\n"
-        "| `/ai-review-waive <ID> <reason>` | **Waive an open finding.** Use `all` for a shared reason. "
-        "| Author / Allowlist |\n"
-        "| `/ai-review-restart` *(optional `<focus>`)* | **Start over from Round 1**, "
-        "ignoring prior rounds. | Allowlist only |\n"
-        "| `/ai-review-clean` | **Delete all AI review comments** and reset state on this PR. "
-        "| Allowlist only |\n\n"
-        "For separate reasons, put `/ai-review-waive` on its own line followed by one ID and reason per line.\n\n"
+        "| `/ai-review [focus]` | Review changes and replies since the last round. | PR author or triage+ |\n"
+        "| `/ai-review-waive <ID> <reason>` | Waive a finding without using a round. "
+        "Use `all` for a shared reason. | PR author or triage+ |\n"
+        "| `/ai-review-restart [focus]` | Start over at Round 1 with a new summary. "
+        "Previous comments stay visible. | Triage+ only |\n"
+        "| `/ai-review-clean` | Delete AI review comments and threads, including human replies. | Triage+ only |\n\n"
+        "You can add a focus note, e.g. `/ai-review check error handling`. "
+        "The bot posts updates on your command comment.\n\n"
+        "**Waiving multiple findings with different reasons**\n\n"
         "```text\n/ai-review-waive\nF001 The caller validates inputs.\nF004 This version is unsupported.\n```\n\n"
-        f"- **Allowlist:** See [allowlisted operators]({allowlist_url}).\n"
-        "- **Round quota:** Re-applying `ai-review` resets the quota without running a new round.\n"
+        "**Triage+** means anyone who can apply labels. Once a summary exists, removing and reapplying "
+        f"`ai-review` resets the {MAX_ROUNDS}-round quota without starting a review.\n"
         "</details>"
     )
 
 
-def enable_review(repo, pull, actor, listed, labels):
+def enable_review(repo, pull, actor):
     """Handle first-time activation or reset the quota on an existing board."""
     pr = pull["number"]
-    if not listed:
-        remove_labels(repo, pr, labels, AI_REVIEW_LABEL)
-        notice = f"{NOTICE_MARKER}\n> [!WARNING]\n> Only an allowlisted operator can enable AI review."
-        post_comment(repo, pr, notice)
-        return
     bot_id = gh("user")["id"]
     summary_id, state, _ = load_state(repo, pr, bot_id)
     if summary_id:
@@ -612,7 +599,7 @@ def enable_review(repo, pull, actor, listed, labels):
     return {"pr": pr, "command": "labeled", "argument": "", "actor": actor, "guide_id": guide_id}
 
 
-def authorize(repo, event, workspace):
+def authorize(repo, event):
     """Authorize events, complete lightweight actions immediately, and queue AI review runs."""
     actor = event["sender"]["login"]
     comment = event.get("comment")
@@ -643,17 +630,19 @@ def authorize(repo, event, workspace):
             remove_labels(repo, pr, labels, AI_REVIEW_PASSED_LABEL)
         return
 
-    listed = actor in parse_allowlist((workspace / ".github/agent-review/allowlist.txt").read_text())
     if command == "labeled":
         if enabled:
-            return enable_review(repo, pull, actor, listed, labels)
+            return enable_review(repo, pull, actor)
         return
 
-    if command in ("/ai-review-clean", "/ai-review-restart") and not listed:
-        command_feedback(
-            repo, comment["id"], "CAUTION", "Permission denied", "Only an allowlisted operator can use this command."
-        )
-        return
+    author_allowed = command in ("/ai-review", "/ai-review-waive")
+    if not author_allowed or actor != pull["user"]["login"]:
+        permissions = gh(f"{repo}/collaborators/{actor}/permission")["user"]["permissions"]
+        if not permissions["triage"]:
+            who = "the PR author or users with triage access" if author_allowed else "users with triage access"
+            command_feedback(repo, comment["id"], "CAUTION", "Permission denied", f"Only {who} can use this command.")
+            return
+
     if command == "/ai-review-clean":
         bot_id = gh("user")["id"]
         issue_count, review_count = clean_review_comments(repo, pr, labels, bot_id)
@@ -666,18 +655,9 @@ def authorize(repo, event, workspace):
         )
         return
 
-    if not listed and actor != pull["user"]["login"]:
-        command_feedback(
-            repo,
-            comment["id"],
-            "CAUTION",
-            "Permission denied",
-            "Only the PR author or an allowlisted operator can use this command.",
-        )
-        return
     if not enabled:
         command_feedback(
-            repo, comment["id"], "WARNING", "Not enabled", "Ask an allowlisted operator to apply the `ai-review` label."
+            repo, comment["id"], "WARNING", "Not enabled", "Apply the `ai-review` label first (triage access required)."
         )
         return
 
@@ -1902,6 +1882,22 @@ def check_coverage(label, actual, expected):
         raise ValueError(f"{label}: missing {missing}, extra {extra}")
 
 
+def required_rechecks(manifest, interactions, paths):
+    """Combine pending replies with open findings on changed, withdrawn or assigned paths."""
+    code = manifest["code"]
+    delta = code["round"]
+    round_files = delta["changed_files"] if delta else []
+    touched = set(paths).union(entry["path"] for entry in round_files)
+    if manifest["comparison"]["strategy"] == "baseline_changed":
+        touched.update(code["baseline"]["dropped_paths"])
+    for entry in [*code["pr"]["changed_files"], *round_files]:
+        if entry["path"] in touched and entry["status"].startswith("R"):
+            touched.add(entry["old_path"])
+    required = set(interactions["required_finding_ids"])
+    required.update(f["id"] for f in interactions["findings"] if f["status"] == "open" and f["path"] in touched)
+    return required
+
+
 def check_plan(plan, manifest, interactions):
     """Validate 2D (code x rules) group coverage, unique open_ended ownership, and history assignments."""
     groups = plan["groups"]
@@ -1965,16 +1961,7 @@ def check_plan(plan, manifest, interactions):
     ):
         raise ValueError("Explain which previous coverage this round inherits")
 
-    delta = manifest["code"]["round"]
-    round_files = delta["changed_files"] if delta else []
-    touched = all_covered_paths.union(entry["path"] for entry in round_files)
-    if manifest["comparison"]["strategy"] == "baseline_changed":
-        touched.update(manifest["code"]["baseline"]["dropped_paths"])
-    for entry in [*pr_files, *round_files]:
-        if entry["path"] in touched and entry["status"].startswith("R"):
-            touched.add(entry["old_path"])
-    required = set(interactions["required_finding_ids"])
-    required.update(f["id"] for f in interactions["findings"] if f["status"] == "open" and f["path"] in touched)
+    required = required_rechecks(manifest, interactions, all_covered_paths)
     known = {f["id"] for f in interactions["findings"]}
     selected = [fid for group in groups for fid in group["finding_ids"]]
     if unknown := set(selected) - known:
@@ -2112,21 +2099,43 @@ def stage_context(manifest: dict) -> tuple[Path, Path, Path, str, str]:
 
 
 def format_pr_stats_table(manifest: dict) -> str:
-    """Render compact pre-computed file stats and rule catalog for Preprocessor."""
-    pr = manifest["code"]["pr"]
-    s = pr["stats"]
+    """Show the changes to plan this round, with the rule catalog for assigning work."""
+    code = manifest["code"]
+    comparison = manifest["comparison"]
+    details = []
+    if code["round"] is not None:
+        title = "Changes since the last review (`round/raw.diff`)"
+        files = code["round"]["changed_files"]
+        s = code["round"]["stats"]
+    elif code["baseline"]:
+        title = "Required paths after rebase (sizes from the current PR diff)"
+        details.append(f"Rebase comparisons in `baseline/` | Withdrawn paths: {code['baseline']['dropped_paths']}")
+        required = set(manifest["required_paths"])
+        files = [f for f in code["pr"]["changed_files"] if f["path"] in required]
+        s = pr_stats(files)
+    else:
+        title = "Full PR (`pr/raw.diff`)"
+        files = code["pr"]["changed_files"]
+        s = code["pr"]["stats"]
+        details.append(f"PR changes upstream pin: {s['upstream_pin_changed']}")
+    if code["round"] is not None or code["baseline"]:
+        details.append(
+            f"Since last review: PR text changed={comparison['pr_text_changed']}, "
+            f"upstream changed={comparison['upstream_changed']}"
+        )
+
     lines = [
-        f"Stats: {s['total_files']} files ({s['total_lines']} +/- lines) | "
+        *details,
+        f"{title}: files={s['total_files']} ({s['total_lines']} +/- lines) | "
         f"code: {s['code_files']} files ({s['code_lines']} lines, modules={s['code_modules']}) | "
         f"test: {s['test_files']} ({s['test_lines']} lines) | "
         f"doc: {s['doc_files']} ({s['doc_lines']} lines) | "
-        f"ci: {s['ci_files']} ({s['ci_lines']} lines) | "
-        f"upstream_pin_changed: {s['upstream_pin_changed']}",
+        f"ci: {s['ci_files']} ({s['ci_lines']} lines)",
         "",
         "| Status | Kind | Module | +/- | Domains | Path |",
         "|---|---|---|---:|---|---|",
     ]
-    for f in pr["changed_files"]:
+    for f in files:
         doms = ", ".join(f.get("domains") or [])
         lines.append(
             f"| {f['status']} | {f['kind']} | {f['module']} | +{f['added']}/-{f['deleted']} | {doms} | `{f['path']}` |"
@@ -2156,25 +2165,24 @@ def run_preprocessor(manifest: dict, output: Path) -> dict:
     review_meta = manifest["review"]
     inter = manifest["interaction"]
     op_note = interactions.get("operator_note")
+    required = required_rechecks(manifest, interactions, manifest["required_paths"])
     task = (
         "\n".join(
             [
                 f"# PR #{review_meta['pr_number']} (Round {review_meta['round']}): {review_meta['title']}",
                 f"Comparison strategy: `{manifest['comparison']['strategy']}`",
-                f"Matched domains: `{manifest['knowledge_base']['matched_domains']}`",
                 f"Required paths ({len(manifest['required_paths'])}): `{manifest['required_paths']}`",
-                f"Required finding IDs: `{inter['required_finding_ids']}` "
+                f"Required rechecks (replies and affected files): `{sorted(required)}` "
                 f"| Pending comment keys: `{inter['pending_comment_keys']}`",
                 f"Operator focus note: {json.dumps(op_note, ensure_ascii=False)}"
                 if op_note
                 else "Operator focus note: none",
                 "",
+                f"Frozen manifest: `{data / 'manifest.json'}` (resolve relative diff paths from `{data}`)",
+                f"Interactions: `{data / 'interactions.json'}`",
                 format_pr_stats_table(manifest),
                 "",
-                f"Frozen manifest: `{data / 'manifest.json'}` (resolve relative diff paths from `{data}`)",
-                f"PR diff: `{data / 'pr/raw.diff'}` | Structural diff: `{data / 'pr/structural.diff'}` "
-                f"| Symbols: `{data / 'pr/symbols.json'}`",
-                f"Interactions: `{data / 'interactions.json'}`",
+                f"Full PR context: `{data / 'pr'}` (raw.diff, structural.diff, symbols.json)",
                 f"Your output file: `{plan_path}`",
             ]
         )
@@ -2243,7 +2251,7 @@ def build_reviewer_user_prompt(
             f"- **{other['id']}** ({other['scope']}; `open_ended={other['open_ended']}`; "
             f"paths={other['paths']}): {summary_rules}"
         )
-    others_block = "\n".join(others) if others else "- (none — single-group full review)"
+    others_block = "\n".join(others) if others else "- No other groups."
     open_note = (
         "`true` — You own open-ended general defect discovery on your assigned `paths` "
         "(excluding items explicitly owned by other groups below)."
@@ -2272,7 +2280,8 @@ def build_reviewer_user_prompt(
         "## Frozen inputs & output",
         f"- PR head (`cwd`): `{repo_info['head_root']}` (`vllm-ascend/`, `vllm/`) | PR base: `../base/`"
         + (" | Previous review: `../last/`" if repo_info.get("last_worktree") else ""),
-        f"- Diff artifacts: `{data / 'pr/raw.diff'}`, `{data / 'pr/structural.diff'}`, `{data / 'pr/symbols.json'}`",
+        f"- Diffs in `{data}`: follow-up changes in `round/` or `baseline/`, "
+        "full PR context in `pr/` (raw.diff, structural.diff, symbols.json).",
         f"- Manifest: `{data / 'manifest.json'}` | Interactions: `{data / 'interactions.json'}` "
         f"| Architecture: `{kb / 'context/architecture.md'}`",
         f"- **Your output file:** `{note_path}`",
@@ -2424,13 +2433,14 @@ def replacement_view(path, line, replacement, head_worktree, anchors):
     return preview, start >= anchors[path][line]
 
 
-def finding_body(f, rule_url, inline, *, replacement=None, preview="", suggestion_mode=False):
+def finding_body(f, rule_url, inline, *, summary_url, replacement=None, preview="", suggestion_mode=False):
     """Render an applicable suggestion only when the thread spans the exact edit."""
     location = f"{f['path']}:{f['line']}" if inline else f["path"]
     rule = f"[`{f['rule']}`]({rule_url})" if rule_url else f"`{f['rule']}`"
     body = (
         f"{FINDING_MARKER}\n{badge(f['severity'])} **{f['id']} · {f['title']}**\n\n{f['body']}\n\n"
-        f"**Suggested fix**\n\n{f['suggestion']}\n\nRule: {rule} · `{location}` at `{f['head'][:12]}`"
+        f"**Suggested fix**\n\n{f['suggestion']}\n\n"
+        f"Rule: {rule} · `{location}` at `{f['head'][:12]}` · [View summary]({summary_url})"
     )
     if preview:
         language, code = ("suggestion", replacement["code"]) if inline and suggestion_mode else ("diff", preview)
@@ -2442,7 +2452,7 @@ def finding_body(f, rule_url, inline, *, replacement=None, preview="", suggestio
     return body + state_block(f)
 
 
-def post_batch_review(pull_id, head, findings, rule_links, head_worktree, anchors, out):
+def post_batch_review(pull_id, head, findings, rule_links, head_worktree, anchors, out, *, summary_url):
     """Build the round on one pending review. Only submit after every thread is attached."""
     draft = review_mutation("addPullRequestReview", "pullRequestReview { id }", pullRequestId=pull_id, commitOID=head)
     review_id = draft["pullRequestReview"]["id"]
@@ -2462,6 +2472,7 @@ def post_batch_review(pull_id, head, findings, rule_links, head_worktree, anchor
                     f,
                     rule_url,
                     anchor["subjectType"] == "LINE",
+                    summary_url=summary_url,
                     replacement=replacement,
                     preview=preview,
                     suggestion_mode=suggestion_mode,
@@ -2476,7 +2487,9 @@ def post_batch_review(pull_id, head, findings, rule_links, head_worktree, anchor
                 ):
                     raise
                 anchor = {"subjectType": "FILE"}
-                body = finding_body(f, rule_url, False, replacement=replacement, preview=preview)
+                body = finding_body(
+                    f, rule_url, False, summary_url=summary_url, replacement=replacement, preview=preview
+                )
                 thread = review_mutation("addPullRequestReviewThread", fields, **values, **anchor, body=body)["thread"]
             root = thread["comments"]["nodes"][0]
             f.update(
@@ -2582,6 +2595,7 @@ def publish_round(repo, pull, state, summary_id, comment_url, result, manifest, 
                 manifest["repository"].get("head_worktree", ""),
                 anchors,
                 out,
+                summary_url=f"{project_url()}/pull/{pr}#issuecomment-{summary_id}",
             )
         except Exception:
             if created_placeholder:
@@ -2831,16 +2845,16 @@ def main():
     if args.phase == "redact-artifact":
         redact_artifact(args.directory, os.environ.get("AI_REVIEW_KEY", "").encode())
         return
-    workspace = Path(os.environ["GITHUB_WORKSPACE"])
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     repo = "repos/" + os.environ["GITHUB_REPOSITORY"]
     if args.phase == "authorize":
-        request = authorize(repo, event, workspace)
+        request = authorize(repo, event)
         if request:
             with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
                 print("request=" + json.dumps(request), file=stream)
         return
 
+    workspace = Path(os.environ["GITHUB_WORKSPACE"])
     output = (
         Path(os.environ["RUNNER_TEMP"])
         / "ai-review"

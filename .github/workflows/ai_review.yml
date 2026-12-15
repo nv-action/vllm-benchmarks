@@ -35,9 +35,7 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
-          sparse-checkout: |
-            .github/workflows/scripts/ai_review.py
-            .github/agent-review/allowlist.txt
+          sparse-checkout: .github/workflows/scripts/ai_review.py
           sparse-checkout-cone-mode: false
 
       - name: Authorize the event before it can affect a running review
@@ -65,21 +63,6 @@ jobs:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Install Serena + Pyright for validation
-        shell: bash
-        run: |
-          set -euo pipefail
-          command -v serena >/dev/null && command -v pyright-langserver >/dev/null && exit 0
-          export UV_TOOL_BIN_DIR=/usr/local/bin
-          export UV_TOOL_DIR=/opt/uv/tools
-          export UV_PYTHON_INSTALL_DIR=/opt/uv/python
-          python3 -m pip install --no-cache-dir "uv==0.13.13"
-          uv tool install --no-cache -p 3.13 "serena-agent==2.1.0"
-          npm install -g "pyright@1.1.403"
-          serena --help >/dev/null
-          pyright --version
-          command -v pyright-langserver
 
       - name: Review the PR and publish findings
         shell: bash
