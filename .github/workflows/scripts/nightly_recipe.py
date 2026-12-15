@@ -39,7 +39,7 @@ def recipe_url(recipe: dict[str, Any]) -> str:
     return f"{RECIPE_SITE}/{model}.json?{query}"
 
 
-def sit_server_args(args: list[str]) -> list[str]:
+def sit_server_args(args: list[str], port_var: str = "$SERVER_PORT") -> list[str]:
     # SIT manages the listening port and queries the server with its checkpoint name.
     result = []
     remaining = iter(args)
@@ -50,7 +50,7 @@ def sit_server_args(args: list[str]) -> list[str]:
                 next(remaining, None)
         else:
             result.append(arg)
-    return [*result, "--port", "$SERVER_PORT"]
+    return [*result, "--port", port_var]
 
 
 def expand_env_references(env: dict[str, str]) -> dict[str, str]:
@@ -134,7 +134,62 @@ def pd_flag(argv: list[str], flag: str, default: str | None = None) -> str:
     return default
 
 
+def render_single_node_pd(config: dict[str, Any], render: dict[str, Any]) -> dict[str, Any]:
+    recipe = config["recipe"]
+    if any(render.get(key) != recipe[key] for key in ("hardware", "variant", "preset")):
+        raise ValueError("Recipe selection differs from the requested PD preset")
+    if render.get("strategy") != "pd_cluster":
+        raise ValueError("Recipe selection is missing the pd_cluster strategy")
+
+    placeholders = {
+        "$PREFILL_NODE_1": "127.0.0.1",
+        "$DECODE_NODE_1": "127.0.0.1",
+        "$IFACE_NAME": "$NIC_NAME",
+    }
+    role_launches: dict[str, tuple[list[str], dict[str, str]]] = {}
+    for role in ("prefill", "decode"):
+        pool = render[role]
+        if pool["nodes"] != 1 or len(pool["node_commands"]) != 1 or pool["node_commands"][0]["node_rank"] != 0:
+            raise ValueError(f"PD Recipe must contain one node command for {role}")
+        role_launches[role] = serve_launch(pool["node_commands"][0])
+
+    cases = []
+    for case in config["test_cases"]:
+        if case.get("service_mode") != "pd":
+            raise ValueError("Single-node PD Recipe requires service_mode: pd")
+        pd_server_cmds: list[list[str]] = []
+        pd_server_envs: list[dict[str, str]] = []
+        for role, port_var in (("prefill", "$PREFILL_PORT"), ("decode", "$DECODE_PORT")):
+            argv, env = role_launches[role]
+            if argv[2] != case["model"]:
+                raise ValueError(f"Recipe checkpoint does not match the SIT case for {role}")
+            args = [placeholders.get(arg, arg) for arg in sit_server_args(argv[3:], port_var=port_var)]
+            pd_server_cmds.append([case["model"], "--host", "0.0.0.0", "--served-model-name", case["model"], *args])
+            expanded_env = {
+                key: placeholders.get(value, value)
+                for key, value in expand_env_references(env).items()
+                if key != "ASCEND_RT_VISIBLE_DEVICES"
+            }
+            pd_server_envs.append(expanded_env)
+        base_envs = dict(case.get("envs", {}))
+        for port_key in ("PREFILL_PORT", "DECODE_PORT", "PROXY_PORT"):
+            base_envs.setdefault(port_key, "DEFAULT_PORT")
+        cases.append(
+            {
+                **case,
+                "envs": base_envs,
+                "pd_server_envs": pd_server_envs,
+                "pd_server_cmds": pd_server_cmds,
+            }
+        )
+    if not cases:
+        raise ValueError("Recipe config has no SIT test cases")
+    return {**config, "test_cases": cases}
+
+
 def render_pd_cluster(config: dict[str, Any], render: dict[str, Any]) -> dict[str, Any]:
+    if "test_cases" in config:
+        return render_single_node_pd(config, render)
     recipe = config["recipe"]
     if any(render.get(key) != recipe[key] for key in ("hardware", "variant", "preset")):
         raise ValueError("Recipe selection differs from the requested PD preset")
@@ -281,9 +336,14 @@ def main() -> int:
         if config["recipe"].get("deploy_type") == "pd_cluster":
             render = render["points"]["default"]
         effective = apply_render(config, render)
-        if render["deploy_type"] == "pd_cluster":
+        if render["deploy_type"] == "pd_cluster" and "routing" in effective:
             print(f"RECIPE NIGHTLY: {effective['test_name']} ({render['docker_image']})", flush=True)
             print_pd_recipe_banner(effective)
+        elif render["deploy_type"] == "pd_cluster":
+            case = effective["test_cases"][0]
+            print(f"RECIPE NIGHTLY (single-node PD): {case['name']} ({render['docker_image']})", flush=True)
+            for label, cmd in zip(("Prefill", "Decode"), case["pd_server_cmds"]):
+                print(f"{label}: vllm serve {shlex.join(cmd)}", flush=True)
         else:
             print_recipe_banner(url, render, effective["test_cases"][0])
         args.output.write_text(yaml.safe_dump(effective, sort_keys=False), encoding="utf-8")

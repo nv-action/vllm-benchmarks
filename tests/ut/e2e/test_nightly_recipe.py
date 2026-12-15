@@ -241,6 +241,71 @@ class TestNightlyPDRecipe(unittest.TestCase):
         result = nightly_recipe.apply_render(self.config, self.render)
         self.assertEqual([role["envs"]["HCCL_BUFFSIZE"] for role in result["templates"]], ["1024", "512"])
 
+    def test_single_node_pd_recipe_renders_pd_server_cmds_and_envs(self) -> None:
+        single_node_pd_config: dict[str, Any] = {
+            "recipe": {
+                "hf_id": "Qwen/Qwen4-35B-A3B",
+                "hardware": "ascend_950dt",
+                "variant": "ascend_a5_w4a8c8_mxfp",
+                "deploy_type": "pd_cluster",
+                "preset": "ascend_950dt_pd",
+            },
+            "test_cases": [
+                {
+                    "name": "Qwen4-35B-A3B-W4A8C8-A5-PD",
+                    "model": "Eco-Tech/Qwen4-35B-A3B-w4a8c8-mxfp",
+                    "service_mode": "pd",
+                    "envs": {"ASCEND_RT_VISIBLE_DEVICES": "0,1"},
+                    "pd_server_cmds": [],
+                    "benchmarks": {"acc-gpqa": {"case_type": "accuracy"}},
+                }
+            ],
+        }
+        render: dict[str, Any] = {
+            "hardware": "ascend_950dt",
+            "variant": "ascend_a5_w4a8c8_mxfp",
+            "deploy_type": "pd_cluster",
+            "strategy": "pd_cluster",
+            "preset": "ascend_950dt_pd",
+            "docker_image": "quay.io/ascend/vllm-ascend:nightly-main-a5",
+        }
+        for role, port, dev in [("prefill", "8111", "2"), ("decode", "8112", "3")]:
+            render[role] = {
+                "nodes": 1,
+                "node_commands": [
+                    {
+                        "node_rank": 0,
+                        "argv": [
+                            "vllm",
+                            "serve",
+                            "Eco-Tech/Qwen4-35B-A3B-w4a8c8-mxfp",
+                            "--host",
+                            f"${role.upper()}_NODE_1",
+                            "--port",
+                            port,
+                            "--tensor-parallel-size",
+                            "1",
+                        ],
+                        "env": {
+                            "ASCEND_RT_VISIBLE_DEVICES": dev,
+                            "VLLM_HOST_IP": f"${role.upper()}_NODE_1",
+                        },
+                    }
+                ],
+            }
+        result = nightly_recipe.apply_render(single_node_pd_config, render)
+        case = result["test_cases"][0]
+        self.assertEqual(case["envs"]["ASCEND_RT_VISIBLE_DEVICES"], "0,1")
+        self.assertEqual(case["envs"]["PREFILL_PORT"], "DEFAULT_PORT")
+        self.assertEqual(case["envs"]["DECODE_PORT"], "DEFAULT_PORT")
+        self.assertEqual(case["envs"]["PROXY_PORT"], "DEFAULT_PORT")
+        self.assertEqual(case["pd_server_cmds"][0][-2:], ["--port", "$PREFILL_PORT"])
+        self.assertEqual(case["pd_server_cmds"][1][-2:], ["--port", "$DECODE_PORT"])
+        self.assertNotIn("ASCEND_RT_VISIBLE_DEVICES", case["pd_server_envs"][0])
+        self.assertEqual(case["pd_server_envs"][0]["VLLM_HOST_IP"], "127.0.0.1")
+        self.assertEqual(case["pd_server_envs"][1]["VLLM_HOST_IP"], "127.0.0.1")
+        self.assertEqual(case["benchmarks"], {"acc-gpqa": {"case_type": "accuracy"}})
+
     def test_each_pod_starts_one_process_but_proxy_keeps_all_endpoints(self) -> None:
         effective = nightly_recipe.apply_render(self.config, self.render)
         with TemporaryDirectory() as directory:
