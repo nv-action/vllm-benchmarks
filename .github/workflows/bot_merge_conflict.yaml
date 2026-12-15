@@ -1,38 +1,46 @@
 name: Merge Conflict Labeler
+run-name: "Read-only demo · PR #373 and all open PRs"
 on:
-  push:
-    branches: ['**']
-  pull_request_target:
-    types: [opened, reopened, synchronize, edited]
-  schedule:
-    # Revisit PRs whose mergeability was still unknown after the last scan.
-    - cron: '37 * * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
-  pull-requests: write
+  pull-requests: read
+  issues: read
 
 jobs:
-  main:
-    if: >-
-      !github.event.deleted &&
-      (github.event.action != 'edited' || github.event.changes.base.ref != null)
-    concurrency:
-      # Only coalesce work in the same scope. A PR update can run during a branch scan.
-      group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || 'full' }}
-      cancel-in-progress: false
+  demo:
+    name: ${{ matrix.scope }}
     runs-on: linux-amd64-cpu-1-hk
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: ['Single PR #373 (event replay)', 'All open PRs']
     steps:
-      - name: Reconcile merge conflict labels
+      - name: Load the demo script at the dispatched commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Omit ref so the Contents API always serves the default branch, even for fork PRs.
-          curl -fsSL \
+          curl -fsSL --retry 3 --retry-connrefused --connect-timeout 10 --max-time 30 \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github.raw+json" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/.github/workflows/scripts/merge_conflict_label.py" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/.github/workflows/scripts/merge_conflict_label.py?ref=$GITHUB_SHA" \
             -o "$RUNNER_TEMP/merge_conflict_label.py"
-          python3 -u "$RUNNER_TEMP/merge_conflict_label.py"
+          shasum -a 256 "$RUNNER_TEMP/merge_conflict_label.py"
+
+      - name: Show the live response for PR 373
+        if: startsWith(matrix.scope, 'Single')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Replay the event routing only. Fetch PR data from the live repository.
+          jq '.number = 373 | .action = "synchronize"' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr.json"
+          GITHUB_EVENT_NAME=pull_request_target GITHUB_EVENT_PATH="$RUNNER_TEMP/pr.json" \
+            python3 -u "$RUNNER_TEMP/merge_conflict_label.py"
+
+      - name: Show live GraphQL pages for all open PRs
+        if: startsWith(matrix.scope, 'All')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -u "$RUNNER_TEMP/merge_conflict_label.py"
