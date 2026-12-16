@@ -353,3 +353,28 @@ class TestNightlyPDRecipe(unittest.TestCase):
                     command_logs,
                     [f"External DP server command node={index} role={role} rank=0: {display_cmd}"],
                 )
+
+
+class TestRecipePointSelection(unittest.TestCase):
+    def test_selects_default_point(self) -> None:
+        points = {"pcp4": {"preset": "pcp4"}, "dp16": {"preset": "dp16"}}
+        render = {"points": points, "default_point": "pcp4"}
+        self.assertEqual(nightly_recipe.select_recipe_point({}, render), points["pcp4"])
+
+    def test_selects_explicit_point(self) -> None:
+        points = {"pcp4": {"preset": "pcp4"}, "dp16": {"preset": "dp16"}}
+        render = {"points": points, "default_point": "pcp4"}
+        self.assertEqual(nightly_recipe.select_recipe_point({"point": "dp16"}, render), points["dp16"])
+
+    def test_selects_single_default_point(self) -> None:
+        points = {"default": {"preset": "default"}}
+        self.assertEqual(nightly_recipe.select_recipe_point({}, {"points": points}), points["default"])
+
+    def test_rejects_unknown_point(self) -> None:
+        render = {"points": {"pcp4": {}, "dp16": {}}, "default_point": "pcp4"}
+        with self.assertRaisesRegex(ValueError, "missing"):
+            nightly_recipe.select_recipe_point({"point": "missing"}, render)
+
+    def test_keeps_render_without_points(self) -> None:
+        render = {"preset": "legacy"}
+        self.assertIs(nightly_recipe.select_recipe_point({}, render), render)
