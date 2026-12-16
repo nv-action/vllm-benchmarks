@@ -55,5 +55,5 @@ test_cases:
         batch_size: 32
         temperature: 1.0
         top_p: 0.95
-        baseline: 93.33
+        baseline: 10000
         threshold: 10
