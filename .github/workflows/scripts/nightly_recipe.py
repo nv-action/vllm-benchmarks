@@ -40,6 +40,22 @@ def recipe_url(recipe: dict[str, Any]) -> str:
     return f"{RECIPE_SITE}/{model}.json?{query}"
 
 
+def select_recipe_point(recipe_config: dict[str, Any], render: dict[str, Any]) -> dict[str, Any]:
+    """Select the recipe point requested by the Nightly config."""
+    points = render.get("points")
+    if not isinstance(points, dict) or not points:
+        return render
+    point = recipe_config.get("point") or render.get("default_point") or "default"
+    try:
+        selected = points[point]
+    except KeyError:
+        choices = ", ".join(sorted(points))
+        raise ValueError(f"Recipe point {point!r} is not available; choices: {choices}") from None
+    if not isinstance(selected, dict):
+        raise ValueError(f"Recipe point {point!r} must be an object")
+    return selected
+
+
 def sit_server_args(args: list[str], port_var: str = "$SERVER_PORT") -> list[str]:
     # SIT manages the listening port and queries the server with its checkpoint name.
     result = []
@@ -378,7 +394,7 @@ def main() -> int:
         with urlopen(url, timeout=RENDER_TIMEOUT_SECONDS) as response:
             render = json.load(response)
         if config["recipe"].get("deploy_type") == "pd_cluster":
-            render = render["points"]["default"]
+            render = select_recipe_point(config["recipe"], render)
         effective = apply_render(config, render)
         if render["deploy_type"] == "pd_cluster" and "routing" in effective:
             print(f"RECIPE NIGHTLY: {effective['test_name']} ({render['docker_image']})", flush=True)
