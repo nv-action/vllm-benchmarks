@@ -1,473 +1,317 @@
-#
-# Copyright (c) 2025 Huawei Technologies Co., Ltd. All Rights Reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# This file is a part of the vllm-ascend project.
-#
+# Nightly CI Test
 
-# This workflow related to the resources atlas 800 A5
-name: Nightly-A5
+This document explains how to trigger nightly hardware CI tests against your own PR code
+on Ascend NPU hardware (A2/A3), without waiting for the scheduled nightly run.
 
-run-name: >-
-  ${{ inputs.request_id != '' &&
-      (inputs.request_id == 'daily' &&
-        'Nightly-A5 (Daily)' ||
-        format('Nightly-A5 (PR) {0}', inputs.request_id)) ||
-      'Nightly-A5 (scheduled)' }}
+## Background
 
-on:
-  workflow_dispatch:
-    inputs:
-      vllm_ascend_branch:
-        description: 'Branch to test'
-        required: true
-        default: 'main'
-        type: string
-      test_cases:
-        description: 'Test cases to run (comma-separated, e.g., "test_custom_op,qwen3-32b,accuracy-group" or "all" for all tests)'
-        required: false
-        default: 'all'
-        type: string
-      request_id:
-        description: 'Unique request ID from the triggering workflow for run identification'
-        required: false
-        default: ''
-        type: string
-      skip_build_image:
-        description: 'Skip build-image job (used when triggered by /nightly command)'
-        required: false
-        default: 'false'
-        type: string
-      image_repo_suffix:
-        description: 'Suffix appended to the SWR repository the tests pull the nightly image from (base_image/ascend-ci/vllm-ascend<suffix>). Used by /nightly --presmoke to consume the images published by /presmoke. Empty uses the standard repository.'
-        required: false
-        default: ''
-        type: string
-      image_tag_suffix:
-        description: 'Suffix appended to the nightly image tag the tests pull (nightly-ci-<branch>-<target><suffix>). Used by /nightly --presmoke to consume the images published by /presmoke. Empty uses the standard tag.'
-        required: false
-        default: ''
-        type: string
-      vllm_ascend_ref:
-        description: 'PR commit SHA for PR-triggered tests'
-        required: false
-        default: ''
-        type: string
-      vllm_ref:
-        description: 'vllm commit SHA / tag / branch to install instead of the image-baked vllm (empty = keep image version)'
-        required: false
-        default: ''
-        type: string
-      aop_enabled:
-        description: 'Enable AOP hooks (capture / classify / skip-or-process)'
-        required: false
-        default: false
-        type: boolean
-      profile_options_json:
-        description: 'JSON profiling options: enabled, start_after or start_after_requests, duration, with_stack, output, benchmark_names'
-        type: string
-        default: '{}'
-      bisect_args_json:
-        description: 'JSON object containing optional bisect parameters'
-        required: false
-        default: '{}'
-        type: string
-      download_path:
-        description: 'File or directory in the test container to upload as a GitHub artifact'
-        required: false
-        default: ''
-        type: string
-        
-permissions:
-  contents: read
-  pull-requests: read
-  issues: read
+By default, nightly CI tests run on a fixed schedule using pre-built nightly images.
+Contributors can self-service trigger these tests directly against their PR changes
+by combining a GitHub label with a comment command.
 
-# Bash shells do not use ~/.profile or ~/.bashrc so these shells need to be explicitly
-# declared as "shell: bash -el {0}" on steps that need to be properly activated.
-# It's used to activate ascend-toolkit environment variables.
-defaults:
-  run:
-    shell: bash -el {0}
+## How to Trigger
 
-concurrency:
-  group: ascend-nightly-${{ github.ref }}-a5-${{ inputs.vllm_ascend_branch }}${{ inputs.request_id && format('-{0}', inputs.request_id) || '' }}
-  cancel-in-progress: true
+### 1. Post a comment
 
-env:
-  # Single source of truth for all shared variables across jobs.
-  # NOTE: GitHub Actions does not support env context in reusable workflow `with:` inputs,
-  # so these values are exported as job outputs via the `setup-vars` job below.
-  ASCEND_LOG_PREFIX: '/root/.cache/ascend-logs'
+Post one of the following comments in the PR to specify which tests to run.
+The comment itself triggers the workflow — no label is required.
 
-jobs:
-  parse-trigger:
-    name: Parse trigger and determine test scope
-    if: >-
-      github.event_name == 'workflow_dispatch'
-    runs-on: linux-aarch64-a5-0
-    outputs:
-      run: ${{ steps.parse.outputs.run }}
-      filter: ${{ steps.parse.outputs.filter }}
-      ref: ${{ steps.parse.outputs.ref }}
-    steps:
-      - name: Parse trigger
-        id: parse
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const eventName = context.eventName;
-            const testCases = '${{ inputs.test_cases }}'.trim();
+| Comment | Effect |
+|---------|--------|
+| `/nightly` | Run **all** nightly tests |
+| `/nightly all` | Run **all** nightly tests (same as above) |
+| `/nightly test1 test2 ...` | Run only the **named** tests |
 
-            core.setOutput('ref', context.sha || 'unknown');
+:::{note}
+Only repository **Contributors** (Triage role) and **Maintainers** (Write role) can
+trigger the `/nightly` command. If you do not have this permission, ask a maintainer
+to post the comment for you. You can find the list of maintainers and contributors in
+the project's [Governance](../../community/governance.md) page or by checking the
+[CODEOWNERS](https://github.com/vllm-project/vllm-ascend/blob/main/.github/CODEOWNERS)
+file.
+:::
 
-            if (testCases) {
-              core.setOutput('run', 'true');
-              if (testCases === 'all') {
-                core.setOutput('filter', 'all');
-              } else {
-                core.setOutput('filter', ',' + testCases.split(',').map(s => s.trim()).join(',') + ',');
-              }
-              return;
-            }
+### 2. Wait for results
 
-            core.setOutput('run', 'false');
-            core.setOutput('filter', '');
+GitHub Actions will trigger the `Nightly-A2` or `Nightly-A3` workflow. Only tests
+matching the filter will be dispatched, which saves hardware resources.
 
-  setup-vars:
-    name: Export global env vars as job outputs
-    needs: parse-trigger
-    runs-on: linux-amd64-cpu-8-hk
-    outputs:
-      ascend_log_prefix: ${{ steps.export.outputs.ascend_log_prefix }}
-      vllm_ascend_branches: ${{ steps.export.outputs.vllm_ascend_branches }}
-      profile_options: ${{ steps.profile-options.outputs.value }}
-      profile_parse: ${{ steps.profile-options.outputs.parse }}
-      multi_node: ${{ steps.set-matrix.outputs.multi_node }}
-      single_node: ${{ steps.set-matrix.outputs.single_node }}
-    steps:
-      # Scheduled runs have request_id empty and test_cases=all. Force-cancel
-      # PR-triggered runs of this workflow before the tests start, otherwise
-      # their pending LWS pods stay ahead of this run in the npu-scheduler
-      # FIFO queue.
-      - name: Cancel PR nightly runs before scheduled test
-        if: ${{ inputs.request_id == '' }}
-        continue-on-error: true
-        uses: actions/github-script@v9
-        with:
-          github-token: ${{ secrets.PAT_TOKEN }}
-          script: |
-            // Best-effort cleanup: never fail the job.
-            try {
-              // Only drain PR runs of this workflow, never other platforms.
-              const workflowRef = process.env.GITHUB_WORKFLOW_REF || '';
-              const workflow_id = workflowRef.split('@')[0].split('/').pop();
-              if (!workflow_id) {
-                core.warning('Cannot derive workflow file from GITHUB_WORKFLOW_REF; skip');
-                return;
-              }
+## Differences Between PR and Scheduled Runs
 
-              const { owner, repo } = context.repo;
-              const { data } = await github.rest.actions.listWorkflowRuns({
-                owner, repo, workflow_id, per_page: 100,
-              });
-              for (const run of data.workflow_runs) {
-                if (run.id === context.runId) continue;
-                if (run.status === 'completed') continue;
-                if (!(run.display_title || '').includes('(PR)')) continue;
-                core.info(`Force-cancelling ${run.display_title}: ${run.html_url}`);
-                try {
-                  await github.request(
-                    'POST /repos/{owner}/{repo}/actions/runs/{run_id}/force-cancel',
-                    { owner, repo, run_id: run.id },
-                  );
-                } catch (error) {
-                  if (error.status === 409 || error.status === 410) {
-                    core.info(`Run ${run.id} already finished`);
-                  } else {
-                    core.warning(`Failed to force-cancel ${run.id}: ${error.message}`);
-                  }
-                }
-              }
-            } catch (error) {
-              core.warning(`Skipping PR run cleanup: ${error.message}`);
-            }
+| | Scheduled / Manual Dispatch | PR-triggered |
+|---|----------------------------|---|
+| Trigger | Cron (daily) or `workflow_dispatch` | `/nightly` comment |
+| Code tested | Pre-built nightly image | Your PR's HEAD commit (source installed fresh) |
+| Test scope | All tests | Configurable via `/nightly <names>` |
+| vLLM + vllm-ascend | From image | Checked out and installed from source |
+| Test matrix | From main branch's matrix YAML | From PR branch's matrix YAML |
 
-      - id: export
-        run: |
-          {
-            echo "ascend_log_prefix=${{ env.ASCEND_LOG_PREFIX }}"
-            input_branch="${{ inputs.vllm_ascend_branch }}"
-            normalized=$(echo "$input_branch" | tr '/' '-')
-            echo "vllm_ascend_branches=[\"${normalized}\"]"
-          } >> $GITHUB_OUTPUT
+When a PR run is detected (`is_pr_test: true`), the workflow additionally:
 
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.vllm_ascend_branch }}
+1. Uninstalls any existing vllm packages in the container.
+2. Checks out the specific vllm version and your PR's vllm-ascend commit from source.
+3. Installs all dependencies from source.
+4. Installs the `aisbench` benchmark suite.
 
-      - name: Checkout PR code
-        if: github.event_name == 'workflow_dispatch' && inputs.vllm_ascend_ref != ''
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.vllm_ascend_ref }}
-          sparse-checkout: .github/workflows/configs/
-          path: ./pr
+## Test Matrix Data Source
 
-      - name: Setup Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
+The set of nightly test cases (their names, runners, test paths, model configs) is
+declared in a single data file:
 
-      - name: Checkout profiling tools
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          path: profile-source
-          sparse-checkout: tools/profiling
+```text
+.github/workflows/configs/nightly_config.yaml
+```
 
-      - name: Normalize profiling options
-        id: profile-options
-        working-directory: profile-source
-        env:
-          PROFILE_OPTIONS_JSON: ${{ inputs.profile_options_json || '{}' }}
-        run: |
-          python3 -m tools.profiling.capture configure \
-            --options-json "$PROFILE_OPTIONS_JSON" --output "$GITHUB_OUTPUT"
+The file is organized as `a2:` and `a3:` top-level keys (one per SoC). Under each
+SoC, tests are grouped by execution shape (single-node, multi-node, double-node,
+multi-card, accuracy) and each group holds a `test_config` (or `nightly` / `pr_only`
+for accuracy) list whose entries carry a `name` plus the fields consumed by the
+downstream reusable workflows (`os`, `tests`, `config_file_path`, `size`, etc.).
 
-      - name: Read A5 test matrix config
-        id: set-matrix
-        env:
-          MATRIX_FILE: ${{ github.event_name == 'workflow_dispatch' && inputs.vllm_ascend_ref != '' && './pr/.github/workflows/configs/nightly_config.yaml' || '.github/workflows/configs/nightly_config.yaml' }}
-          MATRIX_OUTPUTS: '{"multi_node":"a5.multi_node.test_config","single_node":"a5.single_node.test_config"}'
-        run: |
-          python3 -m pip install pyyaml -q
-          python3 .github/workflows/scripts/resolve_nightly_tests.py --mode=matrix
+Both the `Nightly-A2` and `Nightly-A3` workflows dynamically read this file at run
+time — there is no hardcoded test matrix in the workflow YAMLs. The
+`/nightly <name>` slash command resolves names by walking the same file from the
+PR branch, so newly added entries can be exercised on a PR before they land on
+main.
 
-  build-image:
-    name: Build nightly-a5 image
-    if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.skip_build_image != 'true')
-    strategy:
-      matrix:
-        vllm_ascend_branch: >-
-          ${{ fromJSON(format('["{0}"]', inputs.vllm_ascend_branch)) }}
-    uses: ./.github/workflows/_nightly_image_build.yaml
-    with:
-      target: a5
-      vllm_ascend_branch: ${{ matrix.vllm_ascend_branch }}
-      should_push: ${{ github.repository == 'vllm-project/vllm-ascend' && github.event_name != 'pull_request' }}
-      soc: '950'
-    secrets:
-      SWR_USERNAME: ${{ secrets.SWR_USERNAME }}
-      SWR_PASSWORD: ${{ secrets.SWR_PASSWORD }}
+## Adding a New Nightly Test Case
 
-  multi-node-tests:
-    name: multi-node
-    needs: [setup-vars, parse-trigger, build-image]
-    if: >-
-      always() &&
-      needs.parse-trigger.outputs.run == 'true' &&
-      needs.setup-vars.result == 'success' &&
-      needs.setup-vars.outputs.multi_node != '[]' &&
-      (needs.build-image.result == 'success' || needs.build-image.result == 'skipped')
-    strategy:
-      fail-fast: false
-      matrix:
-        vllm_ascend_branch: ${{ fromJSON(needs.setup-vars.outputs.vllm_ascend_branches) }}
-        test_config: ${{ fromJson(needs.setup-vars.outputs.multi_node) }}
-    uses: ./.github/workflows/_e2e_nightly_multi_node.yaml
-    with:
-      soc_version: a5
-      runner: linux-aarch64-a5-0
-      image: "swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend${{ inputs.image_repo_suffix }}:nightly-ci-${{ matrix.vllm_ascend_branch }}-a5${{ inputs.image_tag_suffix }}"
-      ascend_log_prefix: ${{ needs.setup-vars.outputs.ascend_log_prefix }}/${{ matrix.vllm_ascend_branch }}
-      vllm_ascend_branch: ${{ matrix.vllm_ascend_branch }}
-      replicas: 1
-      size: ${{ matrix.test_config.size }}
-      config_file_path: ${{ matrix.test_config.config_file_path }}
-      config_base_path: ${{ matrix.test_config.config_base_path }}
-      name: ${{ matrix.test_config.name }}
-      vllm_ascend_ref: ${{ inputs.vllm_ascend_ref || needs.parse-trigger.outputs.ref }}
-      vllm_ref: ${{ inputs.vllm_ref || '' }}
-      aop_multi_enabled: ${{ inputs.aop_enabled }}
-      profile_options_json: ${{ needs.setup-vars.outputs.profile_options }}
-      bisect_good_commit: ${{ fromJSON(inputs.bisect_args_json || '{}').good_commit || '' }}
-      bisect_bad_commit: ${{ fromJSON(inputs.bisect_args_json || '{}').bad_commit || 'HEAD' }}
-      bisect_fail_confirm_retries: ${{ fromJSON(inputs.bisect_args_json || '{}').fail_confirm_retries || '' }}
-      bisect_trial_timeout: ${{ fromJSON(inputs.bisect_args_json || '{}').trial_timeout || '' }}
-      bisect_barrier_timeout: ${{ fromJSON(inputs.bisect_args_json || '{}').barrier_timeout || '' }}
-      bisect_no_verify_good: ${{ fromJSON(inputs.bisect_args_json || '{}').no_verify_good || false }}
-      bisect_no_verify_bad: ${{ fromJSON(inputs.bisect_args_json || '{}').no_verify_bad || false }}
-      bisect_force_initial_build: ${{ fromJSON(inputs.bisect_args_json || '{}').force_initial_build || false }}
-      #bisect_config_base_path: ''
-      bisect_config_base_path: ${{ matrix.test_config.config_base_path }}
-      request_id: ${{ inputs.request_id || '' }}
-      download_path: ${{ inputs.download_path }}
-      should_run: >-
-        ${{
-          needs.parse-trigger.outputs.run == 'true' && (
-            needs.parse-trigger.outputs.filter == 'all' ||
-            contains(needs.parse-trigger.outputs.filter, format(',{0},', matrix.test_config.name))
-          )
-        }}
-    secrets:
-      HW_OBS_PROFILE_AK: ${{ secrets.HW_OBS_PROFILE_AK }}
-      HW_OBS_PROFILE_SK: ${{ secrets.HW_OBS_PROFILE_SK }}
-      KUBECONFIG_B64: ${{ secrets.KUBECONFIG_A5_B64 }}
-      OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_ID }}
-      OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
-      OPENLIBING_SECRET: ${{ secrets.OPENLIBING_SECRET }}
+To add a new test case (no need to touch the workflow YAMLs):
 
-  single-node-tests:
-    name: single-node
-    needs: [setup-vars, parse-trigger, build-image]
-    if: >-
-      always() &&
-      needs.parse-trigger.outputs.run == 'true' &&
-      needs.setup-vars.result == 'success' &&
-      needs.setup-vars.outputs.single_node != '[]' &&
-      (needs.build-image.result == 'success' || needs.build-image.result == 'skipped')
-    strategy:
-      fail-fast: false
-      max-parallel: 9
-      matrix:
-        vllm_ascend_branch: ${{ fromJSON(needs.setup-vars.outputs.vllm_ascend_branches) }}
-        test_config: ${{ fromJson(needs.setup-vars.outputs.single_node) }}
-    uses: ./.github/workflows/_e2e_nightly_single_node.yaml
-    with:
-      runner: ${{ matrix.test_config.os }}
-      soc_version: a5
-      image: "swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend${{ inputs.image_repo_suffix }}:nightly-ci-${{ matrix.vllm_ascend_branch }}-a5${{ inputs.image_tag_suffix }}"
-      tests: ${{ matrix.test_config.tests }}
-      config_file_path: ${{ matrix.test_config.config_file_path }}
-      config_base_path: ${{ matrix.test_config.config_base_path }}
-      name: ${{ matrix.test_config.name }}
-      vllm_ascend_branch: ${{ matrix.vllm_ascend_branch }}
-      should_run: >-
-        ${{
-          needs.parse-trigger.outputs.run == 'true' && (
-            needs.parse-trigger.outputs.filter == 'all' ||
-            contains(needs.parse-trigger.outputs.filter, format(',{0},', matrix.test_config.name))
-          )
-        }}
-      request_id: ${{ inputs.request_id || '' }}
-      download_path: ${{ inputs.download_path }}
-      vllm_ascend_ref: ${{ inputs.vllm_ascend_ref || '' }}
-      vllm_ref: ${{ inputs.vllm_ref || '' }}
-      aop_single_enabled: ${{ inputs.aop_enabled }}
-      profile_options_json: ${{ needs.setup-vars.outputs.profile_options }}
-      bisect_good_commit: ${{ fromJSON(inputs.bisect_args_json || '{}').good_commit || '' }}
-      bisect_bad_commit: ${{ fromJSON(inputs.bisect_args_json || '{}').bad_commit || 'HEAD' }}
-      bisect_fail_confirm_retries: ${{ fromJSON(inputs.bisect_args_json || '{}').fail_confirm_retries || '' }}
-      bisect_trial_timeout: ${{ fromJSON(inputs.bisect_args_json || '{}').trial_timeout || '' }}
-      bisect_barrier_timeout: ${{ fromJSON(inputs.bisect_args_json || '{}').barrier_timeout || '' }}
-      bisect_no_verify_good: ${{ fromJSON(inputs.bisect_args_json || '{}').no_verify_good || false }}
-      bisect_no_verify_bad: ${{ fromJSON(inputs.bisect_args_json || '{}').no_verify_bad || false }}
-      bisect_force_initial_build: ${{ fromJSON(inputs.bisect_args_json || '{}').force_initial_build || false }}
-      bisect_config_base_path: ${{ matrix.test_config.config_base_path }}
-    secrets:
-      HW_OBS_PROFILE_AK: ${{ secrets.HW_OBS_PROFILE_AK }}
-      HW_OBS_PROFILE_SK: ${{ secrets.HW_OBS_PROFILE_SK }}
-      OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_ID }}
-      OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
-      OPENLIBING_SECRET: ${{ secrets.OPENLIBING_SECRET }}
+1. Append an entry under the appropriate section in
+   `.github/workflows/configs/nightly_config.yaml`. Each entry needs at least:
+   - `name`: unique identifier used in `/nightly <name>` filters
+   - `os` (for single-node / multi-card pytest+yaml tests) or `runner` is inferred
+   - one of `tests:` (pytest directory) or `config_file_path:` (YAML-driven model config)
+   - `size` (multi-node / double-node only)
+2. Add the actual test files (pytest modules under `tests/e2e/nightly/...` or
+   YAML model configs in `tests/e2e/nightly/.../configs/`).
+3. Open a PR. Once CI is green, you can validate the new entry against real NPU
+   hardware **without** merging the PR — see *Examples* below.
 
-  parse-multi-node-profiles:
-    name: Parse multi-node profiles
-    needs: [setup-vars, parse-trigger, multi-node-tests]
-    if: >-
-      always() &&
-      needs.setup-vars.result == 'success' &&
-      needs.multi-node-tests.result != 'skipped' &&
-      needs.setup-vars.outputs.profile_parse == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        vllm_ascend_branch: ${{ fromJSON(needs.setup-vars.outputs.vllm_ascend_branches) }}
-        test_config: ${{ fromJSON(needs.setup-vars.outputs.multi_node) }}
-    uses: ./.github/workflows/_e2e_profile_parse.yaml
-    with:
-      image: "swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend${{ inputs.image_repo_suffix }}:nightly-ci-${{ matrix.vllm_ascend_branch }}-a5${{ inputs.image_tag_suffix }}"
-      prefix: nightly-profiling/${{ github.repository }}/${{ github.run_id }}/${{ github.run_attempt }}/multi-node/${{ matrix.vllm_ascend_branch }}-${{ matrix.test_config.name }}
-      ref: ${{ github.sha }}
-      should_run: >-
-        ${{ needs.parse-trigger.outputs.filter == 'all' ||
-            contains(needs.parse-trigger.outputs.filter, format(',{0},', matrix.test_config.name)) }}
-    secrets:
-      HW_OBS_PROFILE_AK: ${{ secrets.HW_OBS_PROFILE_AK }}
-      HW_OBS_PROFILE_SK: ${{ secrets.HW_OBS_PROFILE_SK }}
+## Available Test Names
 
-  parse-single-node-profiles:
-    name: Parse single-node profiles
-    needs: [setup-vars, parse-trigger, single-node-tests]
-    if: >-
-      always() &&
-      needs.setup-vars.result == 'success' &&
-      needs.single-node-tests.result != 'skipped' &&
-      needs.setup-vars.outputs.profile_parse == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        vllm_ascend_branch: ${{ fromJSON(needs.setup-vars.outputs.vllm_ascend_branches) }}
-        test_config: ${{ fromJSON(needs.setup-vars.outputs.single_node) }}
-    uses: ./.github/workflows/_e2e_profile_parse.yaml
-    with:
-      image: "swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend${{ inputs.image_repo_suffix }}:nightly-ci-${{ matrix.vllm_ascend_branch }}-a5${{ inputs.image_tag_suffix }}"
-      prefix: nightly-profiling/${{ github.repository }}/${{ github.run_id }}/${{ github.run_attempt }}/single-node/${{ matrix.vllm_ascend_branch }}-${{ matrix.test_config.name }}
-      ref: ${{ github.sha }}
-      should_run: >-
-        ${{ matrix.test_config.config_file_path != '' &&
-            (needs.parse-trigger.outputs.filter == 'all' ||
-             contains(needs.parse-trigger.outputs.filter, format(',{0},', matrix.test_config.name))) }}
-    secrets:
-      HW_OBS_PROFILE_AK: ${{ secrets.HW_OBS_PROFILE_AK }}
-      HW_OBS_PROFILE_SK: ${{ secrets.HW_OBS_PROFILE_SK }}
+The test names you can pass to `/nightly` correspond to the `name` fields under
+the matching section in `.github/workflows/configs/nightly_config.yaml`. The
+tables below mirror the current contents of that file.
 
-  clear-pre-logs:
-    runs-on: linux-aarch64-a5-0
-    needs: [multi-node-tests]
-    if: needs.multi-node-tests.result != 'skipped'
-    steps:
-      - name: Clear pre-logs on pvc
-        env:
-          VLLM_ASCEND_BRANCH: ${{ inputs.vllm_ascend_branch }}
-        run: |
-          # Only clear this branch's directory so a concurrent run of another
-          # branch keeps its in-flight logs on the shared PVC.
-          branch=$(printf '%s' "$VLLM_ASCEND_BRANCH" | tr '/' '-')
-          if [ -z "$branch" ]; then
-            echo "vllm_ascend_branch is empty; skip clearing logs"
-            exit 0
-          fi
-          echo "Clearing ${ASCEND_LOG_PREFIX}/${branch}"
-          rm -rf "${ASCEND_LOG_PREFIX:?}/${branch:?}"/* || true
+### A2 workflow (`.github/workflows/schedule_nightly_test_a2.yaml`)
 
-  merge-benchmark-artifacts:
-    name: Merge benchmark artifacts into nightly-a5.zip
-    needs: [parse-trigger, single-node-tests, multi-node-tests]
-    if: >-
-      always() &&
-      github.event_name == 'workflow_dispatch' &&
-      needs.parse-trigger.result == 'success'
-    runs-on: linux-aarch64-a5-0
-    steps:
-      - name: Merge all benchmark result artifacts
-        continue-on-error: true
-        uses: actions/upload-artifact/merge@v7
-        with:
-          name: nightly-a5
-          pattern: nightly-test-benchmark-results-*
-          compression-level: 0
-          delete-merged: true
+**Single-node tests** (`a2.single_node.test_config`):
+
+| Test name | Description |
+|-----------|-------------|
+| `test_custom_op_multi_card` | Custom operator tests (multi card) |
+| `qwen3-vl-32b-instruct-w8a8` | Qwen3-VL-32B-Instruct W8A8 |
+| `qwen3-32b-int8` | Qwen3-32B INT8 quantization |
+| `Qwen3.5-27B-w8a8-A2` | Qwen3.5-27B W8A8 |
+| `Qwen3.5-397B-A17B-w4a8-mtp` | Qwen3.5-397B-A17B W4A8 + MTP |
+
+**Multi-node tests** (`a2.multi_node.test_config`):
+
+| Test name | Description |
+|-----------|-------------|
+| `multi-node-qwen3-235b-dp` | Qwen3-235B-A22B, 2-node DP |
+| `multi-node-GLM-5.1-w8a8-A2` | GLM-5.1 W8A8, 2 nodes |
+| `multi-node-Kimi-K2.5-W4A8-A2` | Kimi-K2.5 W4A8, 2 nodes |
+
+**Accuracy tests** (`a2.accuracy.nightly` and `a2.accuracy.pr_only`):
+
+| Test name | Description | Scope |
+|-----------|-------------|-------|
+| `accuracy-group-1` | Qwen3-VL-8B, Qwen3-8B, Qwen2-Audio-7B, etc. | nightly |
+| `accuracy-group-2` | ERNIE-4.5, Molmo-7B, Llama-3.2-3B, etc. | nightly |
+| `accuracy-group-3` | Qwen3-30B-A3B, Qwen3-VL-30B-A3B, etc. | nightly |
+| `accuracy-group-4` | Qwen3-Next-80B-A3B, Qwen3-Omni-30B-A3B, etc. | nightly |
+| `pr-accuracy-group-1` | gemma-3-4b-it, internlm3-8b-instruct, etc. | pr_only |
+| `pr-accuracy-group-2` | Qwen2.5-Math-RM-72B, Hunyuan-A13B-Instruct | pr_only |
+
+The `pr-accuracy-group-*` entries only run on `/nightly` (PR-triggered) runs;
+`/nightly all` on the schedule skips them.
+
+### A3 workflow (`.github/workflows/schedule_nightly_test_a3.yaml`)
+
+**Multi-node tests** (`a3.multi_node.test_config`, 4-node):
+
+| Test name | Description |
+|-----------|-------------|
+| `multi-node-deepseek-v3.2-W8A8-EP` | DeepSeek-V3.2-W8A8 with EP, 4-node |
+
+**Double-node tests** (`a3.double_node.test_config`, 2-node, run after multi-node):
+
+| Test name | Description |
+|-----------|-------------|
+| `multi-node-deepseek-r1-w8a8-longseq` | DeepSeek-R1-W8A8 long sequence, 2-node |
+| `multi-node-qwen3-dp` | Qwen3-235B-A22B, 2-node DP |
+| `multi-node-qwenw8a8-2node-eplb` | Qwen3-235B-W8A8 with EPLB, 2-node |
+| `multi-node-dpsk3.2-2node` | DeepSeek-V3.2-W8A8, 2-node |
+| `multi-node-qwenw8a8-2node-longseq` | Qwen3-235B-W8A8 long sequence, 2-node |
+| `multi-node-qwen-disagg-pd` | Qwen3-235B disaggregated PD, 2-node |
+| `multi-node-qwen-vl-disagg-pd` | Qwen3-VL-235B disaggregated PD, 2-node |
+| `multi-node-deepseek-v3.1` | DeepSeek-V3.1-BF16, 2-node |
+| `multi-node-deepseek-v3.2-W8A8-EP` | DeepSeek-V3.2-W8A8 with EP, 4-node |
+| `multi-node-glm-5.2` | GLM-5.1-W8A8, 2-node |
+
+**Single-node tests** (`a3.single_node.test_config`):
+
+| Test name | Description |
+|-----------|-------------|
+| `mtpx-deepseek-r1-0528-w8a8` | MTP-X + DeepSeek-R1-0528-W8A8 |
+| `deepseek-r1-0528-w8a8` | DeepSeek-R1-0528-W8A8 |
+| `kimi-k2-thinking` | Kimi-K2-Thinking |
+| `qwen3-vl-235b-a22b-instruct-w8a8` | Qwen3-VL-235B-A22B-Instruct-W8A8 |
+| `deepseek-r1-0528-w8a8-prefix-cache` | DeepSeek-R1-0528-W8A8 prefix cache |
+| `deepseek-v3-2-w8a8` | DeepSeek-V3.2-W8A8 |
+| `glm-4.7-w8a8` | GLM-4.7 W8A8 |
+| `kimi-k2.5` | Kimi-K2.5 |
+| `qwen3-235b-a22b-w8a8` | Qwen3-235B-A22B-W8A8 |
+| `Qwen3.5-397B-A17B-w8a8-mtp` | Qwen3.5-397B-A17B W8A8 + MTP |
+| `MiniMax-M2.5-w8a8-QuaRot-A3` | MiniMax-M2.5 W8A8 + QuaRot |
+| `Qwen3.5-27B-w8a8-A3` | Qwen3.5-27B W8A8 |
+| `Qwen3.5-122B-A10B-W8A8-A3` | Qwen3.5-122B-A10B W8A8 |
+| `DeepSeek-V4-Flash-W8A8-A3` | DeepSeek-V4-Flash W8A8 |
+
+**Multi-card tests** (`a3.multi_card.test_config`):
+
+| Test name | Description |
+|-----------|-------------|
+| `qwen3-30b-acc` | Qwen3-30B accuracy test |
+| `qwen3-30b-a3b-w8a8` | Qwen3-30B-A3B-W8A8 |
+| `qwen3-32b-int8` | Qwen3-32B-Int8 |
+| `qwen3-32b-int8-prefix-cache` | Qwen3-32B-Int8 prefix cache |
+| `Qwen3-30B-A3B-W4A8-llm-compressor` | Qwen3-30B-A3B W4A8 via llm-compressor |
+| `Qwen3-30B-QuaRot` | Qwen3-30B QuaRot + eagle3 |
+| `Qwen3-32B-QuaRot` | Qwen3-32B QuaRot + eagle3 |
+
+:::{warning}
+The A3 resource pool has a maximum concurrency of **5×16 NPUs**. Multi-node tests
+run with `max-parallel: 2` to avoid resource exhaustion. Running `/nightly all` on
+A3 will queue a large number of jobs — prefer targeting specific test names when
+possible.
+:::
+
+## Examples
+
+Run all available nightly tests against your PR:
+
+```text
+/nightly
+```
+
+Run only the custom operator multi-card test:
+
+```text
+/nightly test_custom_op_multi_card
+```
+
+Run two specific tests at once (one per SoC):
+
+```text
+/nightly test_custom_op_multi_card mtpx-deepseek-r1-0528-w8a8
+```
+
+Run a single accuracy group (with all of its models):
+
+```text
+/nightly accuracy-group-1
+```
+
+Run a single accuracy model (only that model from a group):
+
+```text
+/nightly accuracy-group-1/Qwen3-8B
+```
+
+Re-trigger after fixing an issue: just push a new commit. The `synchronize` event
+re-runs the workflow and picks up the existing `/nightly` comment automatically — no
+need to post a new comment.
+
+## Adding a New Test Case — Worked Example
+
+To add `my-new-test` to the A2 single-node section:
+
+1. Edit `.github/workflows/configs/nightly_config.yaml`, append under
+   `a2.single_node.test_config`:
+
+   ```yaml
+     - name: my-new-test
+       os: linux-aarch64-a2b3-4
+       tests: tests/e2e/nightly/single_node/ops/multicard_ops_a2/test_my_new.py
+   ```
+
+2. Commit the new pytest file (`test_my_new.py`) in the same PR.
+
+3. Trigger from the PR:
+
+   ```text
+   /nightly my-new-test
+   ```
+
+The workflow will:
+
+- `pr_nightly_command.yml` reads your PR's `nightly_config.yaml` and resolves
+  `my-new-test` → dispatch A2 only.
+- `Nightly-A2` is dispatched at `main`, but `generate-a2-matrix` checks out your
+  PR commit and reads the new entry from the matrix.
+- `single-node-tests` runs one matrix job for `my-new-test`, with
+  `should_run=true`. The reusable workflow checks out your PR code (via
+  `vllm_ascend_ref`) and runs your pytest.
+
+## Troubleshooting
+
+**The workflow didn't start after I posted the comment.**
+
+- Check that the comment starts exactly with `/nightly` with no leading spaces or
+  extra characters before the slash.
+- Confirm you have at least Triage permission on the repository; unauthorized
+  users' comments are ignored.
+- To re-trigger after fixing an issue, simply push a new commit — the workflow will
+  reuse the existing `/nightly` comment automatically.
+
+**Only some tests ran, not the ones I expected.**
+
+- Test names are case-sensitive and must match the `name` field in
+  `.github/workflows/configs/nightly_config.yaml` exactly (see the tables above).
+- For a PR-triggered run, the matrix is loaded from your PR's
+   `nightly_config.yaml`, not main. If a name isn't in your PR's file, it won't
+  be recognized and the dispatch will be skipped.
+- Check the `parse-trigger` job output in GitHub Actions for the resolved
+  `test_filter` value.
+
+**The workflow ran with the scheduled image, not my PR code.**
+
+- Confirm the workflow was triggered by `repository_dispatch` (slash command),
+  not bare `workflow_dispatch`. The `pr_nightly_command.yml` workflow is what
+  actually dispatches `schedule_nightly_test_a2.yaml` / `_a3.yaml` with
+  `vllm_ascend_ref` pointing at your PR SHA.
+
+**A new test I added isn't being recognized.**
+
+- Confirm the entry is well-formed YAML under
+  `.github/workflows/configs/nightly_config.yaml`. The `name` field is required
+  and must be unique within the SoC's section.
+- The matrix is loaded from your PR branch, so make sure the file is committed
+  to the same branch the `/nightly` comment was posted on.
+
+**How to obtain more detailed logs to pinpoint problems for multi-node tests**
+
+- For most issues, the stdout pop-up logs from GitHub actions are sufficient (this log always represents the logs from the first node).
+- If the logs from a first node are no longer sufficient to provide effective logging information, see the summary of your jobs to download log archive for the corresponding test, which includes the framework-side logs and plog information for each node, structured as follows:
+
+  ```shell
+  .
+  ├── node0
+  │   ├── root
+  │   │   └── ascend
+  │   │       └── log
+  │   └── var
+  │       └── log
+  │           └── vllm-deepseek-v3-0f233d-0_logs.txt
+  └── node1
+      ├── root
+      │   └── ascend
+      │       └── log
+      └── var
+          └── log
+              └── vllm-deepseek-v3-0f233d-0-1_logs.txt
+  ```

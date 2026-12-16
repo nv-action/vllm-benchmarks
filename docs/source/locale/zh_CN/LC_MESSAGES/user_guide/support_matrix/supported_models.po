@@ -1,564 +1,978 @@
 # SOME DESCRIPTIVE TITLE.
-# Copyright (C) 2026, vllm-ascend team
-# This file is distributed under the same license as the vllm-ascend package.
+# Copyright (C) 2025, vllm-ascend team
+# This file is distributed under the same license as the vllm-ascend
+# package.
 # FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
 #
+#, fuzzy
 msgid ""
 msgstr ""
 "Project-Id-Version: vllm-ascend\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-07-08 14:01+0000\n"
-"PO-Revision-Date: 2026-07-08 14:01+0000\n"
-"Last-Translator: \n"
+"POT-Creation-Date: 2026-08-08 10:13+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: zh_CN <LL@li.org>\n"
 "Language: zh_CN\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
-"Generated-By: detect_po_changes.py\n"
+"Generated-By: Babel 2.18.0\n"
 
-msgid "# Supported Models"
-msgstr "# 支持的模型"
+#: ../../source/user_guide/support_matrix/supported_models.md:1
+msgid "Supported Models"
+msgstr "支持的模型"
 
+#: ../../source/user_guide/support_matrix/supported_models.md:3
 msgid ""
 "Get the latest info here: <https://github.com/vllm-project/vllm-"
 "ascend/issues/1608>"
-msgstr "获取最新信息：<https://github.com/vllm-project/vllm-ascend/issues/1608>"
+msgstr "在此获取最新信息：<https://github.com/vllm-project/vllm-ascend/issues/1608>"
 
+#: ../../source/user_guide/support_matrix/supported_models.md:5
 msgid "**Legend Description**:"
 msgstr "**图例说明**："
 
-msgid "## Text-Only Language Models"
-msgstr "## 纯文本语言模型"
+#: ../../source/user_guide/support_matrix/supported_models.md:7
+msgid "✅ = Supported model/feature"
+msgstr "✅ = 支持的模型/功能"
 
-msgid "### Pooling Models"
-msgstr "### 池化模型"
+#: ../../source/user_guide/support_matrix/supported_models.md:8
+msgid "🔵 = Experimental supported model/feature"
+msgstr "🔵 = 实验性支持的模型/功能"
 
+#: ../../source/user_guide/support_matrix/supported_models.md:9
+msgid "❌ = Not supported model/feature"
+msgstr "❌ = 不支持的模型/功能"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:10
+msgid "🟡 = Not tested or verified"
+msgstr "🟡 = 未经测试或验证"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:12
+msgid "Text-Only Language Models"
+msgstr "纯文本语言模型"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:14
+#: ../../source/user_guide/support_matrix/supported_models.md:127
+msgid "Generative Models"
+msgstr "生成式模型"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:16
+#: ../../source/user_guide/support_matrix/supported_models.md:129
+msgid "Core Supported Models"
+msgstr "核心支持的模型"
+
+#: ../../source/user_guide/support_matrix/supported_models.md
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+msgid "Ascend 950 Products"
+msgstr "Ascend 950 产品"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Model"
+msgstr "模型"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Support"
+msgstr "支持情况"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Note"
+msgstr "备注"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "BF16"
+msgstr "BF16"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Supported Hardware"
+msgstr "支持的硬件"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "W8A8"
+msgstr "W8A8"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Chunked Prefill"
+msgstr "分块预填充"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Automatic Prefix Cache"
+msgstr "自动前缀缓存"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "LoRA"
+msgstr "LoRA"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Speculative Decoding"
+msgstr "投机解码"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Async Scheduling"
+msgstr "异步调度"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Tensor Parallel"
+msgstr "张量并行"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+msgid "Pipeline Parallel"
+msgstr "流水线并行"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+msgid "Expert Parallel"
+msgstr "专家并行"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+msgid "Data Parallel"
+msgstr "数据并行"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Prefill-decode Disaggregation"
+msgstr "预填充-解码分离"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Piecewise AclGraph"
+msgstr "分段AclGraph"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Fullgraph AclGraph"
+msgstr "全图AclGraph"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "max-model-len"
+msgstr "max-model-len"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+msgid "MLP Weight Prefetch"
+msgstr "MLP权重预取"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Doc"
+msgstr "文档"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "DeepSeek V4-Flash"
+msgstr "DeepSeek V4-Flash"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "✅"
+msgstr "✅"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+msgid "Native mixed MXFP8/MXFP4 weights"
+msgstr "原生混合MXFP8/MXFP4权重"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "1M"
+msgstr "1M"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[DeepSeek V4-Flash](../../tutorials/models/DeepSeek-V4-Flash.md)"
+msgstr "[DeepSeek V4-Flash](../../tutorials/models/DeepSeek-V4-Flash.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "DeepSeek V4-Pro"
+msgstr "DeepSeek V4-Pro"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+msgid "[DeepSeek V4-Pro](../../tutorials/models/DeepSeek-V4-Pro.md)"
+msgstr "[DeepSeek V4-Pro](../../tutorials/models/DeepSeek-V4-Pro.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+msgid "DeepSeek-V3.1"
+msgstr "DeepSeek-V3.1"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "240k"
+msgstr "240k"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[DeepSeek-V3.1](../../tutorials/models/DeepSeek-V3.1.md)"
+msgstr "[DeepSeek-V3.1](../../tutorials/models/DeepSeek-V3.1.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+msgid "GLM-5.1"
+msgstr "GLM-5.1"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "200k"
+msgstr "200k"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:22
+msgid "[GLM-5.1](../../tutorials/models/GLM5.md)"
+msgstr "[GLM-5.1](../../tutorials/models/GLM5.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "A2/A3"
+msgstr "A2/A3"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[DeepSeek-V4-Pro](../../tutorials/models/DeepSeek-V4-Pro.md)"
+msgstr "[DeepSeek-V4-Pro](../../tutorials/models/DeepSeek-V4-Pro.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "DeepSeek V3/3.1"
+msgstr "DeepSeek V3/3.1"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "DeepSeek V3.2"
+msgstr "DeepSeek V3.2"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "160k"
+msgstr "160k"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[DeepSeek-V3.2](../../tutorials/models/DeepSeek-V3.2.md)"
+msgstr "[DeepSeek-V3.2](../../tutorials/models/DeepSeek-V3.2.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "DeepSeek R1"
+msgstr "DeepSeek R1"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "128k"
+msgstr "128k"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[DeepSeek-R1](../../tutorials/models/DeepSeek-R1.md)"
+msgstr "[DeepSeek-R1](../../tutorials/models/DeepSeek-R1.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+msgid "Qwen3-Dense"
+msgstr "Qwen3-Dense"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+msgid "[Qwen3-Dense](../../tutorials/models/Qwen3-Dense.md)"
+msgstr "[Qwen3-Dense](../../tutorials/models/Qwen3-Dense.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+msgid "Qwen3-30B-A3B"
+msgstr "Qwen3-30B-A3B"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+msgid "[Qwen3-30B-A3B](../../tutorials/models/Qwen3-30B-A3B.md)"
+msgstr "[Qwen3-30B-A3B](../../tutorials/models/Qwen3-30B-A3B.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "Qwen3-Coder-30B-A3B"
+msgstr "Qwen3-Coder-30B-A3B"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "🔵"
+msgstr "🔵"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[Qwen3-Coder-30B-A3B](../../tutorials/models/Qwen3-Coder-30B-A3B.md)"
+msgstr "[Qwen3-Coder-30B-A3B](../../tutorials/models/Qwen3-Coder-30B-A3B.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "Qwen3-235B-A22B"
+msgstr "Qwen3-235B-A22B"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "256k"
+msgstr "256k"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[Qwen3-235B-A22B](../../tutorials/models/Qwen3-235B-A22B.md)"
+msgstr "[Qwen3-235B-A22B](../../tutorials/models/Qwen3-235B-A22B.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "Qwen3-Next"
+msgstr "Qwen3-Next"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[Qwen3-Next](../../tutorials/models/Qwen3-Next.md)"
+msgstr "[Qwen3-Next](../../tutorials/models/Qwen3-Next.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "GLM-4.x"
+msgstr "GLM-4.x"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "198k"
+msgstr "198k"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[GLM-4.x](../../tutorials/models/GLM4.x.md)"
+msgstr "[GLM-4.x](../../tutorials/models/GLM4.x.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "GLM-5/5.1"
+msgstr "GLM-5/5.1"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[GLM-5](../../tutorials/models/GLM5.md)"
+msgstr "[GLM-5](../../tutorials/models/GLM5.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "GLM-5.2"
+msgstr "GLM-5.2"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[GLM-5](../../tutorials/models/GLM5.2.md)"
+msgstr "[GLM-5](../../tutorials/models/GLM5.2.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "Kimi-K2-Thinking"
+msgstr "Kimi-K2-Thinking"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[Kimi-K2-Thinking](../../tutorials/models/Kimi-K2-Thinking.md)"
+msgstr "[Kimi-K2-Thinking](../../tutorials/models/Kimi-K2-Thinking.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "DeepSeekOCR2"
+msgstr "DeepSeekOCR2"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[DeepSeekOCR2](../../tutorials/models/DeepSeekOCR2.md)"
+msgstr "[DeepSeekOCR2](../../tutorials/models/DeepSeekOCR2.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "MiniMax-M2.5/2.7"
+msgstr "MiniMax-M2.5/2.7"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "A2/A3/Ascend950 (Ascend950 experimental)"
+msgstr "A2/A3/Ascend950（Ascend950实验性）"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "❌"
+msgstr "❌"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "🟡"
+msgstr "🟡"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "[MiniMax-M2](../../tutorials/models/MiniMax-M2.md)"
+msgstr "[MiniMax-M2](../../tutorials/models/MiniMax-M2.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+msgid "Qwen2.5-Math-RM-72B"
+msgstr "Qwen2.5-Math-RM-72B"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+msgid "vllm-rm, tensor_parallel_size=4, max_model_len=4096"
+msgstr "vllm-rm，tensor_parallel_size=4，max_model_len=4096"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+msgid "A2"
+msgstr "A2"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "4096"
+msgstr "4096"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:33
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+msgid "[Qwen2.5-Math-RM-72B](../../tutorials/models/Qwen2.5-Math-RM-72B.md)"
+msgstr "[Qwen2.5-Math-RM-72B](../../tutorials/models/Qwen2.5-Math-RM-72B.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Atlas 300I DUO"
+msgstr "Atlas 300I DUO"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+msgid "20k"
+msgstr "20k"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:57
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "16k"
+msgstr "16k"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:65
+#: ../../source/user_guide/support_matrix/supported_models.md:171
+msgid "Extended Compatible Models"
+msgstr "扩展兼容模型"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "DeepSeek Distill (Qwen/Llama)"
+msgstr "DeepSeek Distill (Qwen/Llama)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Qwen3-based"
+msgstr "基于 Qwen3"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Qwen2"
+msgstr "Qwen2"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Qwen2.5"
+msgstr "Qwen2.5"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Qwen2-based"
+msgstr "基于 Qwen2"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "QwQ-32B"
+msgstr "QwQ-32B"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Llama2/3/3.1/3.2"
+msgstr "Llama2/3/3.1/3.2"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Internlm"
+msgstr "Internlm"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "[#1962](https://github.com/vllm-project/vllm-ascend/issues/1962)"
+msgstr "[#1962](https://github.com/vllm-project/vllm-ascend/issues/1962)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Baichuan"
+msgstr "Baichuan"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Baichuan2"
+msgstr "Baichuan2"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Phi-4-mini"
+msgstr "Phi-4-mini"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "MiniCPM"
+msgstr "MiniCPM"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "MiniCPM3"
+msgstr "MiniCPM3"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Ernie4.5"
+msgstr "Ernie4.5"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Ernie4.5-Moe"
+msgstr "Ernie4.5-Moe"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Gemma-2"
+msgstr "Gemma-2"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Gemma-3"
+msgstr "Gemma-3"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Phi-3/4"
+msgstr "Phi-3/4"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Mistral/Mistral-Instruct"
+msgstr "Mistral/Mistral-Instruct"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Hy3-preview"
+msgstr "Hy3-preview"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "A3"
+msgstr "A3"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "DeepSeek V2.5"
+msgstr "DeepSeek V2.5"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Need test"
+msgstr "需要测试"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "Mllama"
+msgstr "Mllama"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:55
+msgid "MiniMax-Text"
+msgstr "MiniMax-Text"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:93
+msgid "Pooling Models"
+msgstr "池化模型"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+msgid "Qwen3-Embedding"
+msgstr "Qwen3-Embedding"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+msgid "[Qwen3-Embedding](../../tutorials/models/Qwen3-Embedding.md)"
+msgstr "[Qwen3-Embedding](../../tutorials/models/Qwen3-Embedding.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+msgid "Qwen3-VL-Embedding"
+msgstr "Qwen3-VL-Embedding"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+msgid "[Qwen3-VL-Embedding](../../tutorials/models/Qwen3-VL-Embedding.md)"
+msgstr "[Qwen3-VL-Embedding](../../tutorials/models/Qwen3-VL-Embedding.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+msgid "Qwen3-Reranker"
+msgstr "Qwen3-Reranker"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+msgid "[Qwen3-Reranker](../../tutorials/models/Qwen3-Reranker.md)"
+msgstr "[Qwen3-Reranker](../../tutorials/models/Qwen3-Reranker.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+msgid "Qwen3-VL-Reranker"
+msgstr "Qwen3-VL-Reranker"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+msgid "[Qwen3-VL-Reranker](../../tutorials/models/Qwen3-VL-Reranker.md)"
+msgstr "[Qwen3-VL-Reranker](../../tutorials/models/Qwen3-VL-Reranker.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+msgid "Molmo"
+msgstr "Molmo"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+msgid "[1942](https://github.com/vllm-project/vllm-ascend/issues/1942)"
+msgstr "[1942](https://github.com/vllm-project/vllm-ascend/issues/1942)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+msgid "XLM-RoBERTa-based"
+msgstr "基于XLM-RoBERTa"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+msgid "Bert"
+msgstr "Bert"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:99
+msgid "Reward Model, gsm8k_correctness accuracy=0.80"
+msgstr "奖励模型，gsm8k_correctness准确率=0.80"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+msgid "FP16"
+msgstr "FP16"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+msgid "FP16; embedding and scoring"
+msgstr "FP16；嵌入和评分"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+msgid "Qwen2.5-based"
+msgstr "基于Qwen2.5"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:114
+msgid "FP16 classification"
+msgstr "FP16分类"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:125
+msgid "Multimodal Language Models"
+msgstr "多模态语言模型"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+msgid "Qwen3.5-397B-A17B"
+msgstr "Qwen3.5-397B-A17B"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+msgid "Ascend 950DT"
+msgstr "昇腾950DT"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+msgid "1010000"
+msgstr "1010000"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+msgid "[Qwen3.5-397B-A17B](../../tutorials/models/Qwen3.5-397B-A17B.md)"
+msgstr "[Qwen3.5-397B-A17B](../../tutorials/models/Qwen3.5-397B-A17B.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Qwen3.6-27B"
+msgstr "Qwen3.6-27B"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+msgid "262144"
+msgstr "262144"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:135
+#: ../../source/user_guide/support_matrix/supported_models.md:144
 msgid ""
-"| Model                | Support | Supported Hardware              | Doc |"
-msgstr "| 模型                 | 支持    | 支持的硬件                       | 文档 |"
-
-msgid "## Multimodal Language Models"
-msgstr "## 多模态语言模型"
-
-msgid "### Generative Models"
-msgstr "### 生成模型"
-
-msgid "#### Core Supported Models"
-msgstr "#### 核心支持的模型"
-
-msgid "=== \"A2/A3\""
-msgstr "=== \"A2/A3\""
-
-msgid ""
-"| Model | Support | Note | BF16 | Supported Hardware | W8A8 | Chunked "
-"Prefill | Automatic Prefix Cache | LoRA | Speculative Decoding | Async "
-"Scheduling | Tensor Parallel | Prefill-decode Disaggregation | Piecewise "
-"AclGraph | Fullgraph AclGraph | max-model-len | Doc |"
-msgstr ""
-"| 模型 | 支持 | 备注 | BF16 | 支持的硬件 | W8A8 | 分块预填充 | 自动前缀缓存 | LoRA | 推测解码 | 异步调度 |"
-" 张量并行 | 预填充-解码分离 | 分段AclGraph | 全图AclGraph | 最大模型长度 | 文档 |"
-
-msgid "=== \"Atlas 300I DUO\""
-msgstr "=== \"Atlas 300I DUO\""
-
-msgid ""
-"| Model                         | Support   | Note"
-"                                                                 |    "
-"Supported Hardware | W8A8   |  Doc |"
-msgstr ""
-"| 模型                         | 支持   | 备注"
-"                                                                 |    支持的硬件 "
-"| W8A8   |  文档 |"
-
-msgid "| Model | Support | Note | Supported Hardware | W8A8|Doc |"
-msgstr "| 模型 | 支持 | 备注 | 支持的硬件 | W8A8|文档 |"
-
-msgid ""
-"    | Qwen3.5-Dense | ✅ |  | ❌ | Atlas 300I DUO | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ "
-"| ❌ | ✅ | ✅ | 256k | "
-"[Qwen3.5-Dense](../../tutorials/models/Qwen3.5-Dense.md) |"
-msgstr ""
-"    | Qwen3.5-Dense | ✅ |  | ❌ | Atlas 300I DUO | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ "
-"| ❌ | ✅ | ✅ | 256k | "
-"[Qwen3.5-Dense](../../tutorials/models/Qwen3.5-Dense.md) |"
-
-msgid ""
-"    | Qwen3.5-35B-A3B | ✅ |  | ❌ | Atlas 300I DUO | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | "
-"✅ | ❌ | ✅ | ✅ | 256k | "
-"[Qwen3.5-35B-A3B](../../tutorials/models/Qwen3.6-35B-A3B.md) |"
-msgstr ""
-"    | Qwen3.5-35B-A3B | ✅ |  | ❌ | Atlas 300I DUO | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | "
-"✅ | ❌ | ✅ | ✅ | 256k | "
-"[Qwen3.5-35B-A3B](../../tutorials/models/Qwen3.6-35B-A3B.md) |"
-
-msgid ""
-"    | Qwen3.6-27B | ✅ |  | ❌ | Atlas 300I DUO | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | "
-"❌ | ✅ | ✅ | 256k | "
-"[Qwen3.6-27B](../../tutorials/models/Qwen3.5-27B-Qwen3.6-27B.md) |"
-msgstr ""
-"    | Qwen3.6-27B | ✅ |  | ❌ | Atlas 300I DUO | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | "
-"❌ | ✅ | ✅ | 256k | "
-"[Qwen3.6-27B](../../tutorials/models/Qwen3.5-27B-Qwen3.6-27B.md) |"
-
-msgid ""
-"    | Qwen3.6-35B-A3B | ✅ |  | ❌ | Atlas 300I DUO | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | "
-"✅ | ❌ | ✅ | ✅ | 256k | "
-"[Qwen3.6-35B-A3B](../../tutorials/models/Qwen3.6-35B-A3B.md) |"
-msgstr ""
-"    | Qwen3.6-35B-A3B | ✅ |  | ❌ | Atlas 300I DUO | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | "
-"✅ | ❌ | ✅ | ✅ | 256k | "
-"[Qwen3.6-35B-A3B](../../tutorials/models/Qwen3.6-35B-A3B.md) |"
-
-msgid ""
-"    | Qwen3.5-27B | ✅ |  | ❌ | Atlas 300I DUO | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | "
-"❌ | ✅ | ✅ | 256k | "
-"[Qwen3.5-27B](../../tutorials/models/Qwen3.5-27B-Qwen3.6-27B.md) |"
-msgstr ""
-"    | Qwen3.5-27B | ✅ |  | ❌ | Atlas 300I DUO | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | "
-"❌ | ✅ | ✅ | 256k | "
-"[Qwen3.5-27B](../../tutorials/models/Qwen3.5-27B-Qwen3.6-27B.md) |"
-
-msgid ""
-"    | Qwen3.8-27B | ✅ |  | ❌ | Atlas 300I DUO | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | "
-"❌ | ✅ | ✅ | 256k | [Qwen3.8-27B](../../tutorials/models/Qwen3.8-27B.md) |"
-msgstr ""
-"    | Qwen3.8-27B | ✅ |  | ❌ | Atlas 300I DUO | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | "
-"❌ | ✅ | ✅ | 256k | [Qwen3.8-27B](../../tutorials/models/Qwen3.8-27B.md) |"
-
-msgid ""
-"    |Qwen3.6-27B      |✅        |       |✅    | 950DT Products "
-"|✅|✅|✅||✅|✅|✅||✅|✅|✅|✅|✅|262144|| [Qwen3.5-27B / "
-"Qwen3.6-27B](../../tutorials/models/Qwen3.5-27B-Qwen3.6-27B.md) |"
-msgstr ""
-"    |Qwen3.6-27B      |✅        |       |✅    | Ascend 950DT系列产品 "
-"|✅|✅|✅||✅|✅|✅||✅|✅|✅|✅|✅|262144|| [Qwen3.5-27B / "
-"Qwen3.6-27B](../../tutorials/models/Qwen3.5-27B-Qwen3.6-27B.md) |"
-
-msgid ""
-"    | DeepSeek-V4.1-Flash                 | ✅      | W8A8; 2-node A3 or "
-"4-node A2 colocated deployment | 🟡 | A2/A3 | ✅ | 🟡 | ✅ | ❌ | ✅ | 🟡 | ✅ | ❌ |"
-" ✅ | ✅ | ❌ | ❌ | ✅ | 1048576 | "
-"[DeepSeek-V4.1-Flash](../../tutorials/models/DeepSeek-V4.1-Flash.md) |"
-msgstr ""
-"    | DeepSeek-V4.1-Flash                 | ✅      | W8A8；2 节点 A3 或 4 节点 A2 "
-"共置部署 | 🟡 | A2/A3 | ✅ | 🟡 | ✅ | ❌ | ✅ | 🟡 | ✅ | ❌ | ✅ | ✅ | ❌ | ❌ | ✅ | "
-"1048576 | "
-"[DeepSeek-V4.1-Flash](../../tutorials/models/DeepSeek-V4.1-Flash.md) |"
-
-msgid ""
-"    | Qwen3.8-Flash-Next           | 🔵      |      | ✅  | A3              | "
-"✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | 262144 | [Qwen3.8-Flash-"
-"Next](../../tutorials/models/Qwen3.8-Flash-Next.md) |"
-msgstr ""
-"    | Qwen3.8-Flash-Next           | 🔵      |      | ✅  | A3              | "
-"✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | 262144 | [Qwen3.8-Flash-"
-"Next](../../tutorials/models/Qwen3.8-Flash-Next.md) |"
-
-msgid ""
-"    |DeepSeek-V3.1|🔴|  |✅| 950DT Products |✅|✅|✅||✅|✅|✅||✅|✅|✅|✅|✅|240k|| "
-"[DeepSeek-V3.1](../../tutorials/models/DeepSeek-V3.1.md) |"
-msgstr ""
-"    |DeepSeek-V3.1|🔴|  |✅| Ascend 950DT系列产品 |✅|✅|✅||✅|✅|✅||✅|✅|✅|✅|✅|240k|| "
-"[DeepSeek-V3.1](../../tutorials/models/DeepSeek-V3.1.md) |"
-
-msgid ""
-"    | DeepSeek V3/3.1     |   🔴    |      |  ✅ |       A2/A3        | ✅ | ✅ "
-"| ✅ |  | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 240k | "
-"[DeepSeek-V3.1](../../tutorials/models/DeepSeek-V3.1.md) |"
-msgstr ""
-"    | DeepSeek V3/3.1     |   🔴    |      |  ✅ |       A2/A3        | ✅ | ✅ "
-"| ✅ |  | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 240k | "
-"[DeepSeek-V3.1](../../tutorials/models/DeepSeek-V3.1.md) |"
-
-msgid ""
-"    | DeepSeek V3.2       |   🔴    |      |  ✅ |       A2/A3        | ✅ | ✅ "
-"| ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 160k | "
-"[DeepSeek-V3.2](../../tutorials/models/DeepSeek-V3.2.md) |"
-msgstr ""
-"    | DeepSeek V3.2       |   🔴    |      |  ✅ |       A2/A3        | ✅ | ✅ "
-"| ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 160k | "
-"[DeepSeek-V3.2](../../tutorials/models/DeepSeek-V3.2.md) |"
-
-msgid ""
-"    | GLM-4.x             |   🔴    |      |      |       A2/A3        | ✅ | "
-"✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | 198k | "
-"[GLM-4.x](../../tutorials/models/GLM4.x.md) |"
-msgstr ""
-"    | GLM-4.x             |   🔴    |      |      |       A2/A3        | ✅ | "
-"✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | 198k | "
-"[GLM-4.x](../../tutorials/models/GLM4.x.md) |"
-
-msgid ""
-"    | Kimi-K2-Thinking    |   🔴     |      |      |       A2/A3       |"
-"      |  |  |  |  |  |  |  |  |  |  |  |  |  | "
-"[Kimi-K2-Thinking](../../tutorials/models/Kimi-K2-Thinking.md) |"
-msgstr ""
-"    | Kimi-K2-Thinking    |   🔴     |      |      |       A2/A3       |"
-"      |  |  |  |  |  |  |  |  |  |  |  |  |  | "
-"[Kimi-K2-Thinking](../../tutorials/models/Kimi-K2-Thinking.md) |"
-
-msgid ""
-"    | MiniMax-M2.5/2.7    |   🔴     |      |  ✅ |   A2/A3/Ascend950 "
-"(Ascend950 experimental) | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅"
-" | 200k | [MiniMax-M2](../../tutorials/models/MiniMax-M2.md) |"
-msgstr ""
-"    | MiniMax-M2.5/2.7    |   🔴     |      |  ✅ |   A2/A3/Ascend950 "
-"(Ascend950 实验性) | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ | 200k |"
-" [MiniMax-M2](../../tutorials/models/MiniMax-M2.md) |"
-
-msgid ""
-"    | Kimi-K2.5            | 🔴      |      |      | A2/A3              |  | "
-"✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | 262144 | "
-"[Kimi-K2.5](../../tutorials/models/Kimi-K2.5.md) |"
-msgstr ""
-"    | Kimi-K2.5            | 🔴      |      |      | A2/A3              |  | "
-"✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | 262144 | "
-"[Kimi-K2.5](../../tutorials/models/Kimi-K2.5.md) |"
-
-msgid ""
-"    | GLM-5.1 | ✅ |  | ✅ | 950DT Products | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ "
-"| ✅ | ✅ |  | ✅ | 200k |  | [GLM-5.1](../../tutorials/models/GLM5.md) |"
-msgstr ""
-"    | GLM-5.1 | ✅ |  | ✅ | Ascend 950DT系列产品 | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ |  | "
-"✅ | ✅ | ✅ |  | ✅ | 200k |  | [GLM-5.1](../../tutorials/models/GLM5.md) |"
-
-msgid ""
-"    | GLM-5.2 | ✅ | W8A8C8 MXFP8 / W4A4C8 MXFP4 | 🟡 | 950DT Products | ✅ | 🟡"
-" | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 | ✅ | 🟡 |  | "
-"[GLM-5.2](../../tutorials/models/GLM5.2.md) |"
-msgstr ""
-"    | GLM-5.2 | ✅ | W8A8C8 MXFP8 / W4A4C8 MXFP4 | 🟡 | Ascend 950DT系列产品 | ✅ |"
-" 🟡 | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 | ✅ | 🟡 |  | "
-"[GLM-5.2](../../tutorials/models/GLM5.2.md) |"
-
-msgid ""
-"    | GLM-5.3 | ✅ | W8A8C8 MXFP8 / W4A4C8 MXFP4 | 🟡 | 950DT Products | ✅ | 🟡"
-" | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 | ✅ | 1M |  | "
-"[GLM-5.3](../../tutorials/models/GLM5.2.md) |"
-msgstr ""
-"    | GLM-5.3 | ✅ | W8A8C8 MXFP8 / W4A4C8 MXFP4 | 🟡 | Ascend 950DT系列产品 | ✅ |"
-" 🟡 | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 | ✅ | 1M |  | "
-"[GLM-5.3](../../tutorials/models/GLM5.2.md) |"
-
-msgid ""
-"    | GLM-5.2 | ✅ | W8A8C8 | ✅ | A2/A3 | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | "
-"✅ | ✅ | ✅ | ✅ | 200k | [GLM-5.2](../../tutorials/models/GLM5.2.md) |"
-msgstr ""
-"    | GLM-5.2 | ✅ | W8A8C8 | ✅ | A2/A3 | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | "
-"✅ | ✅ | ✅ | ✅ | 200k | [GLM-5.2](../../tutorials/models/GLM5.2.md) |"
-
-msgid ""
-"    | GLM-5.3 | ✅ | W8A8C8 | ✅ | A2/A3 | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | "
-"✅ | ✅ | ✅ | ✅ | 135k (A2) / 1M (A3) | "
-"[GLM-5.3](../../tutorials/models/GLM5.2.md) |"
-msgstr ""
-"    | GLM-5.3 | ✅ | W8A8C8 | ✅ | A2/A3 | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | "
-"✅ | ✅ | ✅ | ✅ | 135k (A2) / 1M (A3) | "
-"[GLM-5.3](../../tutorials/models/GLM5.2.md) |"
-
-msgid ""
-"    | GLM-5.3-Flash | ✅ | Text, image, video | ✅ | 950DT Products | ✅ | ✅ | "
-"✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 133120 |  | "
-"[GLM-5.3-Flash](../../tutorials/models/GLM5.3-Flash.md) |"
-msgstr ""
-"    | GLM-5.3-Flash | ✅ | 文本、图像、视频 | ✅ | Ascend 950DT系列产品 | ✅ | ✅ | ✅ |  | ✅"
-" | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 133120 |  | "
-"[GLM-5.3-Flash](../../tutorials/models/GLM5.3-Flash.md) |"
-
-msgid ""
-"    | GLM-5.3-Flash | ✅ | Text, image, video | ✅ | A2/A3 | ✅ | ✅ | ✅ |  | ✅ "
-"| ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 200k (A2) / 1M (A3) | "
-"[GLM-5.3-Flash](../../tutorials/models/GLM5.3-Flash.md) |"
-msgstr ""
-"    | GLM-5.3-Flash | ✅ | 文本、图像、视频 | ✅ | A2/A3 | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | "
-"✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 200k (A2) / 1M (A3) | "
-"[GLM-5.3-Flash](../../tutorials/models/GLM5.3-Flash.md) |"
-
-msgid ""
-"This list is based on the vLLM main community model list and categorizes the"
-" support status of vllm-ascend with labels such as Supported, Experimental, "
-"and Unmaintained. Models not listed may be verified independently."
-msgstr ""
-"本列表基于 vLLM 主社区模型列表，并使用 Supported（已支持）、Experimental（实验性）和 "
-"Unmaintained（不再维护）等标签对 vllm-ascend 的支持状态进行分类。未列出的模型可自行验证。"
-
-msgid "|Legend|Description|Usage|Recommendation|"
-msgstr "|图例|说明|用途|建议|"
-
-msgid ""
-"|✅|Supported|Fully implemented and verified, meeting both functional and "
-"performance standards.|Can be used in production environments.|"
-msgstr "|✅|已支持|已完整实现并验证，功能与性能均达到标准。|可用于生产环境。|"
-
-msgid ""
-"|🔵|Experimental|Implemented and basically functional, but still under "
-"improvement. May have instability or performance fluctuations.|Can be used "
-"for testing/pre-research, production use requires risk assessment.|"
-msgstr "|🔵|实验性|已实现且基本可用，但仍处于改进阶段。可能存在不稳定或性能波动。|可用于测试/预研，生产使用需评估风险。|"
-
-msgid ""
-"|🟡|Unverified|Code has been merged but not yet subjected to system testing. "
-"Behavior is uncertain and cannot be evaluated.|Users assume the risk of "
-"use.|"
-msgstr "|🟡|未验证|代码已合入但尚未经过系统测试。行为不确定，无法评估。|使用风险由用户自行承担。|"
-
-msgid ""
-"|🔴|Unmaintained|Previously supported, but now discontinued and no longer "
-"maintained. Issues will not be fixed.|Do not use in new projects.|"
-msgstr "|🔴|不再维护|此前支持，但现已停止且不再维护。问题将不再修复。|请勿在新项目中使用。|"
-
-msgid ""
-"|❌|Unsupported|Not implemented in the current version and cannot be "
-"used.|Not available.|"
-msgstr "|❌|不支持|当前版本未实现，无法使用。|不可用。|"
-
-msgid "=== \"950PR&950DT Products\""
-msgstr "=== \"Ascend 950PR&950DT系列产品\""
-
-msgid ""
-"| Model   | Support   | Note   | BF16 | Supported Hardware | W8A8 | Chunked "
-"Prefill | Automatic Prefix Cache | LoRA | Speculative Decoding | Async "
-"Scheduling | Tensor Parallel | Pipeline Parallel | Expert Parallelism | Data"
-" Parallel | Prefill-decode Disaggregation | Piecewise AclGraph | Fullgraph "
-"AclGraph | max-model-len | MLP Weight Prefetch | Doc |"
-msgstr ""
-"| 模型   | 支持   | 备注   | BF16 | 支持硬件 | W8A8 | Chunked Prefill | Automatic "
-"Prefix Cache | LoRA | 投机推理 | 异步调度 | 张量并行 | 流水线并行 | 专家并行 | 数据并行 | Prefill-"
-"decode 分离 | Piecewise AclGraph | Fullgraph AclGraph | max-model-len | MLP "
-"权重预取 | 文档 |"
-
-msgid ""
-"|       Model         | Support | Note | BF16 | Supported Hardware | W8A8 | "
-"Chunked Prefill | Automatic Prefix Cache | LoRA | Speculative Decoding | "
-"Async Scheduling | Tensor Parallel | Pipeline Parallel | Expert Parallelism "
-"| Data Parallel | Prefill-decode Disaggregation | Piecewise AclGraph | "
-"Fullgraph AclGraph | max-model-len | Doc |"
-msgstr ""
-"|       模型         | 支持 | 备注 | BF16 | 支持硬件 | W8A8 | Chunked Prefill | "
-"Automatic Prefix Cache | LoRA | 投机推理 | 异步调度 | 张量并行 | 流水线并行 | 专家并行 | 数据并行 | "
-"Prefill-decode 分离 | Piecewise AclGraph | Fullgraph AclGraph | max-model-len "
-"| 文档 |"
-
-msgid ""
-"    | GLM-5.1             |   ✅    |      |  ✅ |       A2/A3        | ✅ | ✅ "
-"| ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 200k | "
-"[GLM-5.1](../../tutorials/models/GLM5.md) |"
-msgstr ""
-"    | GLM-5.1             |   ✅    |      |  ✅ |       A2/A3        | ✅ | ✅ "
-"| ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 200k | "
-"[GLM-5.1](../../tutorials/models/GLM5.md) |"
-
-msgid ""
-"    | Qwen2.5-Math-RM-72B |   🔴    | vllm-rm, tensor_parallel_size=4, "
-"max_model_len=4096 | ✅ | A2 | ✅ | 🟡 | 🟡 | ❌ | 🟡 | ✅ | ✅ | 🟡 | 🟡 | 🟡 | 🟡 | 🟡 "
-"| 🟡 | 4096 | [Qwen2.5-Math-RM-72B](../../tutorials/models/Qwen2.5-Math-"
-"RM-72B.md) |"
-msgstr ""
-"    | Qwen2.5-Math-RM-72B |   🔴    | vllm-rm, tensor_parallel_size=4, "
-"max_model_len=4096 | ✅ | A2 | ✅ | 🟡 | 🟡 | ❌ | 🟡 | ✅ | ✅ | 🟡 | 🟡 | 🟡 | 🟡 | 🟡 "
-"| 🟡 | 4096 | [Qwen2.5-Math-RM-72B](../../tutorials/models/Qwen2.5-Math-"
-"RM-72B.md) |"
-
-msgid ""
-"    | Hy3-preview | 🔴 |   |  |A3|  |  |  |  |  |  | |  |  |  |  |  |  |  | "
-"[Hy3-preview](../../tutorials/models/Hy3-preview.md)  |"
-msgstr ""
-"    | Hy3-preview | 🔴 |   |  |A3|  |  |  |  |  |  | |  |  |  |  |  |  |  | "
-"[Hy3-preview](../../tutorials/models/Hy3-preview.md)  |"
-
-msgid ""
-"    | Qwen3-Embedding       | 🔴      | Ascend 950DT&950PR Products      | "
-"[Qwen3-Embedding](../../tutorials/models/Qwen3-Embedding.md) |"
-msgstr ""
-"    | Qwen3-Embedding       | 🔴      | Ascend 950DT&950PR系列产品      | "
-"[Qwen3-Embedding](../../tutorials/models/Qwen3-Embedding.md) |"
-
-msgid ""
-"    | Qwen3-VL-Embedding    | 🔴      | Ascend 950DT&950PR Products      | "
-"[Qwen3-VL-Embedding](../../tutorials/models/Qwen3-VL-Embedding.md) |"
-msgstr ""
-"    | Qwen3-VL-Embedding    | 🔴      | Ascend 950DT&950PR系列产品      | "
-"[Qwen3-VL-Embedding](../../tutorials/models/Qwen3-VL-Embedding.md) |"
-
-msgid ""
-"    | Qwen3-Reranker        | 🔴      | Ascend 950DT&950PR Products      | "
-"[Qwen3-Reranker](../../tutorials/models/Qwen3-Reranker.md) |"
-msgstr ""
-"    | Qwen3-Reranker        | 🔴      | Ascend 950DT&950PR系列产品      | "
-"[Qwen3-Reranker](../../tutorials/models/Qwen3-Reranker.md) |"
-
-msgid ""
-"    | Qwen3-VL-Reranker     | 🔴      | Ascend 950DT&950PR Products      | "
-"[Qwen3-VL-Reranker](../../tutorials/models/Qwen3-VL-Reranker.md) |"
-msgstr ""
-"    | Qwen3-VL-Reranker     | 🔴      | Ascend 950DT&950PR系列产品      | "
-"[Qwen3-VL-Reranker](../../tutorials/models/Qwen3-VL-Reranker.md) |"
-
-msgid ""
-"    | Qwen3-Embedding               | 🔴        |"
-"                                                                      |"
-"         A2/A3        | 🟡 | "
-"[Qwen3-Embedding](../../tutorials/models/Qwen3-Embedding.md)|"
-msgstr ""
-"    | Qwen3-Embedding               | 🔴        |"
-"                                                                      |"
-"         A2/A3        | 🟡 | "
-"[Qwen3-Embedding](../../tutorials/models/Qwen3-Embedding.md)|"
-
-msgid ""
-"    | Qwen3-Reranker                | 🔴        |"
-"                                                                      |"
-"         A2/A3        | 🟡 | "
-"[Qwen3-Reranker](../../tutorials/models/Qwen3-Reranker.md)|"
-msgstr ""
-"    | Qwen3-Reranker                | 🔴        |"
-"                                                                      |"
-"         A2/A3        | 🟡 | "
-"[Qwen3-Reranker](../../tutorials/models/Qwen3-Reranker.md)|"
-
-msgid ""
-"    | Qwen2.5-Math-RM-72B           | 🔴        | Reward Model, "
-"gsm8k_correctness accuracy=0.80 | A2 | [Qwen2.5-Math-"
-"RM-72B](../../tutorials/models/Qwen2.5-Math-RM-72B.md) |"
-msgstr ""
-"    | Qwen2.5-Math-RM-72B           | 🔴        | 奖励模型，gsm8k_correctness "
-"accuracy=0.80 | A2 | [Qwen2.5-Math-"
-"RM-72B](../../tutorials/models/Qwen2.5-Math-RM-72B.md) |"
-
-msgid ""
-"    | Qwen3-Embedding | 🔴 | FP16 | Atlas 300I DUO |🟡| "
-"[Qwen3_Embedding](../../tutorials/models/Qwen3-Embedding.md) |"
-msgstr ""
-"    | Qwen3-Embedding | 🔴 | FP16 | Atlas 300I DUO |🟡| "
-"[Qwen3_Embedding](../../tutorials/models/Qwen3-Embedding.md) |"
-
-msgid ""
-"    | Qwen3-Reranker  | 🔴 | FP16 | Atlas 300I DUO |🟡| "
-"[Qwen3_Reranker](../../tutorials/models/Qwen3-Reranker.md) |"
-msgstr ""
-"    | Qwen3-Reranker  | 🔴 | FP16 | Atlas 300I DUO |🟡| "
-"[Qwen3_Reranker](../../tutorials/models/Qwen3-Reranker.md) |"
-
-msgid ""
-"| Model           | Support  | Note   | BF16 | Supported Hardware | W8A8 | "
-"Chunked Prefill | Automatic Prefix Cache | LoRA | Speculative Decoding | "
-"Async Scheduling | Tensor Parallel | Pipeline Parallel | Expert Parallelism "
-"| Data Parallel | Prefill-decode Disaggregation | Piecewise AclGraph | "
-"Fullgraph AclGraph | max-model-len | MLP Weight Prefetch | Doc |"
-msgstr ""
-"| 模型           | 支持  | 备注   | BF16 | 支持硬件 | W8A8 | Chunked Prefill | "
-"Automatic Prefix Cache | LoRA | 投机推理 | 异步调度 | 张量并行 | 流水线并行 | 专家并行 | 数据并行 | "
-"Prefill-decode 分离 | Piecewise AclGraph | Fullgraph AclGraph | max-model-len "
-"| MLP 权重预取 | 文档 |"
-
-msgid ""
-"    |Qwen3.5-397B-A17B|✅        | Text, image, video |✅    | 950DT Products "
-"|✅|✅|✅||✅|✅|✅||✅|✅|✅|✅|✅|1010000|| "
-"[Qwen3.5-397B-A17B](../../tutorials/models/Qwen3.5-397B-A17B.md) |"
-msgstr ""
-"    |Qwen3.5-397B-A17B|✅        | 文本、图像、视频 |✅    | Ascend 950DT系列产品 "
-"|✅|✅|✅||✅|✅|✅||✅|✅|✅|✅|✅|1010000|| "
-"[Qwen3.5-397B-A17B](../../tutorials/models/Qwen3.5-397B-A17B.md) |"
-
-msgid ""
-"    |Qwen3.6-35B-A3B  |✅        |       |✅    | 950DT Products |✅|✅|✅||✅ | ✅"
-" | ✅ |  | ✅ | ✅ | ❌ | ✅ | ✅ | 135168 | | "
-"[Qwen3.6-35B-A3B](../../tutorials/models/Qwen3.6-35B-A3B.md) |"
-msgstr ""
-"    |Qwen3.6-35B-A3B  |✅        |       |✅    | Ascend 950DT系列产品 |✅|✅|✅||✅ |"
-" ✅ | ✅ |  | ✅ | ✅ | ❌ | ✅ | ✅ | 135168 | | "
-"[Qwen3.6-35B-A3B](../../tutorials/models/Qwen3.6-35B-A3B.md) |"
-
-msgid ""
-"|                Model                | Support | Note | BF16 | Supported "
-"Hardware | W8A8 | Chunked Prefill | Automatic Prefix Cache | LoRA | "
-"Speculative Decoding | Async Scheduling | Tensor Parallel | Pipeline "
-"Parallel | Expert Parallelism | Data Parallel | Prefill-decode "
-"Disaggregation | Piecewise AclGraph | Fullgraph AclGraph | max-model-len | "
-"Doc |"
-msgstr ""
-"|                模型                | 支持 | 备注 | BF16 | 支持硬件 | W8A8 | Chunked "
-"Prefill | Automatic Prefix Cache | LoRA | 投机推理 | 异步调度 | 张量并行 | 流水线并行 | 专家并行 "
-"| 数据并行 | Prefill-decode 分离 | Piecewise AclGraph | Fullgraph AclGraph | max-"
-"model-len | 文档 |"
-
-msgid ""
-"    | Qwen3.5-397B-A17B                   | ✅     | Text, image, video | ✅  "
-"| A2/A3              | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | "
-"1010000 | [Qwen3.5-397B-A17B](../../tutorials/models/Qwen3.5-397B-A17B.md) |"
-msgstr ""
-"    | Qwen3.5-397B-A17B                   | ✅     | 文本、图像、视频 | ✅  | A2/A3"
-"              | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | 1010000 | "
-"[Qwen3.5-397B-A17B](../../tutorials/models/Qwen3.5-397B-A17B.md) |"
-
-msgid ""
-"    | Qwen3.5-27B / Qwen3.6-27B           | ✅      |      | ✅  | A2/A3"
-"              | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | 262144 | "
 "[Qwen3.5-27B / "
-"Qwen3.6-27B](../../tutorials/models/Qwen3.5-27B-Qwen3.6-27B.md) |"
+"Qwen3.6-27B](../../tutorials/models/Qwen3.5-27B-Qwen3.6-27B.md)"
 msgstr ""
-"    | Qwen3.5-27B / Qwen3.6-27B           | ✅      |      | ✅  | A2/A3"
-"              | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | 262144 | "
 "[Qwen3.5-27B / "
-"Qwen3.6-27B](../../tutorials/models/Qwen3.5-27B-Qwen3.6-27B.md) |"
+"Qwen3.6-27B](../../tutorials/models/Qwen3.5-27B-Qwen3.6-27B.md)"
 
-msgid ""
-"    | Qwen3.6-35B-A3B                     | ✅      |      | ✅  | A2/A3"
-"              | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ❌ | ✅ | ✅ | 135168 | "
-"[Qwen3.6-35B-A3B](../../tutorials/models/Qwen3.6-35B-A3B.md) |"
-msgstr ""
-"    | Qwen3.6-35B-A3B                     | ✅      |      | ✅  | A2/A3"
-"              | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ❌ | ✅ | ✅ | 135168 | "
-"[Qwen3.6-35B-A3B](../../tutorials/models/Qwen3.6-35B-A3B.md) |"
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Qwen3-VL"
+msgstr "Qwen3-VL"
 
-msgid ""
-"    | Kimi-K2.6                 | ✅      |      |      | A2/A3              "
-"|  | ✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | 262144 | "
-"[Kimi-K2.6](../../tutorials/models/Kimi-K2.6.md) |"
-msgstr ""
-"    | Kimi-K2.6                 | ✅      |      |      | A2/A3              "
-"|  | ✅ | ✅ |  | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | 262144 | "
-"[Kimi-K2.6](../../tutorials/models/Kimi-K2.6.md) |"
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "[Qwen-VL-Dense](../../tutorials/models/Qwen-VL-Dense.md)"
+msgstr "[Qwen-VL-Dense](../../tutorials/models/Qwen-VL-Dense.md)"
 
-msgid ""
-"    | PaddleOCR-VL | 🔴 |  |  | A2/A3 |  |  |  |  |  |  |  |  |  |  |  |  |  "
-"|  | [PaddleOCR-VL](../../tutorials/models/PaddleOCR-VL.md) |"
-msgstr ""
-"    | PaddleOCR-VL | 🔴 |  |  | A2/A3 |  |  |  |  |  |  |  |  |  |  |  |  |  "
-"|  | [PaddleOCR-VL](../../tutorials/models/PaddleOCR-VL.md) |"
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+msgid "Qwen3-VL-30B-A3B/Qwen3-VL-235B-A22B"
+msgstr "Qwen3-VL-30B-A3B/Qwen3-VL-235B-A22B"
 
+#: ../../source/user_guide/support_matrix/supported_models.md:144
 msgid ""
-"    | Kimi-K3.1-Pro | 🔵 |  |  | 950DT Products |  |  | ✅ |  | ✅ |  | ✅ | ✅ |"
-" ✅ | ✅ | ✅ |  | ✅ | 1048576 |  | "
-"[Kimi-K3.1-Pro](../../tutorials/models/Kimi-K3.1-Pro.md) |"
+"[Qwen3-VL-30B-A3B](../../tutorials/models/Qwen3-VL-30B-A3B-Instruct.md)/[Qwen3-VL-235B-A22B](../../tutorials/models/Qwen3-VL-235B-A22B-Instruct.md)"
 msgstr ""
-"    | Kimi-K3.1-Pro | 🔵 |  |  | Ascend 950DT系列产品 |  |  | ✅ |  | ✅ |  | ✅ | ✅"
-" | ✅ | ✅ | ✅ |  | ✅ | 1048576 |  | "
-"[Kimi-K3.1-Pro](../../tutorials/models/Kimi-K3.1-Pro.md) |"
+"[Qwen3-VL-30B-A3B](../../tutorials/models/Qwen3-VL-30B-A3B-Instruct.md)/[Qwen3-VL-235B-A22B](../../tutorials/models/Qwen3-VL-235B-A22B-Instruct.md)"
 
-msgid ""
-"    | MiniMax-M3.1-Flash | ✅ | Supported on main and v0.32.0rc |  | 950DT "
-"products | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 | ✅ | 1M |  | "
-"[MiniMax-M3.1-Flash](../../tutorials/models/MiniMax-M3.1-Flash.md) |"
-msgstr ""
-"    | MiniMax-M3.1-Flash | ✅ | 已在 main 和 v0.32.0rc 上支持 |  | Ascend 950DT系列产品"
-" | ✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 | ✅ | 1M |  | "
-"[MiniMax-M3.1-Flash](../../tutorials/models/MiniMax-M3.1-Flash.md) |"
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+msgid "Qwen3.5-27B / Qwen3.6-27B"
+msgstr "Qwen3.5-27B / Qwen3.6-27B"
 
-msgid ""
-"    | Kimi-K3.1-Pro | 🔵 |  |  | A3 |  |  | ✅ |  | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ |"
-"  | ✅ | 1048576 | [Kimi-K3.1-Pro](../../tutorials/models/Kimi-K3.1-Pro.md) |"
-msgstr ""
-"    | Kimi-K3.1-Pro | 🔵 |  |  | A3 |  |  | ✅ |  | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ |"
-"  | ✅ | 1048576 | [Kimi-K3.1-Pro](../../tutorials/models/Kimi-K3.1-Pro.md) |"
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Qwen3.6-35B-A3B"
+msgstr "Qwen3.6-35B-A3B"
 
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "[Qwen3.6-35B-A3B](../../tutorials/models/Qwen3.6-35B-A3B.md)"
+msgstr "[Qwen3.6-35B-A3B](../../tutorials/models/Qwen3.6-35B-A3B.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+msgid "Qwen3-Omni-30B-A3B-Thinking"
+msgstr "Qwen3-Omni-30B-A3B-Thinking"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:144
 msgid ""
-"    | MiniMax-M3.1-Flash | ✅ | Supported on main and v0.32.0rc |  | A2/A3 | "
-"✅ | ✅ | ✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 | ✅ | 1M | "
-"[MiniMax-M3.1-Flash](../../tutorials/models/MiniMax-M3.1-Flash.md) |"
+"[Qwen3-Omni-30B-A3B-Thinking](../../tutorials/models/Qwen3-Omni-30B-A3B-Thinking.md)"
 msgstr ""
-"    | MiniMax-M3.1-Flash | ✅ | 已在 main 和 v0.32.0rc 上支持 |  | A2/A3 | ✅ | ✅ | "
-"✅ |  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 | ✅ | 1M | "
-"[MiniMax-M3.1-Flash](../../tutorials/models/MiniMax-M3.1-Flash.md) |"
+"[Qwen3-Omni-30B-A3B-Thinking](../../tutorials/models/Qwen3-Omni-30B-A3B-Thinking.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+msgid "Kimi-K2.5/Kimi-K2.6"
+msgstr "Kimi-K2.5/Kimi-K2.6"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:144
+msgid ""
+"[Kimi-K2.5](../../tutorials/models/Kimi-K2.5.md)/[Kimi-K2.6](../../tutorials/models/Kimi-K2.6.md)"
+msgstr ""
+"[Kimi-K2.5](../../tutorials/models/Kimi-K2.5.md)/[Kimi-K2.6](../../tutorials/models/Kimi-K2.6.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Qwen3.5-Dense"
+msgstr "Qwen3.5-Dense"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "[Qwen3.5-Dense](../../tutorials/models/Qwen3.5-Dense.md)"
+msgstr "[Qwen3.5-Dense](../../tutorials/models/Qwen3.5-Dense.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Qwen3.5-35B-A3B"
+msgstr "Qwen3.5-35B-A3B"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "[Qwen3.5-35B-A3B](../../tutorials/models/Qwen3.6-35B-A3B.md)"
+msgstr "[Qwen3.5-35B-A3B](../../tutorials/models/Qwen3.6-35B-A3B.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "[Qwen3.6-27B](../../tutorials/models/Qwen3.5-27B-Qwen3.6-27B.md)"
+msgstr "[Qwen3.6-27B](../../tutorials/models/Qwen3.5-27B-Qwen3.6-27B.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "PaddleOCR-VL"
+msgstr "PaddleOCR-VL"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "[PaddleOCR-VL](../../tutorials/models/PaddleOCR-VL.md)"
+msgstr "[PaddleOCR-VL](../../tutorials/models/PaddleOCR-VL.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "Qwen3-ASR"
+msgstr "Qwen3-ASR"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:158
+msgid "[Qwen3-ASR-1.7B](../../tutorials/models/Qwen3-ASR-1.7B.md)"
+msgstr "[Qwen3-ASR-1.7B](../../tutorials/models/Qwen3-ASR-1.7B.md)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Qwen2-VL"
+msgstr "Qwen2-VL"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Qwen3-Omni"
+msgstr "Qwen3-Omni"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "QVQ"
+msgstr "QVQ"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Qwen2-Audio"
+msgstr "Qwen2-Audio"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Aria"
+msgstr "Aria"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "LLaVA-Next"
+msgstr "LLaVA-Next"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "LLaVA-Next-Video"
+msgstr "LLaVA-Next-Video"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "MiniCPM-V"
+msgstr "MiniCPM-V"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Mistral3"
+msgstr "Mistral3"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Phi-3-Vision/Phi-3.5-Vision"
+msgstr "Phi-3-Vision/Phi-3.5-Vision"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Gemma3"
+msgstr "Gemma3"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Llama3.2"
+msgstr "Llama3.2"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Llama4"
+msgstr "Llama4"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "[1972](https://github.com/vllm-project/vllm-ascend/issues/1972)"
+msgstr "[1972](https://github.com/vllm-project/vllm-ascend/issues/1972)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Keye-VL-8B-Preview"
+msgstr "Keye-VL-8B-Preview"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "[1961](https://github.com/vllm-project/vllm-ascend/issues/1961)"
+msgstr "[1961](https://github.com/vllm-project/vllm-ascend/issues/1961)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Florence-2"
+msgstr "Florence-2"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "[2259](https://github.com/vllm-project/vllm-ascend/issues/2259)"
+msgstr "[2259](https://github.com/vllm-project/vllm-ascend/issues/2259)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "GLM-4V"
+msgstr "GLM-4V"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "[2260](https://github.com/vllm-project/vllm-ascend/issues/2260)"
+msgstr "[2260](https://github.com/vllm-project/vllm-ascend/issues/2260)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "InternVL2.0/2.5/3.0<br>InternVideo2.5/Mono-InternVL"
+msgstr "InternVL2.0/2.5/3.0<br>InternVideo2.5/Mono-InternVL"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "[2064](https://github.com/vllm-project/vllm-ascend/issues/2064)"
+msgstr "[2064](https://github.com/vllm-project/vllm-ascend/issues/2064)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Whisper"
+msgstr "Whisper"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "[2262](https://github.com/vllm-project/vllm-ascend/issues/2262)"
+msgstr "[2262](https://github.com/vllm-project/vllm-ascend/issues/2262)"
+
+#: ../../source/user_guide/support_matrix/supported_models.md:156
+msgid "Ultravox"
+msgstr "Ultravox"
+
+#~ msgid "Atlas inference products"
+#~ msgstr "Atlas 推理产品"

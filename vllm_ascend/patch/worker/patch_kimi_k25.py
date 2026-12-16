@@ -21,19 +21,13 @@ import torch.nn.functional as F
 from vllm.model_executor.models.kimi_k25_vit import (
     Learnable2DInterpPosEmbDivided_fixed,
     MoonViT3dPretrainedModel,
+    get_rope_shape_decorate,
 )
 
-from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
-from vllm_ascend.utils import vllm_version_is
-
-if vllm_version_is("0.33.0"):
-    # 0.33.0 decorates its torch-compiled `get_rope_shape` with a first-call
-    # warmup; main removed both the decorator and the compile wrapper.
-    import vllm.model_executor.models.kimi_k25_vit as kimi_k25_vit  # type: ignore[import-not-found]
-
-    get_rope_shape_decorate = kimi_k25_vit.get_rope_shape_decorate  # type: ignore[attr-defined]
+from vllm_ascend.utils import AscendDeviceType, get_ascend_device_type
 
 
+@get_rope_shape_decorate
 def get_rope_shape(org, interpolation_mode, shape):
     return (
         F.interpolate(
@@ -45,12 +39,6 @@ def get_rope_shape(org, interpolation_mode, shape):
         .permute((1, 2, 0))
         .flatten(end_dim=1)
     )
-
-
-if vllm_version_is("0.33.0"):
-    # Keep the release lane's first-call warmup; the Ascend function is plain,
-    # so on main the decorator no longer exists and nothing is dropped.
-    get_rope_shape = get_rope_shape_decorate(get_rope_shape)
 
 
 class AscendLearnable2DInterpPosEmbDivided_fixed(nn.Module):
@@ -94,7 +82,7 @@ Learnable2DInterpPosEmbDivided_fixed.forward = AscendLearnable2DInterpPosEmbDivi
 # the `dtype=model_config.dtype` (e.g. bf16) would overwrite the fp8 parameters
 # created by the Ascend quantization scheme, causing a dtype mismatch later
 # in weight_loader when the checkpoint's fp8 weights are loaded.
-if get_current_hardware_profile().supports(HardwareCapability.FP8_ATTENTION):
+if get_ascend_device_type() == AscendDeviceType.A5:
     _original_moonvit_to = MoonViT3dPretrainedModel.to
 
     def _patched_moonvit_to(self, *args, **kwargs):

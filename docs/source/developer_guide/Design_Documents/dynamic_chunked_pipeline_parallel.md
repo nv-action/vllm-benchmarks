@@ -1,10 +1,6 @@
 # Dynamic Chunked Pipeline Parallel (CPP)
 
-CPP uses profiling-based dynamic chunking to equalize per-chunk latency and eliminate pipeline bubbles in PP scenarios.
-
-!!! warning "Sunset Notice"
-
-    Dynamic Chunked Pipeline Parallel (CPP) with dynamic chunk size is **deprecated** as of v0.32.0 and has entered the sunset process. It will be removed in a future release. See [RFC #21304](https://github.com/vllm-project/vllm-ascend/issues/21304) for design rationale and migration details.
+TL;DR CPP uses profiling-based dynamic chunking to equalize per-chunk latency and eliminate pipeline bubbles in PP scenarios.
 
 ## Background
 
@@ -14,9 +10,9 @@ In Pipeline Parallelism (PP) + Chunked Prefill scenarios, long sequences are spl
 
 ```text
 Chunk 1 (history=0):     ██████         → Time T1
-Chunk 2 (history=4k):    ████████       → Time T2 > T1
-Chunk 3 (history=8k):    ██████████     → Time T3 > T2
-Chunk 4 (history=12k):   ████████████   → Time T4 > T3
+Chunk 2 (history=4K):    ████████       → Time T2 > T1
+Chunk 3 (history=8K):    ██████████     → Time T3 > T2
+Chunk 4 (history=12K):   ████████████   → Time T4 > T3
 ```
 
 This time variance propagates across pipeline stages, causing increased idle waiting (Pipeline Bubble) and significantly reducing GPU utilization.
@@ -64,7 +60,7 @@ During engine initialization, the system profiles actual model performance:
 3. **Fitting**: Fit the quadratic model using least squares
 4. **Target Setting**: Calculate target per-chunk latency based on `base_chunk_size`
 
-In PP mode, all workers execute forward passes to stay synchronized, but scheduling consumes timing results only from the designated output rank, which is the first rank of the final PP stage.
+In PP mode, all workers execute forward passes to stay synchronized, but only the first PP rank's timing results are used for scheduling decisions.
 
 ### Runtime Phase: Dynamic Prediction
 
@@ -83,8 +79,8 @@ $$x = \frac{-(2aL + b) + \sqrt{(2aL + b)^2 + 4aT}}{2a}$$
 The result goes through post-processing:
 
 1. **Smoothing**: Blend predicted chunk size with `base_chunk_size` using `smooth_factor`
-2. **Alignment**: Round up to a multiple of `max(page_size, 64)`
-3. **Constraints**: Cap the aligned prediction by the remaining request length and the scheduler token budget
+2. **Alignment**: Round down to multiple of `page_size` (minimum 64)
+3. **Constraints**: Not exceeding `max_model_len - history_len` and `max_num_scheduled_tokens`
 
 ### Online Calibration
 
@@ -92,11 +88,11 @@ Since profiling only covers sequences up to `max_num_batched_tokens` (typically 
 
 **Extended Model (two variables):**
 
-$$f(C, H) = a \cdot C(C+H) + b \cdot C + c$$
+$$f(C, H) = a \cdot C(C+H) + b \cdot (C+H) + c$$
 
 Where $C$ is chunk size and $H$ is prefix history length.
 
-After each batch, the feature vector `[Σ C(C+H), Σ C, N]` and the actual execution time are recorded. From 5 through `max_fit_chunk` data points (30 by default), the model parameters are refitted using non-negative least squares.
+After each batch, feature vectors `[Σ(C+H)·C, Σ(C+H), N]` and actual execution time are recorded. Once enough data points accumulate (5-30), model parameters are updated using least squares.
 
 ## Architecture
 
@@ -109,7 +105,7 @@ After each batch, the feature vector `[Σ C(C+H), Σ C, N]` and the actual execu
 | **Scheduler** | `vllm_ascend/core/scheduler_profiling_chunk.py` | Integrate CPP scheduling |
 | **EngineCore** | `vllm_ascend/patch/platform/patch_profiling_chunk.py` | Startup profiling, record execution time |
 | **NPUWorker** | `vllm_ascend/worker/worker.py` | Execute real forward pass profiling |
-| **NPUModelRunner** | `vllm_ascend/worker/v2/model_runner.py` | Build and execute the CPP profiling dummy prefill |
+| **NPUModelRunner** | `vllm_ascend/worker/model_runner_v1.py` | `profile_cpp=True` mode |
 
 ### Workflow
 
@@ -151,11 +147,12 @@ After each batch, the feature vector `[Σ C(C+H), Σ C, N]` and the actual execu
 
 - **Pipeline Parallelism Required**: Must set `--pipeline-parallel-size > 1`
 - **Chunked Prefill Required**: Must enable `--enable-chunked-prefill`
-- **Incompatible with Balance Scheduling**: Cannot enable
-  `additional_config.scheduler_config.enable_balance_scheduling`
+- **Incompatible with Balance Scheduling**: Cannot enable `VLLM_ASCEND_BALANCE_SCHEDULING`
 - **Startup Overhead**: Profiling phase adds tens of seconds to initialization
+- **Memory**: No additional runtime memory overhead; profiling reuses existing dummy_run mechanism
 
 ## References
 
 - [SGLang Dynamic Chunking Blog](https://lmsys.org/blog/2026-01-15-chunked-pipeline/)
 - [User Guide](../../user_guide/feature_guide/dynamic_chunk_pipeline_parallel.md)
+- [Tutorial](../../tutorials/features/dynamic_chunked_pipeline_parallel.md)

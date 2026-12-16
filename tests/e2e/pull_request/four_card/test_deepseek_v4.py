@@ -17,8 +17,7 @@
 # Adapted from vllm/tests/basic_correctness/test_basic_correctness.py
 #
 import os
-
-import pytest
+from unittest.mock import patch
 
 from tests.e2e.conftest import VllmRunner, wait_until_npu_memory_free
 
@@ -26,15 +25,11 @@ os.environ["PYTORCH_NPU_ALLOC_CONF"] = "expandable_segments:True"
 os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
 
 
-@pytest.mark.e2e_model("gdydems/DeepSeek-V4-Flash-w4a8-mtp")
-@pytest.mark.e2e_coverage(
-    arch="moe",
-    feature="mtp",
-    parallel="TP,EP",
-    deploy="pd_mix",
-    hardware="A3",
-    quantization="W4A8",
-    graph_mode="full_decode_only",
+@patch.dict(
+    os.environ,
+    {
+        "VLLM_ASCEND_ENABLE_FLASHCOMM1": "1",
+    },
 )
 @wait_until_npu_memory_free()
 def test_deepseek_v4_w4a8_tp4_basic_greedy():
@@ -57,7 +52,6 @@ def test_deepseek_v4_w4a8_tp4_basic_greedy():
         quantization="ascend",
         tokenizer_mode="deepseek_v4",
         block_size=128,
-        attention_config={"indexer_kv_dtype": "int8"},
         compilation_config={
             "cudagraph_mode": "FULL_DECODE_ONLY",
         },
@@ -75,15 +69,11 @@ def test_deepseek_v4_w4a8_tp4_basic_greedy():
             assert output_ids == expected_token_ids[i]
 
 
-@pytest.mark.e2e_model("gdydems/DeepSeek-V4-Flash-w4a8-mtp")
-@pytest.mark.e2e_coverage(
-    arch="moe",
-    feature="",
-    parallel="TP,EP",
-    deploy="pd_mix",
-    hardware="A3",
-    quantization="W4A8",
-    graph_mode="full_decode_only",
+@patch.dict(
+    os.environ,
+    {
+        "VLLM_ASCEND_ENABLE_FLASHCOMM1": "1",
+    },
 )
 @wait_until_npu_memory_free()
 def test_deepseek_v4_w4a8_tp4_index_cache_freq4():
@@ -111,7 +101,6 @@ def test_deepseek_v4_w4a8_tp4_index_cache_freq4():
         quantization="ascend",
         tokenizer_mode="deepseek_v4",
         block_size=128,
-        attention_config={"indexer_kv_dtype": "int8"},
         compilation_config={
             "cudagraph_mode": "FULL_DECODE_ONLY",
         },

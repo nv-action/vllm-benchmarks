@@ -24,7 +24,7 @@ import torch
 import torch.nn as nn
 from torch.nn.parameter import Parameter
 from vllm.config import get_current_vllm_config
-from vllm.distributed import divide, get_tensor_model_parallel_rank
+from vllm.distributed import divide
 from vllm.model_executor.layers.linear import (  # noqa
     WEIGHT_LOADER_V2_SUPPORTED,
     ColumnParallelLinear,
@@ -40,10 +40,14 @@ from vllm.model_executor.layers.quantization.base_config import QuantizationConf
 from vllm.model_executor.utils import replace_parameter, set_weight_attrs
 from vllm.utils.torch_utils import direct_register_custom_op
 
-from vllm_ascend.device.hardware_profile import HardwareCapability, WeightLayoutPolicy, get_current_hardware_profile
 from vllm_ascend.ops.linear_op import get_parallel_op, get_replicated_op
-from vllm_ascend.utils import maybe_trans_nz
-from vllm_ascend.weight_switch import WeightSwitchGatherSpec, WeightSwitchMixin
+from vllm_ascend.utils import (
+    AscendDeviceType,
+    enable_sp,
+    get_ascend_device_type,
+    is_310p,
+    maybe_trans_nz,
+)
 
 
 def unquantized_gemm(
@@ -59,7 +63,8 @@ def unquantized_gemm_fake(
     weight: torch.Tensor,
     bias: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    return x.new_empty((*x.shape[:-1], weight.shape[0]))
+    output_shape = (x.shape[0], weight.shape[0])
+    return torch.empty(output_shape, dtype=x.dtype, device=x.device)
 
 
 direct_register_custom_op(
@@ -71,65 +76,48 @@ direct_register_custom_op(
 )
 
 
-def _should_keep_nd_for_compatibility_weight(weight: torch.Tensor) -> bool:
-    return (
-        get_current_hardware_profile().weight_layout_policy is WeightLayoutPolicy.FORCE_NZ
-        and weight.ndim >= 2
-        and (weight.shape[-1] == 1 or weight.shape[-2] == 1)
-    )
+def _should_keep_nd_for_310p_weight(weight: torch.Tensor) -> bool:
+    return is_310p() and weight.ndim >= 2 and (weight.shape[-1] == 1 or weight.shape[-2] == 1)
 
 
-def _should_reshape_wo_a_to_3d(prefix: str, dtype: torch.dtype) -> bool:
-    """Whether a DSV4 wo_a weight must be reshaped to
-    [n_local_groups, hidden_size, o_lora_rank] for npu_transpose_batchmatmul.
+def _should_reshape_wo_a_to_3d(prefix: str) -> bool:
+    """Whether DSV4 wo_a must become [n_local_groups, hidden_size, o_lora_rank].
 
-    For bf16 wo_a (unquantized), the reshape must happen here regardless of
-    whether the model has a global quant config: partially-quantized checkpoints
-    (e.g. ModelSlim) keep unquantized FLOAT wo_a alongside a non-None quant
-    config, and no quant method's process_weights_after_loading will run for
-    those layers. Quantized (fp8/int8) wo_a is unaffected and still handled by
-    the quantization path.
+    A5 uses FP8 npu_transpose_quant_batchmatmul and must not take this reshape.
+    Dummy load skips weight_loader, so the 2D to 3D conversion belongs in
+    process_weights_after_loading.
     """
-    supports_dynamic_mx_quant_fusion = get_current_hardware_profile().supports(
-        HardwareCapability.DYNAMIC_MX_QUANT_FUSION
-    )
-    reshape_bf16_wo_a = "wo_a" in prefix and supports_dynamic_mx_quant_fusion and dtype == torch.bfloat16
-    return "wo_a" in prefix and (not supports_dynamic_mx_quant_fusion or reshape_bf16_wo_a)
+    return "wo_a" in prefix and get_ascend_device_type() != AscendDeviceType.A5
 
 
-class AscendUnquantizedLinearMethod(WeightSwitchMixin, UnquantizedLinearMethod):
+class AscendUnquantizedLinearMethod(UnquantizedLinearMethod):
     """Linear method without quantization"""
-
-    weight_switch_gather_specs = (WeightSwitchGatherSpec("weight", gather_dim=1),)
-    weight_switch_output_gather_specs = (WeightSwitchGatherSpec("weight"),)
-    supports_weight_switch = True
 
     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
         super().process_weights_after_loading(layer)
-        keep_nd_weight = _should_keep_nd_for_compatibility_weight(layer.weight.data)
-        skip_weight_nz_conversion = getattr(layer, "skip_weight_nz_conversion", False)
+        keep_nd_weight = _should_keep_nd_for_310p_weight(layer.weight.data)
         # must use fp32 to avoid accuracy degradation in dsv4.
         if getattr(layer, "precast_fp32_weight", False):
             weight_fp32 = layer.weight.data.to(torch.float32)
-            new_fp32 = weight_fp32 if keep_nd_weight or skip_weight_nz_conversion else maybe_trans_nz(weight_fp32)
-            # keep the captured graph's weight reference to the updated weight
-            # during RL weight updates. vLLM main (#62326) dropped `prefer_copy`
-            # and keeps the parameter object by default.
-            replace_parameter(layer, "weight_fp32", new_fp32)
-        if "conv1d" not in layer.prefix and not skip_weight_nz_conversion:
+            new_fp32 = weight_fp32 if keep_nd_weight else maybe_trans_nz(weight_fp32)
+            # ACL graph holds weight_fp32 by reference. Replacing the attribute
+            # on a later RL after-loading leaves the graph on the old tensor.
+            replace_parameter(layer, "weight_fp32", new_fp32, prefer_copy=True)
+
+        # npu_transpose_batchmatmul consumes DSV4 wo_a as 3D.
+        # Dummy load skips weight_loader, so convert 2D to 3D here.
+        # Do this before maybe_trans_nz. Viewing FRACTAL_NZ corrupts the layout.
+        if _should_reshape_wo_a_to_3d(getattr(layer, "prefix", "")) and layer.weight.data.ndim == 2:
+            layer.weight.data = (
+                layer.weight.data.view(layer.n_local_groups, layer.o_lora_rank, -1).transpose(2, 1).contiguous()
+            )
+
+        if "conv1d" not in layer.prefix:
             # 310P torch_npu rejects FRACTAL_NZ matmul when the weight-side
             # matrix has n=1 or k=1. Keep scalar gates such as Qwen MoE's
             # shared_expert_gate in ND format, leaving non-310P policy intact.
             if not keep_nd_weight:
                 layer.weight.data = maybe_trans_nz(layer.weight.data)
-
-        # DSV4 wo_a is consumed by npu_transpose_batchmatmul in the 3D layout
-        # [n_local_groups, hidden_size, o_lora_rank]. Reshape it here so it
-        # applies to load-format=dummy too, where weight_loader never runs.
-        if _should_reshape_wo_a_to_3d(layer.prefix, layer.weight.data.dtype) and layer.weight.data.ndim == 2:
-            layer.weight.data = (
-                layer.weight.data.view(layer.n_local_groups, layer.o_lora_rank, -1).transpose(2, 1).contiguous()
-            )
 
     def apply(
         self,
@@ -309,6 +297,9 @@ class AscendRowParallelLinear(RowParallelLinear):
     and the original TP group in other modules.
     """
 
+    # NOTE: Globally unique prefix identifier used in SP scenarios
+    unique_prefix_idx = 0
+
     def __init__(
         self,
         input_size: int,
@@ -325,6 +316,16 @@ class AscendRowParallelLinear(RowParallelLinear):
         return_bias: bool = True,
         disable_tp: bool = False,
     ):
+        # TODO(kunpengW-code): Specifying the prefix in linear layers of some models in the vLLM.
+        if enable_sp():
+            compilation_config = get_current_vllm_config().compilation_config
+            unique_prefix = prefix
+            if prefix in compilation_config.static_forward_context:
+                unique_prefix = f"{prefix}.unique_prefix{AscendRowParallelLinear.unique_prefix_idx}"
+                AscendRowParallelLinear.unique_prefix_idx += 1
+            self.unique_prefix = unique_prefix
+            compilation_config.static_forward_context[unique_prefix] = self
+
         self.custom_op, self.tp_rank, self.tp_size = get_parallel_op(disable_tp, prefix, self, "row")
         # TODO(realliujiaxu): Replace the initialization code below with super().__init__ after
         # linear of vllm supports custom comm group
@@ -437,13 +438,6 @@ class AscendColumnParallelLinear(ColumnParallelLinear):
             disable_tp=disable_tp,
         )
 
-        # Ascend initializes this layer without calling ColumnParallelLinear's
-        # constructor, which normally sets the allowance before create_weights.
-        self.allow_fp8_block_shape_mismatch = False
-        allow_fp8_mismatch = getattr(self, "_maybe_allow_fp8_block_shape_mismatch", None)
-        if allow_fp8_mismatch is not None:
-            allow_fp8_mismatch()
-
         self.gather_output = gather_output
 
         if output_sizes is None:
@@ -493,15 +487,14 @@ class AscendColumnParallelLinear(ColumnParallelLinear):
         return super().forward(input_)
 
     def weight_loader(self, param: Parameter, loaded_weight: torch.Tensor):
-        if _should_reshape_wo_a_to_3d(self.prefix, loaded_weight.dtype):
+        if _should_reshape_wo_a_to_3d(self.prefix):
             if self.weight.ndim == 2:
-                # Keep the raw 2D layout here. The 2D -> 3D reshape happens in
-                # process_weights_after_loading so it also runs for
-                # load-format=dummy, where weight_loader is never called.
+                # Stay 2D. The 2D to 3D conversion happens in
+                # process_weights_after_loading, so dummy load is covered too.
                 super().weight_loader(param, loaded_weight)
             else:
-                # In RL update flows, wo_a can be loaded again after being
-                # transformed into [n_local_groups, hidden_size, o_lora_rank].
+                # RL update_weights: wo_a is already
+                # [n_local_groups, hidden_size, o_lora_rank]. Copy it directly.
                 shard_size = self.n_local_groups * self.o_lora_rank
                 start_idx = self.tp_rank * shard_size
                 if loaded_weight.shape[0] != shard_size:
@@ -524,37 +517,6 @@ class AscendColumnParallelLinear(ColumnParallelLinear):
                 self.weight.data.copy_(loaded_weight)
         else:
             super().weight_loader(param, loaded_weight)
-
-
-class AscendDCPGroupColumnParallelLinear(AscendColumnParallelLinear):
-    """Project group Q heads for every token, then select local heads for prefill."""
-
-    def __init__(
-        self,
-        input_size: int,
-        output_size: int,
-        *,
-        bias: bool = False,
-        quant_config: QuantizationConfig | None = None,
-        prefix: str = "",
-    ):
-        parallel = get_current_vllm_config().parallel_config
-        self.group_size = parallel.decode_context_parallel_size
-        tp_size = parallel.tensor_parallel_size
-        if output_size % tp_size:
-            raise ValueError("DCP Q output size must be divisible by TP size")
-        self.qrep_active = self.group_size > 1
-        self.rank_in_group = get_tensor_model_parallel_rank() % self.group_size
-        super().__init__(input_size, output_size, bias=bias, quant_config=quant_config, prefix=prefix)
-        self.update_param_tp_status()
-
-    def _local_view(self, out: torch.Tensor) -> torch.Tensor:
-        """Select this TP rank's heads from a (..., group_heads, head_dim) output."""
-        if self.group_size == 1:
-            return out
-        local_num_heads = out.shape[-2] // self.group_size
-        start = self.rank_in_group * local_num_heads
-        return out[..., start : start + local_num_heads, :].contiguous()
 
 
 class AscendReplicatedLinear(ReplicatedLinear):

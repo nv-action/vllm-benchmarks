@@ -2,8 +2,6 @@
 
 ## Version Specific FAQs
 
-- [[v0.30.0rc1] FAQ & Feedback](https://github.com/vllm-project/vllm-ascend/issues/17748)
-- [[v0.26.0rc1] FAQ & Feedback](https://github.com/vllm-project/vllm-ascend/issues/14766)
 - [[v0.23.0] FAQ & Feedback](https://github.com/vllm-project/vllm-ascend/issues/12916)
 - [[v0.23.0rc1] FAQ & Feedback](https://github.com/vllm-project/vllm-ascend/issues/12238)
 - [[v0.22.1rc1] FAQ & Feedback](https://github.com/vllm-project/vllm-ascend/issues/10593)
@@ -34,7 +32,7 @@ From a technical view, vllm-ascend supports devices if TorchNPU is supported. Ot
 
 ### 2. How to get our docker containers?
 
-You can get our containers at `Quay.io`, e.g., [<u>vllm-ascend</u>](https://quay.io/repository/ascend/vllm-ascend?tab=tags) and [<u>CANN</u>](https://quay.io/repository/ascend/cann?tab=tags).
+You can get our containers at `Quay.io`, e.g., [<u>vllm-ascend</u>](https://quay.io/repository/ascend/vllm-ascend?tab=tags) and [<u>cann</u>](https://quay.io/repository/ascend/cann?tab=tags).
 
 If you are in China, you can use `daocloud` or some other mirror sites to accelerate your downloading:
 
@@ -52,9 +50,10 @@ If you want to use container image for offline environments (no internet connect
 
 **Exporting Docker images:**
 
-```bash
+```{code-block} bash
+   :substitutions:
 # Pull the image on a machine with internet access
-TAG={{ vllm_ascend_version }}
+TAG=|vllm_ascend_version|
 docker pull quay.io/ascend/vllm-ascend:$TAG
 
 # Export the image to a tar file and compress to tar.gz
@@ -63,9 +62,10 @@ docker save quay.io/ascend/vllm-ascend:$TAG | gzip > vllm-ascend-$TAG.tar.gz
 
 **Importing Docker images in environment without internet access:**
 
-```bash
+```{code-block} bash
+   :substitutions:
 # Transfer the tar/tar.gz file to the offline environment and load it
-TAG={{ vllm_ascend_version }}
+TAG=|vllm_ascend_version|
 docker load -i vllm-ascend-$TAG.tar.gz
 
 # Verify the image is loaded
@@ -114,19 +114,6 @@ If all above steps are not working, feel free to submit a GitHub issue.
 ### 8. Does vllm-ascend support Prefill-Decode (PD) Disaggregation feature?
 
 Yes, vllm-ascend supports Prefill-Decode Disaggregation feature with Mooncake backend. See the [official tutorial](https://docs.vllm.ai/projects/ascend/en/latest/tutorials/features/pd_disaggregation_mooncake_multi_node.html) for example.
-
-If Mooncake reports `TransferEngine initialization previously failed`, inspect the
-first initialization error, correct its cause, and restart the affected process.
-The shared transfer engine is published only after initialization succeeds. Once
-native construction or initialization fails, further attempts in that process
-are rejected because Mooncake `0.3.11.post1` can leak native transport resources
-on failure. This guard prevents repeated failures from accumulating resources;
-it does not reclaim resources leaked by the first failure.
-
-The upstream cleanup fix, [Mooncake #2332](https://github.com/kvcache-ai/Mooncake/pull/2332),
-is included in the `v0.3.12` source. Retrying remains disabled until the minimum
-supported dependency includes the fix and repeated-failure cleanup is validated
-on Ascend. Installing a newer Mooncake package alone does not disable this guard.
 
 ### 9. Does vllm-ascend support quantization method?
 
@@ -183,37 +170,37 @@ There are several factors that affect output determinism:
 
 1. Sampler method: using **greedy sampling** by setting `temperature=0` in `SamplingParams`, e.g.:
 
-    ```python
-    from vllm import LLM, SamplingParams
+   ```python
+   from vllm import LLM, SamplingParams
 
-    prompts = [
+   prompts = [
       "Hello, my name is",
       "The president of the United States is",
       "The capital of France is",
       "The future of AI is",
-      ]
+   ]
 
-    # Create a sampling params object.
-    sampling_params = SamplingParams(temperature=0)
-    # Create an LLM.
-    llm = LLM(model="Qwen/Qwen3-0.6B")
+   # Create a sampling params object.
+   sampling_params = SamplingParams(temperature=0)
+   # Create an LLM.
+   llm = LLM(model="Qwen/Qwen3-0.6B")
 
-    # Generate texts from the prompts.
-    outputs = llm.generate(prompts, sampling_params)
-    for output in outputs:
+   # Generate texts from the prompts.
+   outputs = llm.generate(prompts, sampling_params)
+   for output in outputs:
       prompt = output.prompt
       generated_text = output.outputs[0].text
       print(f"Prompt: {prompt!r}, Generated text: {generated_text!r}")
-    ```
+   ```
 
 2. Set the following environment parameters:
 
-    ```bash
-    export LCCL_DETERMINISTIC=1
-    export HCCL_DETERMINISTIC=true
-    export ATB_MATMUL_SHUFFLE_K_ENABLE=0
-    export ATB_LLM_LCOC_ENABLE=0
-    ```
+   ```bash
+   export LCCL_DETERMINISTIC=1
+   export HCCL_DETERMINISTIC=true
+   export ATB_MATMUL_SHUFFLE_K_ENABLE=0
+   export ATB_LLM_LCOC_ENABLE=0
+   ```
 
 ### 16. How to fix the error "ImportError: Please install vllm[audio] for audio support" for the multi-modal models?
 
@@ -239,11 +226,11 @@ Recommended mitigation strategies:
 5. If you are debugging a startup failure, temporarily disable graph mode (`cudagraph_mode="NONE"` / `enforce_eager=True`) to confirm the issue is capture-related.
 
 Root cause analysis:
-ACL graph capture can still fail when the runtime resources required by the selected graph sizes exceed what the current software/hardware stack can provide. This is most visible in `PIECEWISE` scenarios because the number of captured graphs scales with model depth and capture-size coverage. vLLM Ascend applies capture-size pruning for selected hardware profiles. If capture still fails, upgrade the matching HDK/CANN stack or reduce the configured graph sizes explicitly. The runtime guidance is intentionally narrow: it is only added when capture fails with the confirmed stream-resource signature above.
+ACL graph capture can still fail when the runtime resources required by the selected graph sizes exceed what the current software/hardware stack can provide. This is most visible in `PIECEWISE` scenarios because the number of captured graphs scales with model depth and capture-size coverage. vLLM Ascend no longer auto-shrinks the PIECEWISE capture-size set locally, so the practical mitigations are to upgrade the HDK/CANN stack or reduce the configured graph sizes explicitly. The runtime guidance is intentionally narrow: it is only added when capture fails with the confirmed stream-resource signature above.
 
 ### 18. How to install custom version of torch_npu?
 
-TorchNPU will be overridden when installing vllm-ascend. If you need to install a specific version of TorchNPU, you can manually install the specified version of TorchNPU after vllm-ascend is installed.
+TorchNPU will be overridden  when installing vllm-ascend. If you need to install a specific version of TorchNPU, you can manually install the specified version of TorchNPU after vllm-ascend is installed.
 
 ### 19. On certain systems (e.g., Kylin OS), `docker pull` may fail with an `invalid tar header` error
 
@@ -257,20 +244,20 @@ This is often due to system compatibility issues. You can resolve this by using 
 
 1. On a separate host machine (e.g., a standard Ubuntu server), pull the image for the target ARM64 architecture and package it into a `.tar` file.
 
-    ```bash
-    export IMAGE_TAG=v0.10.0rc1-310p
-    export IMAGE_NAME="quay.io/ascend/vllm-ascend:${IMAGE_TAG}"
-    # If in China region, uncomment to use a mirror:
-    # export IMAGE_NAME="m.daocloud.io/quay.io/ascend/vllm-ascend:${IMAGE_TAG}"
-
-    # Pull the image for the ARM64 platform and save it
-    docker pull --platform linux/arm64 "${IMAGE_NAME}"
-    docker save -o "vllm_ascend_${IMAGE_TAG}.tar" "${IMAGE_NAME}"
-    ```
+   ```bash
+   export IMAGE_TAG=v0.10.0rc1-310p
+   export IMAGE_NAME="quay.io/ascend/vllm-ascend:${IMAGE_TAG}"
+   # If in China region, uncomment to use a mirror:
+   # export IMAGE_NAME="m.daocloud.io/quay.io/ascend/vllm-ascend:${IMAGE_TAG}"
+   
+   # Pull the image for the ARM64 platform and save it
+   docker pull --platform linux/arm64 "${IMAGE_NAME}"
+   docker save -o "vllm_ascend_${IMAGE_TAG}.tar" "${IMAGE_NAME}"
+   ```
 
 2. Transfer the image archive
 
-   Copy the `vllm_ascend_<tag>.tar` file (where `<tag>` is the image tag you used) to your target machine
+Copy the `vllm_ascend_<tag>.tar` file (where `<tag>` is the image tag you used) to your target machine
 
 ### 20. Why am I getting an error when executing the script to start a Docker container? The error message is: "operation not permitted"
 
@@ -292,7 +279,7 @@ export SOC_VERSION="ascend910_9391"
 # Atlas 300I
 export SOC_VERSION="ascend310p1"
 
-# 950PR&950DT Products
+# Ascend 950 Products
 export SOC_VERSION="<value starting with ascend950>"
 ```
 
@@ -301,8 +288,8 @@ export SOC_VERSION="<value starting with ascend950>"
 When testing a vLLM server, one may find that TPOT increases as concurrency increases (for example, TPOT increases by 0.5 ~ 1ms when concurrency increases by 4). This phenomenon is normal in most cases. However, sometimes TPOT may increase dramatically (10 to 100ms for example) as concurrency grows. This is possibly caused by [**PREEMPTION**](https://docs.vllm.ai/en/latest/configuration/optimization/#preemption) in vLLM.
 Generally, when your server hits KV cache limits, vLLM tries to free KV cache of requests to ensure sufficient space for other requests, which is called preemption in vLLM. When a request is preempted, the default behavior is to recompute the KV cache of this request again in the future, which is why the performance might drop significantly. There are several ways to verify this:
 
-- vLLM usually logs stats on your server. You might see metrics like `NPU KV cache usage: 99.0%,`. When reaching 100%, it triggers preemption.
-- When launching a vLLM server, you will see logs like `NPU KV cache size: 66340 tokens` and `Maximum concurrency for 16,384 tokens per request: 4.05`. These are estimated KV cache capacity for a single DP group. You can adjust the overall request traffic according to this.
+- vLLM usually logs stats on your server. You might see metrics like `GPU KV cache usage: 99.0%,`. When reaching 100%, it triggers preemption.
+- When launching a vLLM server, you will see logs like `GPU KV cache size: 66340 tokens` and `Maximum concurrency for 16,384 tokens per request: 4.05`. These are estimated KV cache capacity for a single DP group. You can adjust the overall request traffic according to this.
 
 Preemption cannot be avoided completely since KV cache usage always has a limit. But there are methods to reduce the chances of preemption. As is suggested in [**PREEMPTION**](https://docs.vllm.ai/en/latest/configuration/optimization/#preemption), the core strategy is to increase available KV cache. For example, one can increase `--gpu-memory-utilization` or decrease `--max-num-seqs` && `--max-num-batched-tokens`.
 
@@ -316,6 +303,10 @@ Single-node deployment is recommended when the model fits within the memory of a
 - **W8A8**: Good balance of accuracy and memory reduction. Use for large models (e.g., 32B) on memory-constrained hardware.
 - **W4A8/W4A4**: Maximum memory reduction. Suitable for deploying larger models on smaller hardware configurations, with some accuracy trade-off.
 
-### 25. What is the difference between FIA and PA operators for attention?
+### 25. When should I enable FlashComm_v1?
+
+Enable FlashComm_v1 (`VLLM_ASCEND_ENABLE_FLASHCOMM1=1`) when using Tensor Parallelism (TP ≥ 2) with high concurrency. It is threshold-protected and will not activate in low-concurrency scenarios where it could degrade performance.
+
+### 26. What is the difference between FIA and PA operators for attention?
 
 FIA (Flash Attention) is the default attention operator in vLLM-Ascend. In some batch-size settings (particularly medium concurrency), FIA may exhibit suboptimal performance. The PA (Page Attention) operator can be manually enabled via `pa_shape_list` in `--additional-config`. When the runtime batch size matches a value in `pa_shape_list`, the framework switches to PA. This is a temporary tuning knob — future FIA optimizations will make this parameter obsolete.

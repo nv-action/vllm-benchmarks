@@ -18,29 +18,6 @@
 import torch
 import torch.distributed as dist
 from vllm.distributed.device_communicators.base_device_communicator import DeviceCommunicatorBase
-from vllm.logger import logger
-
-from vllm_ascend.ascend_config import get_ascend_config
-from vllm_ascend.distributed.device_communicators.quantized_all_reduce import (
-    QuantizedAllReduce,
-)
-
-
-class _NpuAll2AllManager:
-    """No-op all2all_manager for NPU. Used by vLLM main's fault-tolerance
-    check (data_parallel_size > 1 and is_moe); NPU does not register a real
-    one because it uses mc2 / all_gather for MoE communication.
-    """
-
-    @property
-    def support_fault_tolerance(self) -> bool:
-        return False
-
-    def query_fault(self) -> torch.Tensor:
-        return torch.zeros(1, dtype=torch.bool, device="cpu")
-
-    def query_active_mask(self) -> torch.Tensor:
-        return torch.zeros(1, dtype=torch.bool, device="cpu")
 
 
 class NPUCommunicator(DeviceCommunicatorBase):
@@ -50,41 +27,42 @@ class NPUCommunicator(DeviceCommunicatorBase):
         device: torch.device | None = None,
         device_group: dist.ProcessGroup | None = None,
         unique_name: str = "",
-        use_all2all: bool = False,
     ):
-        super().__init__(
-            cpu_group,
-            device,
-            device_group,
-            unique_name,
-            use_all2all=use_all2all,
-        )
+        super().__init__(cpu_group, device, device_group, unique_name)
+        # TODO(hz): Refer to CudaCommunicator's implementation to integrate PyHcclCommunicator
+        # init device according to rank
         self.device = torch.npu.current_device()
-        self.ca_comm = None
-        # vLLM #53576 reads this CUDA-only communicator during graph capture.
-        # Keep the shared coordinator protocol available without enabling the
-        # FlashInfer PCIe IPC backend on NPU.
-        self.fi_pcie_ipc_ar_comm = None
-        self.all2all_manager = _NpuAll2AllManager()
-        # Optional int8 quantized all-reduce for large bf16 TP collectives,
-        # configured through --additional-config (ascend_config). This
-        # communicator is also built for dp/ep/mc2/... groups: the wrapper is
-        # created for all of them, but only TP-sized groups take the int8 path
-        # (oversized groups keep bf16 instead of failing at start-up).
-        quantized_cfg = get_ascend_config().quantized_all_reduce_config
-        self.quantized_ar: QuantizedAllReduce | None = None
-        if quantized_cfg.enable:
-            self.quantized_ar = QuantizedAllReduce(self.device_group, min_numel=quantized_cfg.min_numel)
-            if self.quantized_ar.supported:
-                # Once per worker process: every group constructs a wrapper, but
-                # only the TP-sized ones actually enable the int8 path.
-                logger.info_once(
-                    "Quantized all-reduce enabled (min_numel=%d, max_q=%d).",
-                    self.quantized_ar.min_numel,
-                    self.quantized_ar.max_q,
-                )
 
-    def all_reduce(self, input_: torch.Tensor) -> torch.Tensor:
-        if self.quantized_ar is not None and self.world_size > 1:
-            return self.quantized_ar.all_reduce(input_)
-        return super().all_reduce(input_)
+        # For compatibility (mainly for reusing graph capturing code in vllm),
+        # init custom all-reduce implementation interface as in CUDACommunicator.
+        self.ca_comm = None
+
+    def all_to_all(
+        self,
+        input_: torch.Tensor,
+        scatter_dim: int = 0,
+        gather_dim: int = -1,
+        scatter_sizes: list[int] | None = None,
+        gather_sizes: list[int] | None = None,
+    ) -> torch.Tensor:
+        if scatter_dim < 0:
+            scatter_dim += input_.dim()
+        if gather_dim < 0:
+            gather_dim += input_.dim()
+
+        if scatter_sizes is not None and gather_sizes is not None:
+            input_list = [t.contiguous() for t in torch.split(input_, scatter_sizes, scatter_dim)]
+            output_list = []
+            tensor_shape_base = input_list[self.rank].size()
+            for i in range(self.world_size):
+                tensor_shape = list(tensor_shape_base)
+                tensor_shape[gather_dim] = gather_sizes[i]
+                output_list.append(torch.empty(tensor_shape, dtype=input_.dtype, device=input_.device))
+
+        else:
+            input_list = [t.contiguous() for t in torch.tensor_split(input_, self.world_size, scatter_dim)]
+            output_list = [torch.empty_like(input_list[i]) for i in range(self.world_size)]
+
+        dist.all_to_all(output_list, input_list, group=self.device_group)
+        output_tensor = torch.cat(output_list, dim=gather_dim).contiguous()
+        return output_tensor

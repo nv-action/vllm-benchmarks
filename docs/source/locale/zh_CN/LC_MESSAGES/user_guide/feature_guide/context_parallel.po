@@ -1,385 +1,391 @@
 # SOME DESCRIPTIVE TITLE.
-# Copyright (C) 2026, vllm-ascend team
-# This file is distributed under the same license as the vllm-ascend package.
+# Copyright (C) 2025, vllm-ascend team
+# This file is distributed under the same license as the vllm-ascend
+# package.
 # FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
 #
+#, fuzzy
 msgid ""
 msgstr ""
 "Project-Id-Version: vllm-ascend\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-07-08 14:01+0000\n"
-"PO-Revision-Date: 2026-07-08 14:01+0000\n"
-"Last-Translator: \n"
+"POT-Creation-Date: 2026-08-04 01:39+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: zh_CN <LL@li.org>\n"
 "Language: zh_CN\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
-"Generated-By: detect_po_changes.py\n"
+"Generated-By: Babel 2.18.0\n"
 
-msgid "## Overview"
-msgstr "## 概述"
+#: ../../source/user_guide/feature_guide/context_parallel.md:1
+msgid "Context Parallel Guide"
+msgstr "上下文并行指南"
 
-msgid "## Supported Scenarios"
-msgstr "## 支持场景"
+#: ../../source/user_guide/feature_guide/context_parallel.md:3
+msgid "Overview"
+msgstr "概述"
 
-msgid "# Context Parallel Guide"
-msgstr "# 上下文并行指南"
-
+#: ../../source/user_guide/feature_guide/context_parallel.md:5
 msgid ""
-"For implementation details, see the [Context Parallel design "
-"document](../../developer_guide/Design_Documents/context_parallel.md)."
+"This guide shows how to use Context Parallel, a long sequence inference "
+"optimization technique. Context Parallel includes `PCP` (Prefill Context "
+"Parallel) and `DCP` (Decode Context Parallel), which reduces NPU memory "
+"usage and improves inference speed in long sequence LLM inference."
 msgstr ""
-"有关实现细节，请参阅[上下文并行设计文档](../../developer_guide/Design_Documents/context_parallel.md)。"
+"本指南介绍如何使用上下文并行（Context Parallel），一种长序列推理优化技术。上下文并行包括 `PCP`（预填充上下文并行）和 "
+"`DCP`（解码上下文并行），可降低NPU内存使用并提升长序列LLM推理的推理速度。"
 
-msgid ""
-"Context Parallel (CP) serves long-context requests by splitting work or KV-"
-"cache storage along the sequence dimension:"
-msgstr "上下文并行（CP）通过沿序列维度拆分工作或KV缓存存储来服务长上下文请求："
+#: ../../source/user_guide/feature_guide/context_parallel.md:7
+msgid "Benefits of Context Parallel"
+msgstr "上下文并行的优势"
 
+#: ../../source/user_guide/feature_guide/context_parallel.md:9
 msgid ""
-"- Prefill Context Parallel (PCP) splits the prefill tokens of a long prefill request across additional ranks. Each rank computes a different part of the sequence, reducing time to first token (TTFT).\n"
-"- Decode Context Parallel (DCP) shards the KV cache across ranks in a DCP group, which may reuse ranks from the PCP group, the Tensor Parallel (TP) group, or both, depending on the parallel configuration. It reduces duplicated KV-cache storage and can increase decode throughput."
+"Context parallel mainly solves the problem of serving long context requests."
+" As prefill and decode present quite different characteristics and have "
+"quite different SLO (service level objectives), we need to implement context"
+" parallel separately for them. The major considerations are:"
 msgstr ""
-"- 预填充上下文并行（PCP）将长预填充请求的预填充令牌拆分到额外的秩上。每个秩计算序列的不同部分，从而减少首令牌时间（TTFT）。\n"
-"- 解码上下文并行（DCP）将KV缓存分片到DCP组中的各秩上，该组可能复用PCP组、张量并行（TP）组或两者的秩，具体取决于并行配置。它减少了重复的KV缓存存储，并可以提高解码吞吐量。"
+"上下文并行主要解决长上下文请求的服务问题。由于预填充和解码具有截然不同的特性及SLO（服务等级目标），我们需要分别为它们实现上下文并行。主要考虑因素包括："
 
+#: ../../source/user_guide/feature_guide/context_parallel.md:11
 msgid ""
-"For a general introduction to these two strategies, see the upstream [vLLM "
-"Context Parallel "
-"Deployment](https://docs.vllm.ai/en/latest/serving/context_parallel_deployment/)"
-" guide."
+"For long context prefill, we can use context parallel to reduce TTFT (time "
+"to first token) by amortizing the computation time of the prefill across "
+"query tokens."
+msgstr "对于长上下文预填充，我们可以使用上下文并行，通过将预填充的计算时间分摊到查询令牌上，来降低TTFT（首令牌时间）。"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:12
+msgid ""
+"For long context decode, we can use context parallel to reduce KV cache "
+"duplication and offer more space for KV cache to increase the batch size "
+"(and hence the throughput)."
+msgstr "对于长上下文解码，我们可以使用上下文并行来减少KV缓存重复，为KV缓存提供更多空间以增加批处理大小（从而提升吞吐量）。"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:14
+msgid ""
+"To learn more about the theory and implementation details of context "
+"parallel, please refer to the [context parallel developer "
+"guide](../../developer_guide/Design_Documents/context_parallel.md)."
 msgstr ""
-"有关这两种策略的通用介绍，请参阅上游[vLLM上下文并行部署](https://docs.vllm.ai/en/latest/serving/context_parallel_deployment/)指南。"
+"要了解更多关于上下文并行的理论和实现细节，请参阅[上下文并行开发者指南](../../developer_guide/Design_Documents/context_parallel.md)。"
 
-msgid "### Prefill Context Parallel"
-msgstr "### 预填充上下文并行"
+#: ../../source/user_guide/feature_guide/context_parallel.md:16
+msgid "Supported Scenarios"
+msgstr "支持场景"
 
-msgid "### Decode Context Parallel"
-msgstr "### 解码上下文并行"
-
+#: ../../source/user_guide/feature_guide/context_parallel.md:18
 msgid ""
-"| Ascend A2/A3 | SFA | ✅ Full compatibility | ✅ Full compatibility | ✅ Full "
-"compatibility | ✅ Full compatibility | ✅ Full compatibility | ✅ Full "
-"compatibility |"
+"CP(Context Parallel) supports eager and graph execution, prefix caching, "
+"chunked prefill, speculative decoding, P/D disaggregation, and MLAPO on the "
+"model and hardware combinations documented by vLLM Ascend. The following "
+"table shows whether each feature can be combined with DCP across devices and"
+" attention backends:"
 msgstr ""
-"| Ascend A2/A3 | SFA | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 |"
+"CP（上下文并行）支持vLLM "
+"Ascend文档记录的模型和硬件组合上的即时执行、图执行、前缀缓存、分块预填充、推测解码、P/D分离和MLAPO。下表显示了各功能在不同设备和注意力后端上是否可以与DCP结合使用："
 
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "Device"
+msgstr "设备"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "Attention Backend"
+msgstr "注意力后端"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "Chunked Prefill + CP"
+msgstr "分块预填充 + CP"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "Prefix Caching + CP"
+msgstr "前缀缓存 + CP"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "Graph Mode + CP"
+msgstr "图模式 + CP"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "P/D Disaggregation + CP"
+msgstr "P/D分离 + CP"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "MLAPO + CP"
+msgstr "MLAPO + CP"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "Speculative Decoding + CP"
+msgstr "推测解码 + CP"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "Ascend A2/A3"
+msgstr "Ascend A2/A3"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "MLA/GQA"
+msgstr "MLA/GQA"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "🟢 Supported"
+msgstr "🟢 支持"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "🟢 Supported (MLA)<br>— Not applicable (GQA)"
+msgstr "🟢 支持（MLA）<br>— 不适用（GQA）"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "🟢 P/D disaggregation<br>🔴 PD-mixed deployment"
+msgstr "🟢 P/D分离<br>🔴 PD混合部署"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "SFA"
+msgstr "SFA"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "Ascend 950"
+msgstr "Ascend 950"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "🔵 Experimental"
+msgstr "🔵 实验性"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "🔵 Experimental (MLA)<br>— Not applicable (GQA)"
+msgstr "🔵 实验性（MLA）<br>— 不适用（GQA）"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "🔵 P/D disaggregation<br>🔴 PD-mixed deployment"
+msgstr "🔵 P/D分离<br>🔴 PD混合部署"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "🔴 Not supported"
+msgstr "🔴 不支持"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:27
+msgid "🟢 **Supported**: Combining the feature with DCP is supported."
+msgstr "🟢 **支持**：支持将该功能与DCP结合使用。"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:28
 msgid ""
-"Unlike DCP, PCP adds extra ranks: `world_size_with_pcp = "
-"prefill_context_parallel_size * original_world_size`."
+"🔵 **Experimental**: Combining the feature with DCP is experimentally "
+"supported; interfaces and functionality may change."
+msgstr "🔵 **实验性**：将该功能与DCP结合使用处于实验性支持阶段；接口和功能可能会发生变化。"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:29
+msgid "🔴 **Not supported**: Combining the feature with DCP is not supported."
+msgstr "🔴 **不支持**：不支持将该功能与DCP结合使用。"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:30
+msgid ""
+"**Not applicable**: The feature does not apply to this attention backend."
+msgstr "**不适用**：该功能不适用于此注意力后端。"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:32
+msgid "How to use Context Parallel"
+msgstr "如何使用上下文并行"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:34
+msgid ""
+"You can enable `PCP` and `DCP` by `prefill_context_parallel_size` and "
+"`decode_context_parallel_size`, refer to the following example:"
 msgstr ""
-"与DCP不同，PCP会增加额外的秩：`world_size_with_pcp = prefill_context_parallel_size * "
-"original_world_size`。"
+"您可以通过 `prefill_context_parallel_size` 和 `decode_context_parallel_size` 启用 "
+"`PCP` 和 `DCP`，参考以下示例："
 
-msgid "#### Constraints"
-msgstr "#### 约束"
+#: ../../source/user_guide/feature_guide/context_parallel.md:36
+msgid "Offline example:"
+msgstr "离线示例："
 
-msgid "#### Speculative Decoding"
-msgstr "#### 推测解码"
+#: ../../source/user_guide/feature_guide/context_parallel.md:55
+msgid "Online example:"
+msgstr "在线示例："
 
+#: ../../source/user_guide/feature_guide/context_parallel.md:64
 msgid ""
-"For general speculative decoding configuration and model requirements, see "
-"[Speculative Decoding](speculative_decoding.md)."
-msgstr "有关一般推测解码配置和模型要求，请参阅[推测解码](speculative_decoding.md)。"
-
-msgid "##### MTP with MLA"
-msgstr "##### 使用 MLA 的 MTP"
-
-msgid "##### Eagle3 with GQA"
-msgstr "##### 使用 GQA 的 Eagle3"
-
-msgid ""
-"When PCP size is greater than 1, PCP stores embedding and LM Head weights as"
-" TP×PCP resident shards by default for every supported attention backend. "
-"Set `enable_pcp_embedding_lmhead_weight_sharding` to `false` to disable this"
-" behavior."
+"The total world size is `tensor_parallel_size` * "
+"`prefill_context_parallel_size`, so the examples above need 4 NPUs for each."
 msgstr ""
-"当 PCP size 大于 1 时，对于每个受支持的注意力后端，PCP 默认将 embedding 和 LM Head 权重存储为 TP×PCP "
-"常驻分片。将 `enable_pcp_embedding_lmhead_weight_sharding` 设置为 `false` 可禁用此行为。"
+"总世界大小为 `tensor_parallel_size` * "
+"`prefill_context_parallel_size`，因此上述示例各需要4个NPU。"
 
+#: ../../source/user_guide/feature_guide/context_parallel.md:66
+msgid "Constraints"
+msgstr "约束条件"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:68
+msgid "While using DCP, the following constraints must be met:"
+msgstr "使用DCP时，必须满足以下约束条件："
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:69
+msgid "For MLA-based model, such as DeepSeek-R1:"
+msgstr "对于基于MLA的模型，例如DeepSeek-R1："
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:70
+msgid "`tensor_parallel_size >= decode_context_parallel_size`"
+msgstr "`tensor_parallel_size >= decode_context_parallel_size`"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:71
+#, python-format
+msgid "`tensor_parallel_size % decode_context_parallel_size == 0`"
+msgstr "`tensor_parallel_size % decode_context_parallel_size == 0`"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:72
+msgid "For GQA-based model, such as Qwen3-235B:"
+msgstr "对于基于GQA的模型，例如Qwen3-235B："
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:73
 msgid ""
-"- ✅ **Full compatibility**: The basic path or feature combination is supported.\n"
-"- 🟠 **Partial compatibility**: The basic path or feature combination is supported with the stated limitations.\n"
-"- **Not applicable**: The feature does not apply to the attention backend."
+"`(tensor_parallel_size // num_key_value_heads) >= "
+"decode_context_parallel_size`"
 msgstr ""
-"- ✅ **完全兼容**：支持基本路径或功能组合。\n"
-"- 🟠 **部分兼容**：在所述限制条件下支持基本路径或功能组合。\n"
-"- **不适用**：该功能不适用于该注意力后端。"
+"`(tensor_parallel_size // num_key_value_heads) >= "
+"decode_context_parallel_size`"
 
+#: ../../source/user_guide/feature_guide/context_parallel.md:74
+#, python-format
 msgid ""
-"With PCP enabled, O-projection weight sharding is on by default for SFA-PCP "
-"O-projection and DSA-PCP two-stage O-projection (`wo_a`/`wo_b`). If the "
-"weight method or PCP partition does not support sharding, the option is "
-"disabled with a warning. Set `enable_pcp_o_proj_weight_sharding` to `false` "
-"to disable it. Other attention backends do not use this option. O-projection"
-" sharding is incompatible with fine-grained TP for the same modules."
+"`(tensor_parallel_size // num_key_value_heads) % "
+"decode_context_parallel_size == 0`"
 msgstr ""
-"启用 PCP 后，SFA-PCP O-projection 和 DSA-PCP 两阶段 O-projection（`wo_a`/`wo_b`）默认开启 "
-"O-projection 权重分片。如果权重方法或 PCP 分区不支持分片，该选项将被禁用并给出警告。将 "
-"`enable_pcp_o_proj_weight_sharding` 设置为 `false` "
-"可禁用它。其他注意力后端不使用该选项。O-projection 分片与相同模块的细粒度 TP 不兼容。"
+"`(tensor_parallel_size // num_key_value_heads) % "
+"decode_context_parallel_size == 0`"
 
+#: ../../source/user_guide/feature_guide/context_parallel.md:76
 msgid ""
-"For either method, remove `--enforce-eager` and add the following option to "
-"use a supported graph mode such as `PIECEWISE` or `FULL_DECODE_ONLY`:"
+"While using Context Parallel in KV cache transfer-needed scenario (e.g. KV "
+"pooling, PD disaggregation), to simplify KV cache transmission, "
+"`cp_kv_cache_interleave_size` must be set to the same value of KV cache "
+"`block_size`(default: 128), which specifies CP to split KV cache in a block-"
+"interleave style. For example:"
 msgstr ""
-"对于任一方法，移除 `--enforce-eager` 并添加以下选项，以使用受支持的图模式，例如 `PIECEWISE` 或 "
-"`FULL_DECODE_ONLY`："
+"在需要KV缓存传输的场景（例如KV池化、PD解耦）中使用上下文并行时，为简化KV缓存传输，`cp_kv_cache_interleave_size` "
+"必须设置为与KV缓存 `block_size`（默认值：128）相同的值，该参数指定CP以块交错方式分割KV缓存。例如："
 
+#: ../../source/user_guide/feature_guide/context_parallel.md:87
+msgid "Experimental Results"
+msgstr "实验结果"
+
+#: ../../source/user_guide/feature_guide/context_parallel.md:89
 msgid ""
-"| Attention Backend | Basic PCP | Prefix Caching + PCP | Chunked Prefill + "
-"PCP | MLAPO + PCP | Graph Mode + PCP | Speculative Decoding + PCP | P/D "
-"Disaggregation + PCP | KV Cache Pool + PCP | Sequence Parallelism (SP) + PCP"
-" |"
+"To evaluate the effectiveness of Context Parallel in long sequence LLM "
+"inference scenarios, we use **DeepSeek-R1-W8A8** and **Qwen3-235B**, deploy "
+"PD disaggregated instances in the environment of 64 cards Ascend Atlas A3 "
+"inference products*64G (A3), the configuration and performance data are as "
+"follows."
 msgstr ""
-"| 注意力后端 | 基础 PCP | 前缀缓存 + PCP | 分块预填充 + PCP | MLAPO + PCP | 图模式 + PCP | 投机推理"
-" + PCP | P/D 分离 + PCP | KV Cache 池化 + PCP | 序列并行（SP）+ PCP |"
+"为了评估上下文并行在长序列LLM推理场景中的有效性，我们使用**DeepSeek-R1-W8A8**和**Qwen3-235B**，在64卡昇腾Atlas"
+" A3推理产品*64G（A3）环境中部署PD分离实例，配置和性能数据如下。"
 
-msgid ""
-"| MLA | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility |"
-" ✅ Full compatibility | 🟠 Partial compatibility (FULL not supported) | 🟠 "
-"Partial compatibility (MTP) | ✅ Full compatibility (`MooncakeConnectorV1`, "
-"`MooncakeConnectorV2`) | 🟠 Partial compatibility (`AscendStoreConnector`, "
-"non-layerwise) | ✅ Full compatibility |"
-msgstr ""
-"| MLA | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | 🟠 部分兼容（不支持 FULL） | 🟠 部分兼容（MTP） |"
-" ✅ 完全兼容（`MooncakeConnectorV1`、`MooncakeConnectorV2`） | 🟠 "
-"部分兼容（`AscendStoreConnector`，非分层） | ✅ 完全兼容 |"
+#: ../../source/user_guide/feature_guide/context_parallel.md:91
+msgid "DeepSeek-R1-W8A8:"
+msgstr "DeepSeek-R1-W8A8："
 
-msgid ""
-"| GQA | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility |"
-" — Not applicable | 🟠 Partial compatibility (FULL not supported) | 🟠 Partial"
-" compatibility (Eagle3) | ✅ Full compatibility (`MooncakeConnectorV1`, "
-"`MooncakeConnectorV2`) | 🟠 Partial compatibility (`AscendStoreConnector`, "
-"non-layerwise) | ✅ Full compatibility |"
-msgstr ""
-"| GQA | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | — 不适用 | 🟠 部分兼容（不支持 FULL） | 🟠 部分兼容（Eagle3）"
-" | ✅ 完全兼容（`MooncakeConnectorV1`、`MooncakeConnectorV2`） | 🟠 "
-"部分兼容（`AscendStoreConnector`，非分层） | ✅ 完全兼容 |"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "Configuration"
+msgstr "配置"
 
-msgid ""
-"| SFA | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility |"
-" ✅ Full compatibility | 🟠 Partial compatibility (FULL not supported) | 🟠 "
-"Partial compatibility (MTP and DSpark) | ✅ Full compatibility "
-"(`MooncakeConnectorV1`, `MooncakeConnectorV2`) | 🟠 Partial compatibility "
-"(`AscendStoreConnector`, non-layerwise) | ✅ Full compatibility |"
-msgstr ""
-"| SFA | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | 🟠 部分兼容（不支持 FULL） | 🟠 部分兼容（MTP 和 "
-"DSpark） | ✅ 完全兼容（`MooncakeConnectorV1`、`MooncakeConnectorV2`） | 🟠 "
-"部分兼容（`AscendStoreConnector`，非分层） | ✅ 完全兼容 |"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "Input length <br> 32k"
+msgstr "输入长度<br>32k"
 
-msgid ""
-"| DSA | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility |"
-" — Not applicable | 🟠 Partial compatibility (FULL not supported) | 🟠 Partial"
-" compatibility (MTP and DSpark) | ✅ Full compatibility "
-"(`MooncakeHybridConnector`, `MooncakeConnectorV2`) | 🟠 Partial compatibility"
-" (`AscendStoreConnector`, non-layerwise) | ✅ Full compatibility |"
-msgstr ""
-"| DSA | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | — 不适用 | 🟠 部分兼容（不支持 FULL） | 🟠 部分兼容（MTP 和 "
-"DSpark） | ✅ 完全兼容（`MooncakeHybridConnector`、`MooncakeConnectorV2`） | 🟠 "
-"部分兼容（`AscendStoreConnector`，非分层） | ✅ 完全兼容 |"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "Input length <br> 64k"
+msgstr "输入长度<br>64k"
 
-msgid ""
-"| DSA V4.1 | ✅ Full compatibility | ✅ Full compatibility | ✅ Full "
-"compatibility | — Not applicable | 🟠 Partial compatibility (FULL not "
-"supported) | 🟠 Partial compatibility (DSpark) | ✅ Full compatibility "
-"(`MooncakeHybridConnector`, `MooncakeConnectorV2`) | 🟠 Partial compatibility"
-" (`AscendStoreConnector`, non-layerwise) | ✅ Full compatibility |"
-msgstr ""
-"| DSA V4.1 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | — 不适用 | 🟠 部分兼容（不支持 FULL） | 🟠 "
-"部分兼容（DSpark） | ✅ 完全兼容（`MooncakeHybridConnector`、`MooncakeConnectorV2`） | 🟠 "
-"部分兼容（`AscendStoreConnector`，非分层） | ✅ 完全兼容 |"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "Input length <br> 128k"
+msgstr "输入长度<br>128k"
 
-msgid ""
-"DCP supports eager and graph execution, prefix caching, chunked prefill, "
-"speculative decoding, P/D disaggregation, and stacking with PCP on the model"
-" and hardware combinations documented by vLLM Ascend. The following table "
-"shows whether each feature can be combined with DCP across devices and "
-"attention backends:"
-msgstr ""
-"DCP 支持 eager 和图执行、前缀缓存、分块预填充、投机推理、P/D 分离，以及在 vLLM Ascend 所记录的模型和硬件组合上与 PCP "
-"叠加使用。下表展示了各特性在不同设备和注意力后端上能否与 DCP 组合使用："
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "P node: (DP2 TP8 EP16) *2 <br> D node: (DP32 EP32)*1"
+msgstr "P节点：(DP2 TP8 EP16) *2 <br> D节点：(DP32 EP32)*1"
 
-msgid ""
-"| Device | Attention Backend | Chunked Prefill + DCP | Prefix Caching + DCP "
-"| Graph Mode + DCP | P/D Disaggregation + DCP | Speculative Decoding + DCP |"
-" PCP + DCP |"
-msgstr ""
-"| 设备 | 注意力后端 | 分块预填充 + DCP | 前缀缓存 + DCP | 图模式 + DCP | P/D 分离 + DCP | 投机推理 + "
-"DCP | PCP + DCP |"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "TTFT: 9.3s <br> TPOT: 72ms"
+msgstr "TTFT：9.3s <br> TPOT：72ms"
 
-msgid ""
-"| Ascend A2/A3 | MLA | ✅ Full compatibility | ✅ Full compatibility | ✅ Full "
-"compatibility | ✅ Full compatibility | ✅ Full compatibility | ✅ Full "
-"compatibility |"
-msgstr ""
-"| 昇腾 A2/A3 | MLA | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 |"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "TTFT: 22.8s <br> TPOT: 74ms"
+msgstr "TTFT：22.8s <br> TPOT：74ms"
 
-msgid ""
-"| Ascend A2/A3 | GQA | ✅ Full compatibility | ✅ Full compatibility | ✅ Full "
-"compatibility | ✅ Full compatibility | ✅ Full compatibility | 🟠 Partial "
-"compatibility (`DCP_SIZE = PCP_SIZE` only) |"
-msgstr ""
-"| 昇腾 A2/A3 | GQA | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | 🟠 部分兼容（仅 "
-"`DCP_SIZE = PCP_SIZE`） |"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "TTFT: 73.2s <br> TPOT: 82ms"
+msgstr "TTFT：73.2s <br> TPOT：82ms"
 
-msgid ""
-"| 950PR&950DT Products | MLA | ✅ Full compatibility | ✅ Full compatibility |"
-" ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | ✅ Full"
-" compatibility |"
-msgstr ""
-"| Ascend 950PR&950DT系列产品 | MLA | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 "
-"| ✅ 完全兼容 |"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "P node: (PCP2 TP8 DCP8 EP16) *2 <br> D node: (DP32 EP32)*1"
+msgstr "P节点：(PCP2 TP8 DCP8 EP16) *2 <br> D节点：(DP32 EP32)*1"
 
-msgid ""
-"| 950PR&950DT Products | GQA | ✅ Full compatibility | ✅ Full compatibility |"
-" ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | 🟠 "
-"Partial compatibility (`DCP_SIZE = PCP_SIZE` only) |"
-msgstr ""
-"| Ascend 950PR&950DT系列产品 | GQA | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 "
-"| 🟠 部分兼容（仅 `DCP_SIZE = PCP_SIZE`） |"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "TTFT: 7.9s <br> TPOT: 74ms"
+msgstr "TTFT：7.9s <br> TPOT：74ms"
 
-msgid ""
-"| 950PR&950DT Products | SFA | ✅ Full compatibility | ✅ Full compatibility |"
-" ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | ✅ Full"
-" compatibility |"
-msgstr ""
-"| Ascend 950PR&950DT系列产品 | SFA | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 | ✅ 完全兼容 "
-"| ✅ 完全兼容 |"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "TTFT: 15.9s <br> TPOT: 78ms"
+msgstr "TTFT：15.9s <br> TPOT：78ms"
 
-msgid ""
-"- ✅ **Full compatibility**: Combining the feature with DCP is supported.\n"
-"- 🟠 **Partial compatibility**: Combining the feature with DCP is supported with the stated limitations."
-msgstr ""
-"- ✅ **完全兼容**：支持该特性与 DCP 组合使用。\n"
-"- 🟠 **部分兼容**：在所述限制条件下支持该特性与 DCP 组合使用。"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "TTFT: 46.0s <br> TPOT: 83ms"
+msgstr "TTFT：46.0s <br> TPOT：83ms"
 
-msgid "#### Standalone DCP (PCP=1)"
-msgstr "#### 独立 DCP（PCP=1）"
+#: ../../source/user_guide/feature_guide/context_parallel.md:98
+msgid "Qwen3-235B:"
+msgstr "Qwen3-235B："
 
-msgid ""
-"Use the following topology when PCP is disabled "
-"(`prefill_context_parallel_size=1`):"
-msgstr "当 PCP 被禁用（`prefill_context_parallel_size=1`）时，请使用以下拓扑："
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "Input length <br> 120k"
+msgstr "输入长度<br>120k"
 
-msgid ""
-"Standalone DCP reuses only the TP ranks and does not increase the world "
-"size."
-msgstr "独立 DCP 仅复用 TP rank，不会增加 world size。"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "TTFT: 5.1s <br> TPOT: 65ms"
+msgstr "TTFT：5.1s <br> TPOT：65ms"
 
-msgid ""
-"- For an MLA model:\n"
-"    - `tensor_parallel_size >= decode_context_parallel_size`\n"
-"    - `tensor_parallel_size % decode_context_parallel_size == 0`\n"
-"- For a sparse SFA model with DCP enabled (`decode_context_parallel_size>1`):\n"
-"    - `decode_context_parallel_size == tensor_parallel_size`\n"
-"- For a GQA model such as Qwen3-235B:\n"
-"    - `(tensor_parallel_size // num_key_value_heads) >= decode_context_parallel_size`\n"
-"    - `(tensor_parallel_size // num_key_value_heads) % decode_context_parallel_size == 0`"
-msgstr ""
-"- 对于 MLA 模型：\n"
-"    - `tensor_parallel_size >= decode_context_parallel_size`\n"
-"    - `tensor_parallel_size % decode_context_parallel_size == 0`\n"
-"- 对于启用 DCP 的稀疏 SFA 模型（`decode_context_parallel_size>1`）：\n"
-"    - `decode_context_parallel_size == tensor_parallel_size`\n"
-"- 对于 GQA 模型（如 Qwen3-235B）：\n"
-"    - `(tensor_parallel_size // num_key_value_heads) >= decode_context_parallel_size`\n"
-"    - `(tensor_parallel_size // num_key_value_heads) % decode_context_parallel_size == 0`"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "TTFT: 13.1s <br> TPOT: 85ms"
+msgstr "TTFT：13.1s <br> TPOT：85ms"
 
-msgid ""
-"- **MLA and SFA**: Support `DCP_SIZE = PCP_SIZE` and `DCP_SIZE = PCP_SIZE * TP_SIZE`.\n"
-"- **GQA**: Supports only `DCP_SIZE = PCP_SIZE`. When `TP_SIZE > 1`, `DCP_SIZE = PCP_SIZE * TP_SIZE` is not supported."
-msgstr ""
-"- **MLA 和 SFA**：支持 `DCP_SIZE = PCP_SIZE` 和 `DCP_SIZE = PCP_SIZE * TP_SIZE`。\n"
-"- **GQA**：仅支持 `DCP_SIZE = PCP_SIZE`。当 `TP_SIZE > 1` 时，不支持 `DCP_SIZE = PCP_SIZE * TP_SIZE`。"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "TTFT: 33.9s <br> TPOT: 120ms"
+msgstr "TTFT：33.9s <br> TPOT：120ms"
 
-msgid "#### KV-cache Transfer"
-msgstr "#### KV-cache 传输"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "P node: (PCP2 TP8 DCP2 EP16) *2 <br> D node: (DP32 EP32)*1"
+msgstr "P节点：(PCP2 TP8 DCP2 EP16) *2 <br> D节点：(DP32 EP32)*1"
 
-msgid "The following constraint applies to both standalone DCP and PCP+DCP:"
-msgstr "以下约束同时适用于独立的 DCP 和 PCP+DCP："
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "TTFT: 3.0s <br> TPOT: 66ms"
+msgstr "TTFT：3.0s <br> TPOT：66ms"
 
-msgid ""
-"- In a KV-cache transfer scenario such as KV pooling or P/D disaggregation, "
-"set `cp_kv_cache_interleave_size` to the KV-cache `block_size` (default: "
-"128):"
-msgstr ""
-"- 在 KV pooling 或 P/D 分离等 KV-cache 传输场景中，将 `cp_kv_cache_interleave_size` 设置为 "
-"KV-cache 的 `block_size`（默认值：128）："
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "TTFT: 8.9s <br> TPOT: 86ms"
+msgstr "TTFT：8.9s <br> TPOT：86ms"
 
-msgid "### Prefill Context Parallel { #prefill-context-parallel }"
-msgstr "### Prefill 上下文并行 { #prefill-context-parallel }"
+#: ../../source/user_guide/feature_guide/context_parallel.md
+msgid "TTFT: 22.7s <br> TPOT: 121ms"
+msgstr "TTFT：22.7s <br> TPOT：121ms"
 
-msgid ""
-"PCP support is experimental. The following table shows the basic backend "
-"support and whether each feature can be combined with PCP:"
-msgstr "PCP 支持为实验性特性。下表展示了基本后端支持情况以及各特性是否可与 PCP 组合使用："
+#~ msgid ""
+#~ "Currently context parallel can be used together with most other features, "
+#~ "supported features are as follows:"
+#~ msgstr "目前上下文并行可与大多数其他功能配合使用，支持的功能如下："
 
-msgid "## Usage { #usage }"
-msgstr "## 使用方法 { #usage }"
+#~ msgid "Eager"
+#~ msgstr "Eager模式"
 
-msgid "Set `prefill_context_parallel_size` to the number of PCP ranks:"
-msgstr "将 `prefill_context_parallel_size` 设置为 PCP rank 的数量："
+#~ msgid "Graph"
+#~ msgstr "Graph模式"
 
-msgid ""
-"PCP supports MTP with MLA, SFA, and DeepSeek-V4 DSA models, Eagle3 with\n"
-"GQA models, and DSpark with SFA, DeepSeek-V4 DSA, and DeepSeek-V4.1 DSA models. The target\n"
-"model runs with the configured PCP topology, while the draft model is replicated on every PCP rank\n"
-"and runs with a logical PCP size of `1`. Configure PCP only for the target\n"
-"model."
-msgstr ""
-"PCP 支持 MLA、SFA 和 DeepSeek-V4 DSA 模型上的 MTP，GQA 模型上的 Eagle3，以及 SFA、DeepSeek-V4"
-" DSA 和 DeepSeek-V4.1 DSA 模型上的 DSpark。目标模型按配置的 PCP 拓扑运行，而草稿模型会在每个 PCP rank "
-"上复制，并以逻辑 PCP 大小 `1` 运行。仅需为目标模型配置 PCP。"
+#~ msgid "SpecDecode <br> (MTP)"
+#~ msgstr "SpecDecode<br>（MTP）"
 
-msgid ""
-"- In P/D disaggregation, enable PCP only on the prefill (`kv_producer`) engine; the decode (`kv_consumer`) engine must use `prefill_context_parallel_size=1`.\n"
-"- With PCP, `MooncakeConnectorV1` and `MooncakeHybridConnector` do not support PP. `MooncakeHybridConnector` does not support DCP.\n"
-"- For PP+PCP, use `MooncakeConnectorV2` on [supported models](pipeline_parallel.md).\n"
-"- KV cache pooling with PCP supports only `AscendStoreConnector` with `use_layerwise=false`.\n"
-"- PCP speculative decoding supports MTP with MLA, SFA, and DeepSeek-V4 DSA models,\n"
-"  Eagle3 with GQA models, and DSpark with SFA, DeepSeek-V4 DSA, and DeepSeek-V4.1 DSA models.\n"
-"- PCP does not support `FULL` CUDA graphs; use eager mode, `PIECEWISE`, `FULL_AND_PIECEWISE`, or `FULL_DECODE_ONLY`.\n"
-"- Encoder-decoder models and LoRA are not supported with PCP.\n"
-"- PCP and DCP can be stacked for MLA, SFA, and GQA. See\n"
-"  [Combining PCP and DCP](#combining-pcp-and-dcp) for the supported sizes.\n"
-"- Adaptive verification is not supported with PCP speculative decoding.\n"
-"- Dynamic draft lengths are outside the currently validated scope."
-msgstr ""
-"- 在 P/D 分离部署中，仅在 prefill（`kv_producer`）引擎上启用 PCP；decode（`kv_consumer`）引擎必须使用 `prefill_context_parallel_size=1`。\n"
-"- 使用 PCP 时，`MooncakeConnectorV1` 和 `MooncakeHybridConnector` 不支持 PP。`MooncakeHybridConnector` 不支持 DCP。\n"
-"- 对于 PP+PCP，请在[支持的模型](pipeline_parallel.md)上使用 `MooncakeConnectorV2`。\n"
-"- 使用 PCP 的 KV cache 池化仅支持 `use_layerwise=false` 的 `AscendStoreConnector`。\n"
-"- PCP 投机解码支持 MLA、SFA 和 DeepSeek-V4 DSA 模型上的 MTP，\n"
-"  GQA 模型上的 Eagle3，以及 SFA、DeepSeek-V4 DSA 和 DeepSeek-V4.1 DSA 模型上的 DSpark。\n"
-"- PCP 不支持 `FULL` CUDA graph；请使用 eager 模式、`PIECEWISE`、`FULL_AND_PIECEWISE` 或 `FULL_DECODE_ONLY`。\n"
-"- PCP 不支持编码器-解码器模型和 LoRA。\n"
-"- PCP 和 DCP 可针对 MLA、SFA 和 GQA 叠加使用。支持的大小请参见\n"
-"  [组合使用 PCP 和 DCP](#combining-pcp-and-dcp)。\n"
-"- PCP 投机解码不支持自适应验证。\n"
-"- 动态草稿长度不在当前验证范围内。"
+#~ msgid "**PCP**"
+#~ msgstr "**PCP**"
 
-msgid "#### Combining PCP and DCP { #combining-pcp-and-dcp }"
-msgstr "#### 组合使用 PCP 和 DCP { #combining-pcp-and-dcp }"
+#~ msgid "✅"
+#~ msgstr "✅"
 
-msgid ""
-"When both PCP and DCP are enabled (`prefill_context_parallel_size>1` and "
-"`decode_context_parallel_size>1`), their supported sizes depend on the "
-"attention backend. The standalone DCP constraints above do not apply to this"
-" topology. Here, `PCP_SIZE` is `prefill_context_parallel_size`, `DCP_SIZE` "
-"is `decode_context_parallel_size`, and `TP_SIZE` is `tensor_parallel_size`:"
-msgstr ""
-"当同时启用 PCP 和 DCP（`prefill_context_parallel_size>1` 且 "
-"`decode_context_parallel_size>1`）时，其支持的大小取决于注意力后端。上述独立的 DCP "
-"约束不适用于此拓扑。此处，`PCP_SIZE` 为 `prefill_context_parallel_size`，`DCP_SIZE` 为 "
-"`decode_context_parallel_size`，`TP_SIZE` 为 `tensor_parallel_size`："
-
-msgid ""
-"DCP reuses the ranks introduced by PCP and TP, so stacking DCP does not add "
-"ranks beyond the PCP world size. For example, `TP2 + PCP2 + DCP4` is a "
-"supported MLA/SFA topology."
-msgstr ""
-"DCP 复用由 PCP 和 TP 引入的 rank，因此叠加 DCP 不会增加超出 PCP world size 的 rank。例如，`TP2 + "
-"PCP2 + DCP4` 是一种受支持的 MLA/SFA 拓扑。"
+#~ msgid "**DCP**"
+#~ msgstr "**DCP**"
