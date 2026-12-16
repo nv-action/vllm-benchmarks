@@ -14,7 +14,7 @@ from urllib.request import urlopen
 import regex as re
 import yaml
 
-RECIPE_SITE = "https://recipes.vllm.ai"
+RECIPE_SITE = "https://vllm-recipes-git-preview-vllm-ascend-pr-26183-inferact-inc.vercel.app"
 RENDER_TIMEOUT_SECONDS = 20
 SIT_SERVICE_FLAGS = {"--host", "--port", "--served-model-name"}
 # The Recipe site renders `docker run -e VAR=...:$VAR`, where the outer shell
