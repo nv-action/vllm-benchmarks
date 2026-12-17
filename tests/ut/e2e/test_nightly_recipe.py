@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import yaml
 
+from tests.e2e.common.glm53flash_comm_res import comm_resource_signature
 from tests.e2e.common.multi_node.external_dp import runtime
 from tests.e2e.common.multi_node.external_dp.external_dp_config import ExternalDPConfigLoader, RankResolver
 
@@ -359,3 +360,9 @@ class TestNightlyPDRecipe(unittest.TestCase):
                     command_logs,
                     [f"External DP server command node={index} role={role} rank=0: {display_cmd}"],
                 )
+
+    def test_comm_resource_signature_supports_two_device_single_node_pd(self) -> None:
+        assigned_two, _ = comm_resource_signature({"ASCEND_RT_VISIBLE_DEVICES": "2,3"}, device_count=2)
+        self.assertEqual(assigned_two, ("2", "3"))
+        assigned_four, _ = comm_resource_signature({"ASCEND_RT_VISIBLE_DEVICES": "0,1,2,3,4,5,6,7"})
+        self.assertEqual(assigned_four, ("0", "1", "2", "3"))
