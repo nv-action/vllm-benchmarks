@@ -114,6 +114,7 @@ RUN set -e; \
 # 1b) C++20 工具链：vllm-ascend 的依赖 arctic-inference 用 nanobind 构建，要求 C++20，
 #     麒麟自带 GCC 7.3 不支持。优先安装软件源里的新版工具链（gcc-toolset-*/gcc-NN），
 #     源里没有则源码编译 GCC 到 /usr/local。最终统一软链到 /usr/local/bin，供后续所有编译使用。
+#     GCC 编译并发默认限 4：共享 runner 上 -j$(nproc) 会把内存吃光，表现为日志彻底停住不推进。
 ARG GCC_VERSION=12.3.0
 ARG GCC_TARBALL_URL=""
 RUN set -e; \
@@ -209,7 +210,7 @@ https://ftp.gnu.org/gnu/gcc/gcc-${GCC_VERSION}/gcc-${GCC_VERSION}.tar.xz"; \
         mkdir -p /tmp/gccbuild && cd /tmp/gccbuild && \
         /tmp/gccsrc/configure --prefix=/usr/local --enable-languages=c,c++ \
             --disable-bootstrap --disable-multilib --with-system-zlib && \
-        make -j"${MAX_JOBS:-$(nproc)}" && make install-strip; \
+        make -j"${MAX_JOBS:-4}" && make install-strip; \
         cd / && rm -rf /tmp/gccsrc /tmp/gccbuild "$GCC_TAR"; \
         CXX_BIN=/usr/local/bin/g++; \
     fi; \
