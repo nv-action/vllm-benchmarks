@@ -479,13 +479,25 @@ RUN printf '%s\n' \
     'if {' \
     '  cd /tmp/Mooncake/mooncake-wheel &&' \
     '  cp -f ../README.md README.md &&' \
-    '  cnt=0;' \
-    '  for so in $(find /tmp/Mooncake/build -name "*.so*" -type f); do cp -f "$so" mooncake/ && cnt=$((cnt+1)); done;' \
-    '  echo "INFO: 已复制 $cnt 个编译产物到 mooncake-wheel/mooncake/";' \
+    '  rm -f mooncake/*.so &&' \
+    '  cp -f ../mooncake-integration/fabric_allocator_utils.py mooncake/ &&' \
+    '  cp -f ../build/mooncake-integration/engine.*.so mooncake/engine.so &&' \
+    '  cp -f ../build/mooncake-common/libasio.so mooncake/libasio.so &&' \
+    '  cp -f ../build/mooncake-integration/store.*.so mooncake/store.so &&' \
+    '  cp -f ../build/mooncake-store/src/mooncake_master ../build/mooncake-store/src/mooncake_client mooncake/ &&' \
+    '  cp -f ../mooncake-integration/store/async_store.py mooncake/ &&' \
+    '  cp -f ../build/mooncake-transfer-engine/example/transfer_engine_bench mooncake/ &&' \
+    '  if [ -f ../build/mooncake-store/src/libmooncake_store.so ]; then cp -f ../build/mooncake-store/src/libmooncake_store.so mooncake/; fi &&' \
+    '  if [ -f ../build/mooncake-transfer-engine/src/libtransfer_engine.so ]; then cp -f ../build/mooncake-transfer-engine/src/libtransfer_engine.so mooncake/; fi &&' \
+    '  if [ -f ../build/mooncake-transfer-engine/src/transport/ascend_transport/ascend_transport.so ]; then cp -f ../build/mooncake-transfer-engine/src/transport/ascend_transport/ascend_transport.so mooncake/; fi &&' \
+    '  if [ -f ../build/mooncake-transfer-engine/src/transport/ascend_transport/hccl_transport/ascend_transport_c/libascend_transport_mem.so ]; then cp -f ../build/mooncake-transfer-engine/src/transport/ascend_transport/hccl_transport/ascend_transport_c/libascend_transport_mem.so mooncake/; fi &&' \
+    '  if [ -f ../build/mooncake-transfer-engine/ubshmem-allocator/ubshmem_fabric_allocator.so ]; then cp -f ../build/mooncake-transfer-engine/ubshmem-allocator/ubshmem_fabric_allocator.so mooncake/ && cp -f ../mooncake-integration/allocator.py ../mooncake-integration/allocator_ascend_npu.py mooncake/; fi &&' \
+    '  echo "INFO: 按上游 build_wheel.sh 的清单复制编译产物到 mooncake-wheel/mooncake/" &&' \
     '  ls -l mooncake/ &&' \
     '  python3 -m pip install -q "setuptools==75.8.0" "wheel==0.45.1" packaging &&' \
     '  python3 -m pip install --no-build-isolation . &&' \
-    '  python3 -c "import mooncake.engine, mooncake.store" && echo MOONCAKE_PY_IMPORT_OK &&' \
+    '  python3 -c "import mooncake.engine" && echo MOONCAKE_ENGINE_IMPORT_OK &&' \
+    '  python3 -c "import mooncake.store" && echo MOONCAKE_STORE_IMPORT_OK &&' \
     '  cd / && rm -rf /tmp/Mooncake && python3 -m pip cache purge' \
     '} > "$LOG" 2>&1; then' \
     '  echo MOONCAKE_PY_OK' \
