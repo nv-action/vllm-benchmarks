@@ -453,7 +453,7 @@ RUN printf '%s\n' \
     '      break' \
     '    fi' \
     '  done &&' \
-    '  cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/usr/local -DCMAKE_CXX_FLAGS="-Wno-maybe-uninitialized -Wno-stringop-overflow" -DWITH_TE=ON -DUSE_CUDA=OFF -DUSE_ASCEND_DIRECT=ON ${MPI_ARGS} &&' \
+    '  cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/usr/local -DCMAKE_CXX_FLAGS="-Wno-maybe-uninitialized -Wno-stringop-overflow" -DWITH_TE=ON -DUSE_CUDA=OFF -DUSE_ASCEND_DIRECT=ON -DBUILD_UNIT_TESTS=OFF ${MPI_ARGS} &&' \
     '  make -j"${MAX_JOBS:-$(nproc)}" && make install && ldconfig' \
     '} > "$LOG" 2>&1; then' \
     '  echo MOONCAKE_BUILD_OK' \
