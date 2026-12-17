@@ -453,7 +453,7 @@ RUN printf '%s\n' \
     '      break' \
     '    fi' \
     '  done &&' \
-    '  cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/usr/local -DCMAKE_CXX_FLAGS="-Wno-maybe-uninitialized -Wno-stringop-overflow" -DWITH_TE=ON -DUSE_CUDA=OFF -DUSE_ASCEND_DIRECT=ON ${MPI_ARGS} &&' \
+    '  cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/usr/local -DCMAKE_CXX_FLAGS="-Wno-maybe-uninitialized -Wno-stringop-overflow" -DWITH_TE=ON -DUSE_CUDA=OFF -DUSE_ASCEND_DIRECT=ON -DBUILD_UNIT_TESTS=OFF ${MPI_ARGS} &&' \
     '  make -j"${MAX_JOBS:-$(nproc)}" && make install && ldconfig' \
     '} > "$LOG" 2>&1; then' \
     '  echo MOONCAKE_BUILD_OK' \
@@ -483,19 +483,20 @@ RUN printf '%s\n' \
     '  for so in $(find /tmp/Mooncake/build -name "*.so*" -type f); do cp -f "$so" mooncake/ && cnt=$((cnt+1)); done;' \
     '  echo "INFO: 已复制 $cnt 个编译产物到 mooncake-wheel/mooncake/";' \
     '  ls -l mooncake/ &&' \
-    '  python3 -m pip install . &&' \
+    '  python3 -m pip install -q "setuptools==75.8.0" "wheel==0.45.1" packaging &&' \
+    '  python3 -m pip install --no-build-isolation . &&' \
     '  python3 -c "import mooncake.engine, mooncake.store" && echo MOONCAKE_PY_IMPORT_OK &&' \
     '  cd / && rm -rf /tmp/Mooncake && python3 -m pip cache purge' \
     '} > "$LOG" 2>&1; then' \
     '  echo MOONCAKE_PY_OK' \
     'else' \
     '  echo MOONCAKE_PY_FAILED' \
-    '  grep -m3 -nE "error|ERROR|Error|No such file|No module named|not found" "$LOG" | cut -c1-400 || tail -n 6 "$LOG" | cut -c1-400' \
+    '  tail -n 25 "$LOG" | cut -c1-400' \
     '  exit 1' \
     'fi' \
     > /opt/install_mooncake_py.sh && chmod +x /opt/install_mooncake_py.sh
 
-#    失败时只打印 2 行，且本步骤命令串很短，GitHub 的错误注解能完整显示这两行
+#    失败时只打印日志尾部若干行，且本步骤命令串很短，GitHub 的错误注解能完整显示
 RUN bash /opt/build_mooncake.sh
 
 # 8) mooncake python 绑定
