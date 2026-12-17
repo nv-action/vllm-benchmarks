@@ -565,6 +565,20 @@ def _prepare_a5_single_node_pd_comm_resources(
     return [_inject_comm_res_path(cmd, str(comm_resources)) for cmd in pd_server_cmds]
 
 
+def _pd_server_ready_timeout(env_dict: dict[str, str], pd_server_envs: list[dict[str, str]]) -> float:
+    """Honor the largest VLLM_ENGINE_READY_TIMEOUT_S configured for single-node PD instances."""
+    timeout = 2800.0
+    for env in (env_dict, *pd_server_envs):
+        raw = env.get("VLLM_ENGINE_READY_TIMEOUT_S")
+        if raw is None:
+            continue
+        try:
+            timeout = max(timeout, float(raw))
+        except ValueError:
+            continue
+    return timeout
+
+
 def _pd_ports_by_role(pd_server_cmds: list[list[str]]) -> tuple[list[int], list[int]]:
     """Split PD instance ports into (prefiller_ports, decoder_ports) by kv_role."""
     prefiller_ports: list[int] = []
@@ -924,6 +938,7 @@ async def _run_single_node(config: SingleNodeConfig) -> None:
                     vllm_serve_args=pd_cmds,
                     env_dict=pd_env_dict,
                     env_dicts=config.pd_server_envs or None,
+                    max_wait_seconds=_pd_server_ready_timeout(pd_env_dict, config.pd_server_envs),
                 )
             )
             proxy = pd_stack.enter_context(
