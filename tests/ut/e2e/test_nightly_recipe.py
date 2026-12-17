@@ -285,6 +285,8 @@ class TestNightlyPDRecipe(unittest.TestCase):
                             port,
                             "--tensor-parallel-size",
                             "1",
+                            "--kv-transfer-config",
+                            '{"kv_connector":"MooncakeConnectorV2","kv_connector_extra_config":{"ascend_local_comm_res_path":"/nonexistent/hixlep","prefill":{"dp_size":1}}}',
                         ],
                         "env": {
                             "ASCEND_RT_VISIBLE_DEVICES": dev,
@@ -299,6 +301,8 @@ class TestNightlyPDRecipe(unittest.TestCase):
             os.environ.pop("NIC_NAME", None)
             os.environ.pop("IFACE_NAME", None)
             os.environ.pop("HCCL_SOCKET_IFNAME", None)
+            os.environ.pop("ASCEND_LOCAL_COMM_RES", None)
+            os.environ.pop("ASCEND_GLOBAL_RESOURCE_CONFIG", None)
             result = nightly_recipe.apply_render(single_node_pd_config, render)
         case = result["test_cases"][0]
         self.assertEqual(case["envs"]["ASCEND_RT_VISIBLE_DEVICES"], "0,1")
@@ -307,6 +311,8 @@ class TestNightlyPDRecipe(unittest.TestCase):
         self.assertEqual(case["envs"]["PROXY_PORT"], "DEFAULT_PORT")
         self.assertEqual(case["pd_server_cmds"][0][-2:], ["--port", "$PREFILL_PORT"])
         self.assertEqual(case["pd_server_cmds"][1][-2:], ["--port", "$DECODE_PORT"])
+        self.assertNotIn("ascend_local_comm_res_path", " ".join(case["pd_server_cmds"][0]))
+        self.assertEqual(case["pd_server_envs"][0]["ASCEND_LOCAL_COMM_RES"], '{"version":"1.3"}')
         self.assertNotIn("ASCEND_RT_VISIBLE_DEVICES", case["pd_server_envs"][0])
         self.assertNotIn("GLOO_SOCKET_IFNAME", case["pd_server_envs"][0])
         self.assertEqual(case["pd_server_envs"][0]["VLLM_HOST_IP"], "10.0.0.111")

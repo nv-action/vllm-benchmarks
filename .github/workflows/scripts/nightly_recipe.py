@@ -165,6 +165,41 @@ def _resolve_single_node_nic() -> str:
     return ""
 
 
+def _strip_missing_comm_res_path(args: list[str]) -> tuple[list[str], bool]:
+    """Drop ascend_local_comm_res_path from --kv-transfer-config when the dir is missing or empty."""
+    updated = list(args)
+    stripped = False
+    for index, arg in enumerate(updated):
+        raw_json: str | None = None
+        value_index: int | None = None
+        if arg in ("--kv-transfer-config", "--kv_transfer_config") and index + 1 < len(updated):
+            raw_json = updated[index + 1]
+            value_index = index + 1
+        elif arg.startswith(("--kv-transfer-config=", "--kv_transfer_config=")):
+            raw_json = arg.split("=", 1)[1]
+            value_index = index
+        if raw_json is None or value_index is None:
+            continue
+        try:
+            payload = json.loads(raw_json)
+        except json.JSONDecodeError:
+            continue
+        extra = payload.get("kv_connector_extra_config") if isinstance(payload, dict) else None
+        if not isinstance(extra, dict) or not isinstance(extra.get("ascend_local_comm_res_path"), str):
+            continue
+        comm_dir = Path(extra["ascend_local_comm_res_path"])
+        if comm_dir.is_dir() and any(comm_dir.glob("ub_endpoint_npu_*.json")):
+            continue
+        extra.pop("ascend_local_comm_res_path", None)
+        encoded = json.dumps(payload, separators=(",", ":"))
+        if value_index == index:
+            updated[index] = f"{arg.split('=', 1)[0]}={encoded}"
+        else:
+            updated[value_index] = encoded
+        stripped = True
+    return updated, stripped
+
+
 def render_single_node_pd(config: dict[str, Any], render: dict[str, Any]) -> dict[str, Any]:
     recipe = config["recipe"]
     if any(render.get(key) != recipe[key] for key in ("hardware", "variant", "preset")):
@@ -199,11 +234,17 @@ def render_single_node_pd(config: dict[str, Any], render: dict[str, Any]) -> dic
             raise ValueError("Single-node PD Recipe requires service_mode: pd")
         pd_server_cmds: list[list[str]] = []
         pd_server_envs: list[dict[str, str]] = []
+        base_envs = dict(case.get("envs", {}))
+        if os.environ.get("ASCEND_GLOBAL_RESOURCE_CONFIG") and base_envs.get("ASCEND_LOCAL_COMM_RES") == '{"version":"1.3"}':
+            base_envs.pop("ASCEND_LOCAL_COMM_RES", None)
+        if os.environ.get("ASCEND_LOCAL_COMM_RES") and base_envs.get("ASCEND_LOCAL_COMM_RES") == '{"version":"1.3"}':
+            base_envs["ASCEND_LOCAL_COMM_RES"] = os.environ["ASCEND_LOCAL_COMM_RES"]
         for role, port_var in (("prefill", "$PREFILL_PORT"), ("decode", "$DECODE_PORT")):
             argv, env = role_launches[role]
             if argv[2] != case["model"]:
                 raise ValueError(f"Recipe checkpoint does not match the SIT case for {role}")
             args = [placeholders.get(arg, arg) for arg in sit_server_args(argv[3:], port_var=port_var)]
+            args, stripped_comm_res = _strip_missing_comm_res_path(args)
             pd_server_cmds.append([case["model"], "--host", "0.0.0.0", "--served-model-name", case["model"], *args])
             expanded_env: dict[str, str] = {}
             for key, value in expand_env_references(env).items():
@@ -212,8 +253,12 @@ def render_single_node_pd(config: dict[str, Any], render: dict[str, Any]) -> dic
                 if value == "$IFACE_NAME" and not nic_name:
                     continue
                 expanded_env[key] = placeholders.get(value, value)
+            if stripped_comm_res and not any(
+                k in os.environ or k in expanded_env or k in base_envs
+                for k in ("ASCEND_LOCAL_COMM_RES", "ASCEND_GLOBAL_RESOURCE_CONFIG")
+            ):
+                expanded_env["ASCEND_LOCAL_COMM_RES"] = '{"version":"1.3"}'
             pd_server_envs.append(expanded_env)
-        base_envs = dict(case.get("envs", {}))
         if not base_envs.get("ASCEND_RT_VISIBLE_DEVICES") and len(role_devices) == 2:
             base_envs["ASCEND_RT_VISIBLE_DEVICES"] = ",".join(role_devices)
         for port_key in ("PREFILL_PORT", "DECODE_PORT", "PROXY_PORT"):
