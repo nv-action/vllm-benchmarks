@@ -473,8 +473,9 @@ RUN printf '%s\n' \
     > /opt/build_mooncake.sh && chmod +x /opt/build_mooncake.sh && \
     printf '%s\n' \
     '#!/bin/bash' \
-    'set -u' \
+    'set +u' \
     'for f in /usr/local/Ascend/cann/set_env.sh /usr/local/Ascend/ascend-toolkit/set_env.sh; do if [ -f "$f" ]; then . "$f"; fi; done' \
+    'set -u' \
     'LOG=/tmp/mooncake_py.log' \
     ': > "$LOG"' \
     'if {' \
@@ -497,6 +498,11 @@ RUN printf '%s\n' \
     '  ls -l mooncake/ &&' \
     '  python3 -m pip install -q "setuptools==75.8.0" "wheel==0.45.1" packaging &&' \
     '  python3 -m pip install --no-build-isolation . &&' \
+    '  echo "----- engine.so 依赖诊断 -----" &&' \
+    '  ldd mooncake/engine.so 2>&1 | grep -Ei "stdc|gcc_s|libc\.so|asio|transfer|ascend|not found" || true;' \
+    '  ls -l /usr/local/lib/libstdc++.so.6* /usr/local/lib64/libstdc++.so.6* /usr/lib64/libstdc++.so.6* 2>&1 || true;' \
+    '  echo "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" &&' \
+    '  export LD_LIBRARY_PATH="/usr/local/lib64:/usr/local/lib:${LD_LIBRARY_PATH:-}" &&' \
     '  python3 -c "import mooncake.engine" && echo MOONCAKE_ENGINE_IMPORT_OK &&' \
     '  python3 -c "import mooncake.store" && echo MOONCAKE_STORE_IMPORT_OK &&' \
     '  cd / && rm -rf /tmp/Mooncake && python3 -m pip cache purge' \
