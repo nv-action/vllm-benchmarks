@@ -235,7 +235,10 @@ def render_single_node_pd(config: dict[str, Any], render: dict[str, Any]) -> dic
         pd_server_cmds: list[list[str]] = []
         pd_server_envs: list[dict[str, str]] = []
         base_envs = dict(case.get("envs", {}))
-        if os.environ.get("ASCEND_GLOBAL_RESOURCE_CONFIG") and base_envs.get("ASCEND_LOCAL_COMM_RES") == '{"version":"1.3"}':
+        if (
+            os.environ.get("ASCEND_GLOBAL_RESOURCE_CONFIG")
+            and base_envs.get("ASCEND_LOCAL_COMM_RES") == '{"version":"1.3"}'
+        ):
             base_envs.pop("ASCEND_LOCAL_COMM_RES", None)
         if os.environ.get("ASCEND_LOCAL_COMM_RES") and base_envs.get("ASCEND_LOCAL_COMM_RES") == '{"version":"1.3"}':
             base_envs["ASCEND_LOCAL_COMM_RES"] = os.environ["ASCEND_LOCAL_COMM_RES"]
