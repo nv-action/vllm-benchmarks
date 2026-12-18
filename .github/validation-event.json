@@ -4,9 +4,9 @@
     "github": {
       "payload": {
         "comment": {
-          "id": 7829520404,
-          "body": "/review run Check aggregate throughput units and fastest sample selection separately.",
-          "html_url": "https://github.com/nv-action/vllm-benchmarks/pull/509#issuecomment-7829520404",
+          "id": 7829604676,
+          "body": "/review waive\nF001 Intentional unit conversion defect in this isolated test fixture. Validate waiver handling before the follow-up push.\nF002 Intentional ranking defect for the same batch waiver test. This draft will not be merged.",
+          "html_url": "https://github.com/nv-action/vllm-benchmarks/pull/509#issuecomment-7829604676",
           "user": {
             "login": "MrZ20"
           }
@@ -24,11 +24,11 @@
     },
     "slash_command": {
       "domain": "review",
-      "action": "run",
-      "command": "/review run",
+      "action": "waive",
+      "command": "/review waive",
       "legacy_alias": false,
       "args": {
-        "all": "Check aggregate throughput units and fastest sample selection separately."
+        "all": ""
       }
     },
     "pull_request": {
@@ -36,7 +36,7 @@
       "state": "open",
       "merged": false,
       "title": "[Test] Verify AI Review thread resolution and pass label cleanup",
-      "body": "### What this PR does / why we need it?\n\nExercise AI Review thread resolution and stale pass label cleanup on an isolated test PR. Do not merge.\n\nThe fixture reads a nonempty array of benchmark samples with positive durations in milliseconds. It should report aggregate throughput in tokens per second and select the fastest sample by throughput.\n\n### Does this PR introduce _any_ user-facing change?\n\nNo \u2014 this fixture is only for workflow validation.\n\n### How was this patch tested?\n\nFor samples of 100 tokens in 500 ms and 300 tokens in 1000 ms, expect 266.67 tokens/s overall and 300 tokens for the fastest sample. Review each calculation independently, then verify waiver, follow-up review and push handling in GitHub Actions.\n",
+      "body": "### What this PR does / why we need it?\n\nExercise AI Review thread resolution and stale pass label cleanup on an isolated test PR. Do not merge.\n\nThe fixture reads a nonempty array of benchmark samples with positive durations in milliseconds. It should report aggregate throughput in tokens per second and select the fastest sample by throughput.\n\n### Does this PR introduce _any_ user-facing change?\n\nNo \u2014 this fixture is only for workflow validation.\n\n### How was this patch tested?\n\nFor samples of 100 tokens in 500 ms and 300 tokens in 1000 ms, expect 266.67 tokens/s overall and 300 tokens for the fastest sample. Review each calculation independently, then verify waiver, follow-up review and push handling in GitHub Actions.\n\n- vLLM main: https://github.com/vllm-project/vllm/commit/d85892a64f90a9df1c03af975ee7010fee535c6d\n",
       "user": {
         "login": "MrZ20"
       },
