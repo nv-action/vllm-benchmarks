@@ -1,0 +1,45 @@
+name: AI Review log handling probe
+on:
+  push:
+    branches: [ai-review-validation/threads-1217-xpo-log]
+permissions:
+  contents: read
+jobs:
+  log-probe:
+    runs-on: linux-amd64-cpu-1-hk
+    container:
+      image: swr.ap-southeast-1.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend/vllm-ascend-ci:lite-tools
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/scripts/ai_review.py
+          sparse-checkout-cone-mode: false
+      - name: Check plain agent logs and notice handling after an agent failure
+        shell: bash
+        env:
+          AI_REVIEW_MODEL: fixture
+          AI_REVIEW_KEY: placeholder
+          AI_REVIEW_API: https://example.invalid
+          PYTHONPATH: .github/workflows/scripts
+        run: |
+          set -euo pipefail
+          python3 -u - 2>&1 <<'PY' | tee "$RUNNER_TEMP/probe.log"
+          import os, subprocess, tempfile
+          from pathlib import Path
+          from ai_review import run_agent
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              stub = root / "dsh"
+              stub.write_text("#!/bin/sh\nprintf '::notice::inside-agent-log' >&2\nexit 2\n")
+              stub.chmod(0o755)
+              os.environ["PATH"] = tmp + os.pathsep + os.environ["PATH"]
+              try:
+                  run_agent(root / "stage", "log handling probe", "low")
+              except subprocess.CalledProcessError as exc:
+                  assert exc.returncode == 2
+              else:
+                  raise AssertionError("Expected stub failure")
+          print("::notice::after-agent-log")
+          PY
+          grep -q '^::notice::inside-agent-log$' "$RUNNER_TEMP/probe.log"
