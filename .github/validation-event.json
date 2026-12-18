@@ -4,9 +4,9 @@
     "github": {
       "payload": {
         "comment": {
-          "id": 7829604676,
-          "body": "/review waive\nF001 Intentional unit conversion defect in this isolated test fixture. Validate waiver handling before the follow-up push.\nF002 Intentional ranking defect for the same batch waiver test. This draft will not be merged.",
-          "html_url": "https://github.com/nv-action/vllm-benchmarks/pull/509#issuecomment-7829604676",
+          "id": 7829704881,
+          "body": "/review",
+          "html_url": "https://github.com/nv-action/vllm-benchmarks/pull/509#issuecomment-7829704881",
           "user": {
             "login": "MrZ20"
           }
@@ -24,8 +24,8 @@
     },
     "slash_command": {
       "domain": "review",
-      "action": "waive",
-      "command": "/review waive",
+      "action": "run",
+      "command": "/review run",
       "legacy_alias": false,
       "args": {
         "all": ""
@@ -41,7 +41,7 @@
         "login": "MrZ20"
       },
       "head": {
-        "sha": "13c0dda072340c329a21274a9cec9053ea6a4a44",
+        "sha": "acee19c16e126e6f3d689705786d7f5745853a90",
         "ref": "ai-review-validation/threads-1217-xpo-case"
       },
       "base": {
