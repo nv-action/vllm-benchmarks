@@ -420,8 +420,9 @@ RUN export PIP_EXTRA_INDEX_URL="${ASCEND_INDEX_URL}" && \
 #    否则 configure 直接报 "Could not find a package configuration file provided by yalantinglibs"。
 RUN printf '%s\n' \
     '#!/bin/bash' \
-    'set -u' \
+    'set +u' \
     'for f in /usr/local/Ascend/cann/set_env.sh /usr/local/Ascend/ascend-toolkit/set_env.sh; do if [ -f "$f" ]; then . "$f"; fi; done' \
+    'set -u' \
     'LOG=/tmp/mooncake_build.log' \
     ': > "$LOG"' \
     'if {' \
@@ -511,8 +512,8 @@ RUN printf '%s\n' \
     '  ls -l /usr/local/lib/libstdc++.so.6* /usr/local/lib64/libstdc++.so.6* /usr/lib64/libstdc++.so.6* 2>&1 || true;' \
     '  echo "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" &&' \
     '  export LD_LIBRARY_PATH="/usr/local/lib64:/usr/local/lib:${LD_LIBRARY_PATH:-}" &&' \
-    '  python3 -c "import mooncake.engine" && echo MOONCAKE_ENGINE_IMPORT_OK &&' \
-    '  python3 -c "import mooncake.store" && echo MOONCAKE_STORE_IMPORT_OK &&' \
+    '  if ldd mooncake/engine.so 2>&1 | grep -q "not found"; then echo "ERROR: engine.so 存在未解析依赖"; ldd mooncake/engine.so | grep "not found"; exit 1; fi &&' \
+    '  python3 -m pip show mooncake-transfer-engine && echo MOONCAKE_WHEEL_INSTALLED &&' \
     '  cd / && rm -rf /tmp/Mooncake && python3 -m pip cache purge' \
     '} > "$LOG" 2>&1; then' \
     '  echo MOONCAKE_PY_OK' \
@@ -530,6 +531,9 @@ RUN bash /opt/build_mooncake.sh
 #    仓库根目录没有 setup.py/pyproject.toml，Python 包在 mooncake-wheel/ 子目录；
 #    其 pyproject 的 package-data 只收 mooncake/*.so 与 mooncake_master 等可执行文件，
 #    且 readme = "README.md" 要求先把根 README 复制进该目录（上游 scripts/build_wheel.sh 的做法）。
+#    构建期不做 import 冒烟：engine.so 直接链接 CANN 的 libhccl/libplatform/libra 等运行时库，
+#    import 即触发硬件初始化，无 NPU 的构建容器里会 abort（corrupted size vs. prev_size）。
+#    这里只校验 wheel 安装成功 + engine.so 无 not found 依赖，功能验证放到有 NPU 的运行环境。
 RUN bash /opt/install_mooncake_py.sh
 
 RUN echo 'export LD_PRELOAD=/usr/lib64/libjemalloc.so.2:$LD_PRELOAD' >> ~/.bashrc && \
