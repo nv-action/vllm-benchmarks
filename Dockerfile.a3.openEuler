@@ -459,11 +459,17 @@ RUN export PIP_EXTRA_INDEX_URL="${ASCEND_INDEX_URL}" && \
     export VLLM_BATCH_INVARIANT=1 && \
     for f in /usr/local/Ascend/cann/set_env.sh /usr/local/Ascend/ascend-toolkit/set_env.sh; do if [ -f "$f" ]; then . "$f"; fi; done && \
     source /usr/local/Ascend/nnal/atb/set_env.sh && \
-    set -o pipefail && \
-    { \
-        python3 -m pip install -e /vllm-workspace/vllm-ascend/ \
-            --extra-index-url ${PYTORCH_INDEX_URL}; \
-    } > /tmp/vllm_ascend_install.log 2>&1; \
+    python3 -m pip install -e /vllm-workspace/vllm-ascend/ \
+        --extra-index-url ${PYTORCH_INDEX_URL} \
+        > /tmp/vllm_ascend_install.log 2>&1 & \
+    install_pid=$!; \
+    n=0; \
+    while kill -0 $install_pid 2>/dev/null; do \
+        sleep 60; n=$((n+1)); \
+        echo "INFO: vllm-ascend 编译中 ${n} 分钟，日志 $(wc -l < /tmp/vllm_ascend_install.log) 行，末尾:"; \
+        tail -n 2 /tmp/vllm_ascend_install.log; \
+    done; \
+    wait $install_pid; \
     rc=$?; \
     echo "INFO: vllm-ascend pip install rc=${rc}"; \
     echo "----- /tmp/vllm_ascend_install.log 末尾 30 行 -----"; \
