@@ -320,10 +320,21 @@ RUN set -e; cd /tmp; \
     OPS_PKG="Ascend-cann-A3-ops_${CANN_VERSION}_linux-${CANN_PKG_ARCH}.run"; \
     echo "INFO: CANN 包架构 ${CANN_PKG_ARCH}"; \
     fetch() { \
-        echo "INFO: downloading $1"; \
-        curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
-            -H "Referer: https://www.hiascend.com/" \
-            -o "$(basename "$1")" "$1"; \
+        url="$1"; f="$(basename "$url")"; \
+        for i in 1 2 3 4 5 6 7 8; do \
+            echo "INFO: downloading ${url}（第 ${i} 次尝试）"; \
+            if curl -fL -C - --retry 3 --retry-delay 5 --retry-all-errors \
+                    --connect-timeout 30 --speed-limit 102400 --speed-time 60 \
+                    --max-time 3600 \
+                    -H "Referer: https://www.hiascend.com/" \
+                    -o "$f" "$url"; then \
+                return 0; \
+            fi; \
+            echo "WARN: ${f} 下载中断，改用断点续传重试"; \
+            sleep 5; \
+        done; \
+        echo "ERROR: ${url} 下载失败"; \
+        return 1; \
     }; \
     fetch "${CANN_BASE_URL}/${TOOLKIT_PKG}"; \
     fetch "${CANN_BASE_URL}/${NNAL_PKG}"; \
