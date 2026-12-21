@@ -15,7 +15,7 @@
 # 压测并发/找极限：workflow_dispatch 时可多次触发叠加，或用 `load` 输入放大单次
 # 矩阵（16 组合 × load 数组长度，如 load=[0,1,2,3] → 64 并发），再结合
 # dispatcher 的 active/pending/desired 指标观察扩到几副本开始排队/失败。
-name: Test Vllm Ascend Buildkit (gy006)
+name: Test Vllm Ascend Buildkit (gy005)
 
 on:
   workflow_dispatch:
@@ -64,7 +64,7 @@ jobs:
     needs: setup-matrix
     name: Build ${{ matrix.target }}-${{ matrix.os }}-${{ matrix.platforms }}-[load ${{ matrix.load }}]
     # Run on the gy006 buildkit runners matching the target platform.
-    runs-on: ${{ matrix.platforms == 'amd64' && 'linux-amd64-cpu-4-gy006' || 'linux-aarch64-cpu-4-gy006' }}
+    runs-on: ${{ fromJSON(format('["{0}","gy-005"]', matrix.platforms == 'amd64' && 'linux-amd64-cpu-4' || 'linux-aarch64-cpu-4')) }}
     container:
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann:9.1.0-${{ matrix.soc }}-${{ matrix.base_os }}-py3.12
     timeout-minutes: 360
