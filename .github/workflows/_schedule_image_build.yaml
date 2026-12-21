@@ -74,23 +74,16 @@ jobs:
   build-push-digest:
     name: build
     runs-on: ${{ matrix.runner }}
-    # Dockerfile.a3.openEuler 的麒麟基座只提供 arm64 变体，x86 runner 上无 QEMU 时会直接
-    # exec format error，因此该分支只跑 arm64；其它镜像仍保持 amd64+arm64 双架构。
-    if: ${{ matrix.tag == 'arm64' || inputs.dockerfile != 'Dockerfile.a3.openEuler' }}
     permissions:
       packages: write
       contents: read
 
     strategy:
       matrix:
-        include:
-          - arch: linux/amd64
-            runner: ubuntu-latest
-            tag: amd64
-
-          - arch: linux/arm64
-            runner: ubuntu-22.04-arm
-            tag: arm64
+        # Dockerfile.a3.openEuler 的麒麟基座只提供 arm64 变体，x86 runner 上无 QEMU 时会直接
+        # exec format error，因此该 Dockerfile 只构建 arm64；其它镜像保持 amd64 + arm64 双架构。
+        # matrix 上下文在 job 级 if 中不可用，只能在定义处用表达式裁剪列表。
+        include: ${{ fromJSON(inputs.dockerfile == 'Dockerfile.a3.openEuler' && '[{"arch":"linux/arm64","runner":"ubuntu-22.04-arm","tag":"arm64"}]' || '[{"arch":"linux/amd64","runner":"ubuntu-latest","tag":"amd64"},{"arch":"linux/arm64","runner":"ubuntu-22.04-arm","tag":"arm64"}]') }}
 
     steps:
 
