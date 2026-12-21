@@ -135,8 +135,15 @@ RUN set -e; \
         CPP_VER="$(basename "$(dirname "$(dirname "${CPP_DIR}")")")"; \
         mkdir -p /usr/include/c++; \
         ln -sfn "${CPP_DIR}" "/usr/include/c++/${CPP_VER}"; \
+        ln -sfn "${CPP_DIR}" "${TOOLCHAIN_PREFIX}/cxx-include"; \
     fi; \
     ls -l /usr/include/stdio.h /usr/lib64/libc.so
+
+# 1a-2) CANN 的 AscendC 编译链是 clang 系，它探测不到 GCC 安装（系统里没有
+#     /usr/lib/gcc/*），因此完全没有 C++ 标准库搜索路径，会报
+#     "sys_macros.h:18:10: fatal error: 'cstdint' file not found"。
+#     clang/gcc 都支持 CPLUS_INCLUDE_PATH，这里显式指向 conda 的 libstdc++ 头。
+ENV CPLUS_INCLUDE_PATH=${TOOLCHAIN_PREFIX}/cxx-include:${TOOLCHAIN_PREFIX}/cxx-include/aarch64-conda-linux-gnu
 
 # 1b) C++20 工具链：直接用 conda-forge 的 GCC 12（装在 ${TOOLCHAIN_PREFIX}），
 #     不再源码编译——源码编译在共享 runner 上多次卡死（ipa-/ira- 等大文件内存峰值极高）。
