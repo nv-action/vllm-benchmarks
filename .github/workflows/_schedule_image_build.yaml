@@ -74,6 +74,9 @@ jobs:
   build-push-digest:
     name: build
     runs-on: ${{ matrix.runner }}
+    # Dockerfile.a3.openEuler 的麒麟基座只提供 arm64 变体，x86 runner 上无 QEMU 时会直接
+    # exec format error，因此该分支只跑 arm64；其它镜像仍保持 amd64+arm64 双架构。
+    if: ${{ matrix.tag == 'arm64' || inputs.dockerfile != 'Dockerfile.a3.openEuler' }}
     permissions:
       packages: write
       contents: read
@@ -321,6 +324,8 @@ jobs:
 
       - name: Download amd64 digests
         uses: actions/download-artifact@v8
+        # arm64-only 的镜像（如 Dockerfile.a3.openEuler）没有 amd64 产物，缺省即跳过
+        continue-on-error: true
         with:
           path: ${{ runner.temp }}/digests
           pattern: ${{ inputs.artifact_prefix }}-${{ inputs.suffix }}-amd64
@@ -413,6 +418,8 @@ jobs:
 
       - name: Download amd64 digests
         uses: actions/download-artifact@v8
+        # arm64-only 的镜像（如 Dockerfile.a3.openEuler）没有 amd64 产物，缺省即跳过
+        continue-on-error: true
         with:
           path: ${{ runner.temp }}/digests
           pattern: ${{ inputs.artifact_prefix }}-${{ inputs.suffix }}-amd64
