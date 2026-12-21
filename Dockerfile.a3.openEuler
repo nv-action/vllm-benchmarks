@@ -16,7 +16,7 @@
 #
 # 基于空白麒麟 V10 SP3（glibc 2.28）自建 vLLM v0.23.0 + vllm-ascend 0.23.0 环境。
 #
-# 交付形态：完全离线镜像。构建期允许联网（麒麟 dnf 源 / PyPI / CANN 下载），
+# 交付形态：完全离线镜像。构建期允许联网（conda-forge / PyPI / CANN 下载），
 # 运行期所需依赖全部固化进镜像，不依赖外网。
 #
 # 构建上下文要求：无（CANN/etcd 在镜像内下载，motor wheel 走 build secret）
@@ -30,17 +30,17 @@
 # etcd 由官方 release 下载后内置，供 MindIE-Motor 做服务发现。
 #
 # 可选参数：
-#   --build-arg KYLIN_REPO_URL=<麒麟 dnf 源 .repo 地址>   基础镜像已内置源，缺省即用镜像内配置
 #   --build-arg CANN_BASE_URL=<内网 CANN 包地址>          外网不可达时改为内网镜像
-#   --build-arg CANN_PKG_ARCH=aarch64|x86_64             缺省按构建架构自动选择
 #   --build-arg ETCD_VERSION=v3.5.21                     内置 etcd 版本
-#   --build-arg GCC_VERSION=12.3.0                       软件源无 C++20 工具链时源码编译的 GCC 版本
-#   --build-arg GCC_TARBALL_URL=<内网 gcc 源码 tar 地址>   可选，优先于公网地址
 #   --build-arg MAX_JOBS=32
+#   --build-arg TOOLCHAIN_PREFIX=/opt/toolchain          conda 工具链安装位置
 #
 # 本仓库源码必须是 releases/v0.23.0 分支（main 为 vLLM 0.33 世代，无法在此环境运行）。
 
-ARG OS_IMAGE=cr.kylinos.cn/kylin/kylin-server-init:v10sp3-2403
+# 该镜像为裁剪过的麒麟 V10 运行基座：glibc 2.28、libstdc++ 6.0.24，但只提供
+# python3/tar/gzip/bash，没有 dnf/yum/rpm/curl/git/make/gcc，/etc/yum.repos.d 为空，
+# 且只有 arm64 架构（本文件只支持 linux/arm64）。
+ARG OS_IMAGE=swr.cn-north-4.myhuaweicloud.com/atlas-ci/kylin-base:2303
 
 # 下面这个 stage 不会被构建，只用于让 CI 的版本提取逻辑读到 CANN 版本号：
 # .github/workflows/_nightly_image_build.yaml 的 read_cann_version 从
@@ -52,7 +52,6 @@ FROM quay.io/ascend/cann:9.1.0_20260731131545-a3-openeuler24.03-py3.12 AS cann_v
 FROM ${OS_IMAGE}
 
 ARG PYTHON_VERSION=3.12.4
-ARG KYLIN_REPO_URL=""
 ARG VLLM_REPO=https://github.com/vllm-project/vllm.git
 ARG VLLM_TAG=v0.23.0
 ARG VLLM_COMMIT=""
@@ -81,45 +80,48 @@ ARG CANN_PKG_ARCH=""
 WORKDIR /workspace
 SHELL ["/bin/bash", "-c"]
 
-# 1) 系统依赖：基础镜像已内置 kylin_aarch64.repo（V10SP3-2403 base/updates），
-#    这里只校验 dnf 可用；KYLIN_REPO_URL 非空时用外部 .repo 覆盖。
-RUN set -e; \
-    PM="$(command -v dnf || command -v yum || true)"; \
-    if [ -z "$PM" ]; then \
-        echo "ERROR: 基础镜像无 dnf/yum，需换带包管理器的麒麟基础镜像"; \
-        exit 1; \
-    fi; \
-    if [ -n "${KYLIN_REPO_URL}" ]; then \
-        curl -fsSL "${KYLIN_REPO_URL}" -o /etc/yum.repos.d/kylin.repo; \
-    fi; \
-    $PM makecache || { echo "ERROR: dnf 无可用软件源，请配置 .repo 或传 KYLIN_REPO_URL"; exit 1; }; \
-    $PM install -y git vim wget curl make patch tar gzip gawk sed grep findutils gcc gcc-c++ m4 \
-        openssl-devel bzip2-devel libffi-devel zlib-devel xz xz-devel \
-        sqlite-devel readline-devel ncurses-devel \
-        numactl numactl-devel libibverbs-devel hiredis-devel libcurl-devel \
-        yaml-cpp-devel gflags-devel boost-devel \
-        zstd libzstd-devel \
-        jemalloc clang && \
-    for p in libaio-devel libunwind-devel jsoncpp-devel liburing-devel xxhash xxhash-devel msgpack-devel \
-             protobuf protobuf-compiler protobuf-devel; do \
-        $PM install -y "$p" || echo "WARN: 可选依赖 $p 不可用，稍后由源码编译环节兜底"; \
-    done; \
-    if ! command -v mpicc >/dev/null 2>&1; then \
-        $PM install -y mpich mpich-devel >/dev/null 2>&1 || \
-        $PM install -y openmpi openmpi-devel >/dev/null 2>&1 || \
-        echo "WARN: 软件源无 MPI 开发包，mooncake 的 USE_ASCEND 传输层将无法编译"; \
-    fi; \
-    rm -rf /var/cache/yum/* /var/cache/dnf/*
+# 1) 系统依赖：该基础镜像没有 dnf/yum/rpm/curl/git/make，/etc/yum.repos.d 为空，
+#    唯一可用的是 python3 + 外网。因此先用 python 下载 micromamba（静态二进制，
+#    除 glibc 外无其他依赖），再由 conda-forge 提供构建工具与各 -devel 库。
+ENV MAMBA_ROOT_PREFIX=/opt/mamba \
+    TOOLCHAIN_PREFIX=/opt/toolchain
 
-# 1b) C++20 工具链：vllm-ascend 的依赖 arctic-inference 用 nanobind 构建，要求 C++20，
-#     麒麟自带 GCC 7.3 不支持。优先安装软件源里的新版工具链（gcc-toolset-*/gcc-NN），
-#     源里没有则源码编译 GCC 到 /usr/local。最终统一软链到 /usr/local/bin，供后续所有编译使用。
-#     GCC 编译并发默认限 2，并用 -O2 覆盖默认的 "-g -O2"：ipa-/ira- 等大文件加 -g 后
-#     单个 g++ 常驻内存暴涨，共享 runner 上表现为日志彻底停住不推进。
+RUN set -eo pipefail; \
+    printf '%s\n' \
+        'import io, os, tarfile, urllib.request' \
+        'url = "https://micro.mamba.pm/api/micromamba/linux-aarch64/latest"' \
+        'data = urllib.request.urlopen(url, timeout=300).read()' \
+        'tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:bz2")' \
+        'open("/usr/local/bin/micromamba", "wb").write(tf.extractfile("bin/micromamba").read())' \
+        'os.chmod("/usr/local/bin/micromamba", 0o755)' \
+        > /tmp/bootstrap_mamba.py && \
+    python3 /tmp/bootstrap_mamba.py && rm -f /tmp/bootstrap_mamba.py && \
+    micromamba --version && \
+    micromamba create -y -p "${TOOLCHAIN_PREFIX}" -c conda-forge --override-channels \
+        gcc_linux-aarch64=12 gxx_linux-aarch64=12 \
+        make "cmake>=3.26,<4" git curl wget patch m4 pkg-config \
+        gawk grep sed findutils diffutils coreutils binutils \
+        openssl bzip2 libffi zlib xz sqlite readline ncurses \
+        numactl libcurl zstd jemalloc xxhash \
+        yaml-cpp gflags libboost-devel msgpack-c libprotobuf mpich 2>&1 | tail -n 20; \
+    for p in hiredis liburing jsoncpp libaio libunwind clang; do \
+        micromamba install -y -p "${TOOLCHAIN_PREFIX}" -c conda-forge --override-channels "$p" \
+            || echo "WARN: conda 包 $p 不可用，稍后由源码编译环节兜底"; \
+    done; \
+    micromamba clean -a -y && \
+    "${TOOLCHAIN_PREFIX}/bin/make" --version | head -1
+
+ENV PATH=/usr/local/bin:${TOOLCHAIN_PREFIX}/bin:$PATH
+
+# 1b) C++20 工具链：直接用 conda-forge 的 GCC 12（装在 ${TOOLCHAIN_PREFIX}），
+#     不再源码编译——源码编译在共享 runner 上多次卡死（ipa-/ira- 等大文件内存峰值极高）。
+#     这里把 conda 的编译器软链到 /usr/bin/{gcc,g++}，后续 probe 分支即可直接命中。
 ARG GCC_VERSION=12.3.0
 ARG GCC_TARBALL_URL=""
 RUN set -e; \
-    PM="$(command -v dnf || command -v yum)"; \
+    PM="$(command -v dnf || command -v yum || true)"; \
+    ln -sf "${TOOLCHAIN_PREFIX}/bin/aarch64-conda-linux-gnu-gcc" /usr/bin/gcc; \
+    ln -sf "${TOOLCHAIN_PREFIX}/bin/aarch64-conda-linux-gnu-g++" /usr/bin/g++; \
     probe() { \
         printf 'int main(){return 0;}\n' > /tmp/probe.cpp; \
         "$1" -std=c++20 /tmp/probe.cpp -o /tmp/probe.out >/dev/null 2>&1; \
@@ -271,15 +273,18 @@ RUN PYTHON_OK=0; \
     [ "${PYTHON_OK}" = "1" ] || { echo "ERROR: Python 源码包下载失败或压缩包不完整"; exit 1; } && \
     mkdir -p /tmp/pybuild && tar -xzf /tmp/Python.tgz -C /tmp/pybuild --strip-components=1 && \
     cd /tmp/pybuild && \
-    ./configure --prefix=/usr/local --enable-shared --with-ensurepip=install && \
+    CPPFLAGS="-I${TOOLCHAIN_PREFIX}/include" \
+    LDFLAGS="-L${TOOLCHAIN_PREFIX}/lib -Wl,-rpath,${TOOLCHAIN_PREFIX}/lib" \
+    ./configure --prefix=/usr/local --enable-shared --with-ensurepip=install \
+        --with-openssl="${TOOLCHAIN_PREFIX}" && \
     make -j"${MAX_JOBS:-$(nproc)}" && make install && \
     mkdir -p /etc/ld.so.conf.d && printf '/usr/local/lib\n/usr/local/lib64\n' > /etc/ld.so.conf.d/usr-local.conf && ldconfig && \
     cd /tmp && rm -rf /tmp/pybuild /tmp/Python.tgz && \
     LD_LIBRARY_PATH=/usr/local/lib python3 -V && \
     LD_LIBRARY_PATH=/usr/local/lib python3 -m pip install -U pip setuptools wheel
 
-ENV PATH=/usr/local/bin:$PATH \
-    LD_LIBRARY_PATH=/usr/local/lib64:/usr/local/lib
+ENV PATH=/usr/local/bin:${TOOLCHAIN_PREFIX}/bin:$PATH \
+    LD_LIBRARY_PATH=/usr/local/lib64:/usr/local/lib:${TOOLCHAIN_PREFIX}/lib
 
 # 2b) Rust 工具链：vLLM 的 rust 前端（vllm-rs）需要 cargo，麒麟源内没有 rust。
 #     优先国内镜像，失败再回退官方源；是否真的构建由下面 vLLM 步骤按版本判断。
@@ -368,6 +373,7 @@ RUN git clone --depth 1 -b ${GLOG_TAG} https://github.com/google/glog.git /tmp/g
         -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+        -DCMAKE_PREFIX_PATH="/usr/local;${TOOLCHAIN_PREFIX}" \
         -DCMAKE_INSTALL_PREFIX=/usr/local && \
     cmake --build /tmp/glog/build -j"${MAX_JOBS:-$(nproc)}" && \
     cmake --install /tmp/glog/build && ldconfig && \
@@ -427,7 +433,7 @@ RUN printf '%s\n' \
     ': > "$LOG"' \
     'if {' \
     '  git clone -b ${MOONCAKE_TAG} --recurse-submodules ${MOONCAKE_REPO} /tmp/Mooncake &&' \
-    '  cmake -S /tmp/Mooncake/extern/yalantinglibs -B /tmp/ylt-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DBUILD_EXAMPLES=OFF -DBUILD_BENCHMARK=OFF -DBUILD_UNIT_TESTS=OFF &&' \
+    '  cmake -S /tmp/Mooncake/extern/yalantinglibs -B /tmp/ylt-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_PREFIX_PATH="/usr/local;${TOOLCHAIN_PREFIX}" -DBUILD_EXAMPLES=OFF -DBUILD_BENCHMARK=OFF -DBUILD_UNIT_TESTS=OFF &&' \
     '  cmake --build /tmp/ylt-build -j"${MAX_JOBS:-$(nproc)}" &&' \
     '  cmake --install /tmp/ylt-build &&' \
     '  rm -rf /tmp/ylt-build && ldconfig &&' \
@@ -456,14 +462,14 @@ RUN printf '%s\n' \
     '  rm -rf /tmp/yaml-cpp && ldconfig &&' \
     '  cd /tmp/Mooncake && mkdir -p build && cd build &&' \
     '  MPI_ARGS="" &&' \
-    '  for d in /usr/lib64/mpich /usr/lib64/openmpi /usr/lib/x86_64-linux-gnu/openmpi /usr/lib/aarch64-linux-gnu/openmpi; do' \
-    '    if [ -x "$d/bin/mpicc" ]; then' \
-    '      MPI_ARGS="-DMPI_C_COMPILER=$d/bin/mpicc -DMPI_CXX_COMPILER=$d/bin/mpicxx"' \
-    '      export LD_LIBRARY_PATH="$d/lib:$d/lib64:$LD_LIBRARY_PATH"' \
+    '  for d in "${TOOLCHAIN_PREFIX}/bin" /usr/lib64/mpich /usr/lib64/openmpi /usr/lib/x86_64-linux-gnu/openmpi /usr/lib/aarch64-linux-gnu/openmpi; do' \
+    '    if [ -x "$d/mpicc" ]; then' \
+    '      MPI_ARGS="-DMPI_C_COMPILER=$d/mpicc -DMPI_CXX_COMPILER=$d/mpicxx"' \
+    '      export LD_LIBRARY_PATH="${TOOLCHAIN_PREFIX}/lib:$d/lib:$d/lib64:$LD_LIBRARY_PATH"' \
     '      break' \
     '    fi' \
     '  done &&' \
-    '  cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/usr/local -DCMAKE_CXX_FLAGS="-Wno-maybe-uninitialized -Wno-stringop-overflow" -DWITH_TE=ON -DUSE_CUDA=OFF -DUSE_ASCEND_DIRECT=ON -DBUILD_UNIT_TESTS=OFF ${MPI_ARGS} &&' \
+    '  cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="/usr/local;${TOOLCHAIN_PREFIX}" -DCMAKE_CXX_FLAGS="-Wno-maybe-uninitialized -Wno-stringop-overflow" -DWITH_TE=ON -DUSE_CUDA=OFF -DUSE_ASCEND_DIRECT=ON -DBUILD_UNIT_TESTS=OFF ${MPI_ARGS} &&' \
     '  make -j"${MAX_JOBS:-$(nproc)}" && make install && ldconfig' \
     '} > "$LOG" 2>&1; then' \
     '  echo MOONCAKE_BUILD_OK' \
@@ -511,7 +517,7 @@ RUN printf '%s\n' \
     '  ldd mooncake/engine.so 2>&1 | grep -Ei "stdc|gcc_s|libc\.so|asio|transfer|ascend|not found" || true;' \
     '  ls -l /usr/local/lib/libstdc++.so.6* /usr/local/lib64/libstdc++.so.6* /usr/lib64/libstdc++.so.6* 2>&1 || true;' \
     '  echo "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" &&' \
-    '  export LD_LIBRARY_PATH="/usr/local/lib64:/usr/local/lib:${LD_LIBRARY_PATH:-}" &&' \
+    '  export LD_LIBRARY_PATH="/usr/local/lib64:/usr/local/lib:${TOOLCHAIN_PREFIX}/lib:${LD_LIBRARY_PATH:-}" &&' \
     '  if ldd mooncake/engine.so 2>&1 | grep -q "not found"; then echo "ERROR: engine.so 存在未解析依赖"; ldd mooncake/engine.so | grep "not found"; exit 1; fi &&' \
     '  python3 -m pip show mooncake-transfer-engine && echo MOONCAKE_WHEEL_INSTALLED &&' \
     '  cd / && rm -rf /tmp/Mooncake && python3 -m pip cache purge' \
@@ -536,8 +542,8 @@ RUN bash /opt/build_mooncake.sh
 #    这里只校验 wheel 安装成功 + engine.so 无 not found 依赖，功能验证放到有 NPU 的运行环境。
 RUN bash /opt/install_mooncake_py.sh
 
-RUN echo 'export LD_PRELOAD=/usr/lib64/libjemalloc.so.2:$LD_PRELOAD' >> ~/.bashrc && \
-    echo 'export LD_LIBRARY_PATH=/usr/local/lib64:/usr/local/lib:$LD_LIBRARY_PATH' >> ~/.bashrc
+RUN echo 'export LD_PRELOAD=/opt/toolchain/lib/libjemalloc.so.2:$LD_PRELOAD' >> ~/.bashrc && \
+    echo 'export LD_LIBRARY_PATH=/usr/local/lib64:/usr/local/lib:/opt/toolchain/lib:$LD_LIBRARY_PATH' >> ~/.bashrc
 
 # 9) 内置 etcd（MindIE-Motor 服务发现；离线运行不再依赖外部 etcd）
 ARG ETCD_VERSION=v3.5.21
