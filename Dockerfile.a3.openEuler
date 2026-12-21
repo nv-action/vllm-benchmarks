@@ -113,6 +113,31 @@ RUN set -eo pipefail; \
 
 ENV PATH=/usr/local/bin:${TOOLCHAIN_PREFIX}/bin:$PATH
 
+# 1a-1) 补齐 glibc 开发文件：kylin-base 只是运行时基座，/usr/include 为空且没有
+#     libc.so 链接 stub，CANN 编译 AscendC 算子时会报
+#     "<built-in>:5:10: fatal error: 'stdio.h' file not found"。
+#     conda 的 gcc 自带 sysroot（glibc 头 + 链接 stub），铺到系统默认搜索路径即可。
+#     只铺头文件和 *.so 链接脚本，不动 libc.so.6 等真实运行库（保持系统 glibc 2.28）。
+RUN set -e; \
+    SYSROOT="$(ls -d "${TOOLCHAIN_PREFIX}"/*-conda-linux-gnu/sysroot 2>/dev/null | head -1)"; \
+    if [ -z "${SYSROOT}" ] || [ ! -f "${SYSROOT}/usr/include/stdio.h" ]; then \
+        echo "ERROR: 未在 ${TOOLCHAIN_PREFIX} 下找到含 stdio.h 的 conda sysroot"; exit 1; \
+    fi; \
+    echo "INFO: 使用 sysroot ${SYSROOT}"; \
+    mkdir -p /usr/include /usr/lib64; \
+    cp -a "${SYSROOT}/usr/include/." /usr/include/; \
+    for l in libc.so libm.so libpthread.so libdl.so librt.so libutil.so libresolv.so libcrypt.so libnsl.so; do \
+        if [ -e "${SYSROOT}/usr/lib64/${l}" ]; then cp -a "${SYSROOT}/usr/lib64/${l}" /usr/lib64/; fi; \
+    done; \
+    ln -sf /usr/lib64/libstdc++.so.6 /usr/lib64/libstdc++.so; \
+    CPP_DIR="$(ls -d "${TOOLCHAIN_PREFIX}"/lib/gcc/*-conda-linux-gnu/*/include/c++ 2>/dev/null | head -1)"; \
+    if [ -n "${CPP_DIR}" ]; then \
+        CPP_VER="$(basename "$(dirname "$(dirname "${CPP_DIR}")")")"; \
+        mkdir -p /usr/include/c++; \
+        ln -sfn "${CPP_DIR}" "/usr/include/c++/${CPP_VER}"; \
+    fi; \
+    ls -l /usr/include/stdio.h /usr/lib64/libc.so
+
 # 1b) C++20 工具链：直接用 conda-forge 的 GCC 12（装在 ${TOOLCHAIN_PREFIX}），
 #     不再源码编译——源码编译在共享 runner 上多次卡死（ipa-/ira- 等大文件内存峰值极高）。
 #     这里把 conda 的编译器软链到 /usr/bin/{gcc,g++}，后续 probe 分支即可直接命中。
