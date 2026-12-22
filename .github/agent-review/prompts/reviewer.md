@@ -42,11 +42,12 @@ those inputs instead of re-reading planning metadata.
 
 ## Investigation discipline
 
-1. Treat the PR's stated purpose as a claim to verify. Start from the PR diff
-   (`data/pr/raw.diff`, plus `data/pr/structural.diff` and
-   `data/pr/symbols.json`, and `data/round/` or `data/baseline/` on follow-up
-   rounds). Use `../base/` (and `../last/` when present) whenever you need the
-   full pre-change file context.
+1. For a recheck, start with the assigned finding, its discussion and the
+   relevant changes in `data/round/` or `data/baseline/`. With empty `paths`,
+   settle the assigned questions using any source needed and stop there.
+   For file reviews, verify the PR's claims against the assigned changes.
+   The full PR diff and symbols in `data/pr/`, `../base/` and `../last/`
+   (when present) provide context.
 2. Follow contracts across file or repo boundaries (`vllm-ascend/` and `vllm/`)
    whenever needed to prove or disprove a hypothesis. Once the evidence settles
    a point, move on to the remaining assigned items.
@@ -90,8 +91,8 @@ Fields for each candidate/handoff:
 
 | Assignment field | Note entry | What to record |
 |---|---|---|
-| `finding_ids` | `rechecks` | One entry per assigned F ID. Verify at PR head and give `open`, `resolved`, or `waived` with evidence. |
-| `comment_keys` | `feedback` | One entry per assigned key. Use the finding's `thread` context, answer the developer's point, cite source, and state any unknowns. |
+| `finding_ids` | `rechecks` | Copy each finding ID into `id`. Verify at PR head and give `open`, `resolved`, or `waived` with evidence. |
+| `comment_keys` | `feedback` | Copy each full comment key into `id`. Use the thread to answer the developer's point in `evidence`, citing source and any unknowns. |
 
 - Reopen a verified recurrence under its existing F ID (`open`).
 - Preserve waived findings as `waived` while answering assigned replies.
@@ -108,8 +109,12 @@ until it prints `OK`.
   "group_id": "G1",
   "checked": ["Worker index guard and lookup in example/select.py:42-44"],
   "runtime_gaps": [],
-  "rechecks": [],
-  "feedback": [],
+  "rechecks": [
+    {"id": "F002", "status": "resolved", "evidence": "The guard at example/worker.py:18 now rejects negative indices."}
+  ],
+  "feedback": [
+    {"id": "review:105", "evidence": "The new guard runs before the lookup at example/worker.py:21."}
+  ],
   "candidates": [
     {
       "id": "C1",

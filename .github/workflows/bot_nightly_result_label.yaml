@@ -48,23 +48,22 @@ on:
 
 permissions:
   actions: write # re-run the ci-gate job of the newest E2E pull_request run
-  contents: read # checkout this repository's default branch for the script
-  issues: write # create the repository-level nightly-failure label
-  # Labelling a pull request is a pull-request permission: `issues: write`
-  # only covers issues, so add/remove of the label on the PR answers 403.
-  pull-requests: write # read the PR; add/remove the label on the PR
+  contents: write # dispatch ci-gate-evaluate for the commit-status gate
+  issues: write # create/add/remove the nightly-failure label
+  pull-requests: write # read the PR's state, creation time, and head SHA
 
 concurrency:
   # Keyed per workflow + PR (the display title names both), so the platforms
   # of one /nightly complete concurrently instead of collapsing. That is
   # safe: every job recomputes the same aggregate from live completed runs,
   # and every decisive verdict re-runs the same ci-gate job, where a
-  # concurrent re-run answers 409/403 and is treated as done. A retry of the
-  # same workflow cancels an older bot job mid-flight; that is safe too,
-  # because the newer job re-projects every decisive verdict, so a nudge
-  # lost to the cancellation is re-issued instead of being lost forever.
+  # concurrent re-run answers 409/403 and is treated as done. Serialize the
+  # same workflow's jobs instead of cancelling the older one: only a decisive
+  # job writes the label and nudges the gate, and a newer job whose verdict is
+  # "keep" returns before doing either, so a label write or gate nudge lost to
+  # a cancellation would never be re-issued.
   group: nightly-result-${{ github.event.workflow_run.display_title }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   label:

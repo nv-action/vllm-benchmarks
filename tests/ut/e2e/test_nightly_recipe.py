@@ -11,7 +11,7 @@ from typing import Any
 from unittest.mock import patch
 
 import yaml
-
+from tests.e2e.common.glm53flash_comm_res import comm_resource_signature
 from tests.e2e.common.multi_node.external_dp import runtime
 from tests.e2e.common.multi_node.external_dp.external_dp_config import ExternalDPConfigLoader, RankResolver
 
@@ -241,6 +241,84 @@ class TestNightlyPDRecipe(unittest.TestCase):
         result = nightly_recipe.apply_render(self.config, self.render)
         self.assertEqual([role["envs"]["HCCL_BUFFSIZE"] for role in result["templates"]], ["1024", "512"])
 
+    def test_single_node_pd_recipe_renders_pd_server_cmds_and_envs(self) -> None:
+        single_node_pd_config: dict[str, Any] = {
+            "recipe": {
+                "hf_id": "Qwen/Qwen4-35B-A3B",
+                "hardware": "ascend_950dt",
+                "variant": "ascend_a5_w4a8c8_mxfp",
+                "deploy_type": "pd_cluster",
+                "preset": "ascend_950dt_pd",
+            },
+            "test_cases": [
+                {
+                    "name": "Qwen4-35B-A3B-W4A8C8-A5-PD",
+                    "model": "Eco-Tech/Qwen4-35B-A3B-w4a8c8-mxfp",
+                    "service_mode": "pd",
+                    "envs": {"ASCEND_RT_VISIBLE_DEVICES": "0,1"},
+                    "pd_server_cmds": [],
+                    "benchmarks": {"acc-gpqa": {"case_type": "accuracy"}},
+                }
+            ],
+        }
+        render: dict[str, Any] = {
+            "hardware": "ascend_950dt",
+            "variant": "ascend_a5_w4a8c8_mxfp",
+            "deploy_type": "pd_cluster",
+            "strategy": "pd_cluster",
+            "preset": "ascend_950dt_pd",
+            "docker_image": "quay.io/ascend/vllm-ascend:nightly-main-a5",
+        }
+        for role, port, dev in [("prefill", "8111", "2"), ("decode", "8112", "3")]:
+            render[role] = {
+                "nodes": 1,
+                "node_commands": [
+                    {
+                        "node_rank": 0,
+                        "argv": [
+                            "vllm",
+                            "serve",
+                            "Eco-Tech/Qwen4-35B-A3B-w4a8c8-mxfp",
+                            "--host",
+                            f"${role.upper()}_NODE_1",
+                            "--port",
+                            port,
+                            "--tensor-parallel-size",
+                            "1",
+                            "--kv-transfer-config",
+                            '{"kv_connector":"MooncakeConnectorV2","kv_connector_extra_config":{"ascend_local_comm_res_path":"/nonexistent/hixlep","prefill":{"dp_size":1}}}',
+                        ],
+                        "env": {
+                            "ASCEND_RT_VISIBLE_DEVICES": dev,
+                            "VLLM_HOST_IP": f"${role.upper()}_NODE_1",
+                            "HCCL_IF_IP": f"${role.upper()}_NODE_1",
+                            "GLOO_SOCKET_IFNAME": "$IFACE_NAME",
+                        },
+                    }
+                ],
+            }
+        with patch.dict(os.environ, {"LOCAL_IP": "10.0.0.111"}, clear=False):
+            os.environ.pop("NIC_NAME", None)
+            os.environ.pop("IFACE_NAME", None)
+            os.environ.pop("HCCL_SOCKET_IFNAME", None)
+            os.environ.pop("ASCEND_LOCAL_COMM_RES", None)
+            os.environ.pop("ASCEND_GLOBAL_RESOURCE_CONFIG", None)
+            result = nightly_recipe.apply_render(single_node_pd_config, render)
+        case = result["test_cases"][0]
+        self.assertEqual(case["envs"]["ASCEND_RT_VISIBLE_DEVICES"], "0,1")
+        self.assertEqual(case["envs"]["PREFILL_PORT"], "DEFAULT_PORT")
+        self.assertEqual(case["envs"]["DECODE_PORT"], "DEFAULT_PORT")
+        self.assertEqual(case["envs"]["PROXY_PORT"], "DEFAULT_PORT")
+        self.assertEqual(case["pd_server_cmds"][0][-2:], ["--port", "$PREFILL_PORT"])
+        self.assertEqual(case["pd_server_cmds"][1][-2:], ["--port", "$DECODE_PORT"])
+        self.assertNotIn("ascend_local_comm_res_path", " ".join(case["pd_server_cmds"][0]))
+        self.assertEqual(case["pd_server_envs"][0]["ASCEND_LOCAL_COMM_RES"], '{"version":"1.3"}')
+        self.assertNotIn("ASCEND_RT_VISIBLE_DEVICES", case["pd_server_envs"][0])
+        self.assertNotIn("GLOO_SOCKET_IFNAME", case["pd_server_envs"][0])
+        self.assertEqual(case["pd_server_envs"][0]["VLLM_HOST_IP"], "10.0.0.111")
+        self.assertEqual(case["pd_server_envs"][1]["HCCL_IF_IP"], "10.0.0.111")
+        self.assertEqual(case["benchmarks"], {"acc-gpqa": {"case_type": "accuracy"}})
+
     def test_each_pod_starts_one_process_but_proxy_keeps_all_endpoints(self) -> None:
         effective = nightly_recipe.apply_render(self.config, self.render)
         with TemporaryDirectory() as directory:
@@ -281,3 +359,34 @@ class TestNightlyPDRecipe(unittest.TestCase):
                     command_logs,
                     [f"External DP server command node={index} role={role} rank=0: {display_cmd}"],
                 )
+
+    def test_comm_resource_signature_supports_two_device_single_node_pd(self) -> None:
+        assigned_two, _ = comm_resource_signature({"ASCEND_RT_VISIBLE_DEVICES": "2,3"}, device_count=2)
+        self.assertEqual(assigned_two, ("2", "3"))
+        assigned_four, _ = comm_resource_signature({"ASCEND_RT_VISIBLE_DEVICES": "0,1,2,3,4,5,6,7"})
+        self.assertEqual(assigned_four, ("0", "1", "2", "3"))
+
+
+class TestRecipePointSelection(unittest.TestCase):
+    def test_selects_default_point(self) -> None:
+        points = {"pcp4": {"preset": "pcp4"}, "dp16": {"preset": "dp16"}}
+        render = {"points": points, "default_point": "pcp4"}
+        self.assertEqual(nightly_recipe.select_recipe_point({}, render), points["pcp4"])
+
+    def test_selects_explicit_point(self) -> None:
+        points = {"pcp4": {"preset": "pcp4"}, "dp16": {"preset": "dp16"}}
+        render = {"points": points, "default_point": "pcp4"}
+        self.assertEqual(nightly_recipe.select_recipe_point({"point": "dp16"}, render), points["dp16"])
+
+    def test_selects_single_default_point(self) -> None:
+        points = {"default": {"preset": "default"}}
+        self.assertEqual(nightly_recipe.select_recipe_point({}, {"points": points}), points["default"])
+
+    def test_rejects_unknown_point(self) -> None:
+        render = {"points": {"pcp4": {}, "dp16": {}}, "default_point": "pcp4"}
+        with self.assertRaisesRegex(ValueError, "missing"):
+            nightly_recipe.select_recipe_point({"point": "missing"}, render)
+
+    def test_keeps_render_without_points(self) -> None:
+        render = {"preset": "legacy"}
+        self.assertIs(nightly_recipe.select_recipe_point({}, render), render)

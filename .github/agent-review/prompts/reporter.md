@@ -86,7 +86,11 @@ run the self-check until it prints `OK`.
       "source": "G1/C1"
     }
   ],
-  "updates": [],
-  "responses": []
+  "updates": [
+    {"id": "F002", "status": "resolved", "evidence": "The guard at `example/worker.py:18` now rejects negative indices."}
+  ],
+  "responses": [
+    {"finding_id": "F002", "comment_key": "review:105", "body": "Confirmed. The guard runs before the lookup at `example/worker.py:21`."}
+  ]
 }
 ```
