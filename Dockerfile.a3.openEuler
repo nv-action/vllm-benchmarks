@@ -130,14 +130,18 @@ RUN set -e; \
         if [ -e "${SYSROOT}/usr/lib64/${l}" ]; then cp -a "${SYSROOT}/usr/lib64/${l}" /usr/lib64/; fi; \
     done; \
     ln -sf /usr/lib64/libstdc++.so.6 /usr/lib64/libstdc++.so; \
-    CPP_DIR="$(ls -d "${TOOLCHAIN_PREFIX}"/lib/gcc/*-conda-linux-gnu/*/include/c++ 2>/dev/null | head -1)"; \
+    GCC_FULLVER="$("${TOOLCHAIN_PREFIX}/bin/aarch64-conda-linux-gnu-g++" -dumpfullversion 2>/dev/null || true)"; \
+    CPP_DIR="$(ls -d "${TOOLCHAIN_PREFIX}/lib/gcc/aarch64-conda-linux-gnu/${GCC_FULLVER}/include/c++" 2>/dev/null | head -1)"; \
+    if [ -z "${CPP_DIR}" ]; then CPP_DIR="$(ls -d "${TOOLCHAIN_PREFIX}"/lib/gcc/*-conda-linux-gnu/*/include/c++ 2>/dev/null | head -1)"; fi; \
     if [ -n "${CPP_DIR}" ]; then \
         CPP_VER="$(basename "$(dirname "$(dirname "${CPP_DIR}")")")"; \
         mkdir -p /usr/include/c++; \
         ln -sfn "${CPP_DIR}" "/usr/include/c++/${CPP_VER}"; \
         ln -sfn "${CPP_DIR}" "${TOOLCHAIN_PREFIX}/cxx-include"; \
     fi; \
-    ls -l /usr/include/stdio.h /usr/lib64/libc.so
+    ls -l /usr/include/stdio.h /usr/lib64/libc.so; \
+    echo "INFO: cxx-include 使用 ${CPP_DIR:-未找到} (版本 ${CPP_VER:-?})"; \
+    echo "INFO: conda g++ -dumpfullversion=$("${TOOLCHAIN_PREFIX}/bin/aarch64-conda-linux-gnu-g++" -dumpfullversion 2>/dev/null || echo unknown)"
 
 # 1a-2) CANN 的 AscendC 编译链是 clang 系，它探测不到 GCC 安装（系统里没有
 #     /usr/lib/gcc/*），因此完全没有 C++ 标准库搜索路径，会报
@@ -147,13 +151,15 @@ ENV CPLUS_INCLUDE_PATH=${TOOLCHAIN_PREFIX}/cxx-include:${TOOLCHAIN_PREFIX}/cxx-i
 
 # 1b) C++20 工具链：直接用 conda-forge 的 GCC 12（装在 ${TOOLCHAIN_PREFIX}），
 #     不再源码编译——源码编译在共享 runner 上多次卡死（ipa-/ira- 等大文件内存峰值极高）。
-#     这里把 conda 的编译器软链到 /usr/bin/{gcc,g++}，后续 probe 分支即可直接命中。
+#     这里把 conda 的编译器软链到 /usr/bin/{gcc,g++,cc,c++}，后续 probe 分支即可直接命中。
 ARG GCC_VERSION=12.3.0
 ARG GCC_TARBALL_URL=""
 RUN set -e; \
     PM="$(command -v dnf || command -v yum || true)"; \
     ln -sf "${TOOLCHAIN_PREFIX}/bin/aarch64-conda-linux-gnu-gcc" /usr/bin/gcc; \
     ln -sf "${TOOLCHAIN_PREFIX}/bin/aarch64-conda-linux-gnu-g++" /usr/bin/g++; \
+    ln -sf "${TOOLCHAIN_PREFIX}/bin/aarch64-conda-linux-gnu-gcc" /usr/bin/cc; \
+    ln -sf "${TOOLCHAIN_PREFIX}/bin/aarch64-conda-linux-gnu-g++" /usr/bin/c++; \
     probe() { \
         printf 'int main(){return 0;}\n' > /tmp/probe.cpp; \
         "$1" -std=c++20 /tmp/probe.cpp -o /tmp/probe.out >/dev/null 2>&1; \
@@ -473,6 +479,17 @@ RUN export PIP_EXTRA_INDEX_URL="${ASCEND_INDEX_URL}" && \
         https://github.com/abseil/abseil-cpp/archive/refs/tags/20230802.1.tar.gz && \
     for f in /usr/local/Ascend/cann/set_env.sh /usr/local/Ascend/ascend-toolkit/set_env.sh; do if [ -f "$f" ]; then . "$f"; fi; done && \
     source /usr/local/Ascend/nnal/atb/set_env.sh && \
+    echo "===== 编译前工具链自检（沿用当前 CPLUS_INCLUDE_PATH）=====" && \
+    printf '#include <vector>\n#include <unordered_map>\n#include <string>\n#include <utility>\nint main(){std::vector<unsigned int> a(8);std::vector<long int> b(8);std::unordered_map<unsigned int,std::string> m;unsigned int x=0;std::swap(x,x);(void)a;(void)b;(void)m;(void)x;return 0;}\n' > /tmp/cc_probe.cc && \
+    for ccp in /usr/bin/g++ /usr/bin/c++ /usr/bin/cc; do \
+        if "$ccp" -std=c++17 -fsyntax-only /tmp/cc_probe.cc > /tmp/cc_probe.log 2>&1; then \
+            echo "PROBE OK  : $ccp"; \
+        else \
+            echo "PROBE FAIL: $ccp"; grep -n -B 5 -A 15 "error:" /tmp/cc_probe.log | head -n 60 || true; \
+            if [ "$ccp" = "/usr/bin/g++" ]; then echo "ERROR: conda g++ 编译基础 std 程序失败，工具链自检不通过"; exit 1; fi; \
+        fi; \
+    done && \
+    echo "===== 自检结束，开始 pip install =====" && \
     python3 -m pip install -e /vllm-workspace/vllm-ascend/ \
         --extra-index-url ${PYTORCH_INDEX_URL} \
         > /tmp/vllm_ascend_install.log 2>&1 & \
@@ -486,11 +503,22 @@ RUN export PIP_EXTRA_INDEX_URL="${ASCEND_INDEX_URL}" && \
     wait $install_pid; \
     rc=$?; \
     echo "INFO: vllm-ascend pip install rc=${rc}"; \
-    echo "----- /tmp/vllm_ascend_install.log 末尾 30 行 -----"; \
-    tail -n 30 /tmp/vllm_ascend_install.log; \
     if [ $rc -ne 0 ]; then \
-        echo "----- 错误行 -----"; \
-        grep -i -E "error|failed|fatal|No space" /tmp/vllm_ascend_install.log | tail -n 20 || true; \
+        echo "===== [diag1] 完整错误块（含 In file included from 链），末尾 600 行 ====="; \
+        grep -n -B 45 -A 10 -E "error:" /tmp/vllm_ascend_install.log | tail -n 600 || true; \
+        echo "===== [diag2] 失败目标与编译命令（FAILED: 及后续 2 行）====="; \
+        grep -n -A 2 -E "FAILED:|ninja: build stopped|Error running" /tmp/vllm_ascend_install.log | tail -n 30 || true; \
+        echo "===== [diag3] 编译器清单 ====="; \
+        for c in g++ gcc c++ cc clang clang++; do printf '%s -> %s\n' "$c" "$(command -v "$c" 2>/dev/null || echo NOT_FOUND)"; done; \
+        ls -l /usr/bin/cc /usr/bin/c++ /usr/bin/gcc /usr/bin/g++ /usr/local/bin/c++ 2>&1 || true; \
+        echo "CC=${CC:-} CXX=${CXX:-} CPLUS_INCLUDE_PATH=${CPLUS_INCLUDE_PATH:-}"; \
+        /usr/bin/g++ -dumpfullversion 2>&1 || true; \
+        readlink -f /opt/toolchain/cxx-include 2>&1 || true; \
+        ls -d /opt/toolchain/lib/gcc/*-conda-linux-gnu/* 2>&1 || true; \
+        echo "===== [diag4] /opt/toolchain/cxx-include/type_traits 1120-1135 行 ====="; \
+        sed -n '1120,1135p' /opt/toolchain/cxx-include/type_traits 2>&1 || true; \
+        echo "===== [diag5] 日志末尾 200 行（截断 500 字符）====="; \
+        tail -n 200 /tmp/vllm_ascend_install.log | cut -c1-500; \
         exit $rc; \
     fi; \
     python3 -m pip cache purge
