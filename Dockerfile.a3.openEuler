@@ -461,6 +461,135 @@ ENV SOC_VERSION=$SOC_VERSION \
     TASK_QUEUE_ENABLE=1 \
     OMP_NUM_THREADS=1
 COPY . /vllm-workspace/vllm-ascend/
+# 6a) aicpu 编译上下文复现 probe（fail-fast，省掉必然失败的 ~50 分钟 pip install）
+#     CI 日志显示 3 个 aicpu host 目标（store_kv_block_metadata / sparse_attn_sharedkv_metadata /
+#     vllm_quant_lightning_indexer_metadata）编译失败，错误全部来自 /opt/toolchain/cxx-include
+#     （GCC 12.4）中构造/赋值 trait 家族 is_constructible/is_*_assignable/is_nothrow_* 无 value/type。
+#     自检（无 CANN flags）通过 => 头本身完整；差异只可能来自 CANN hcc wrapper 注入的 flags
+#     （唯一 -isystem 是 ${CANN_HOME}/pkg_inc/base，另有 -DLINUX=0 -DWIN64=1、-include cann_compat.h、
+#     -std=c++17 覆盖 gnu++17 等；bits/c++config.h 的实际解析路径在 CI 日志中不可见）。
+#     本 probe 用与 CI 日志完全一致的 wrapper+flags 编译真实 aicpu 源与最小 trait TU：
+#       复现失败 => 采集 wrapper 身份 / pkg_inc/base 内容 / -H / -v / -dM + 6 组差分试验 => exit 1；
+#       全部通过 => 继续 pip install。
+RUN printf '%s\n' \
+    '#!/bin/bash' \
+    'set -u' \
+    'CN=/usr/local/Ascend/cann-9.1.0' \
+    'W=${CN}/toolkit/toolchain/hcc/bin/aarch64-target-linux-gnu-g++' \
+    'R=/vllm-workspace/vllm-ascend' \
+    'SRC=${R}/csrc/attention/store_kv_block_metadata/op_kernel_aicpu/store_kv_block_metadata_aicpu.cpp' \
+    'echo "===== [probe-6a] 复刻 CI 日志 aicpu 编译命令（CANN hcc wrapper + flags）====="' \
+    '[ -x "$W" ] || { echo "PROBE FATAL: wrapper 不存在/不可执行: $W"; exit 2; }' \
+    '[ -f "$SRC" ] || { echo "PROBE FATAL: 真实 aicpu 源不存在: $SRC"; exit 2; }' \
+    'INCS=""' \
+    'for d in \' \
+    '  ${R}/csrc/utils/inc \' \
+    '  ${CN}/aarch64-linux/include \' \
+    '  ${CN}/aarch64-linux/include/op_common \' \
+    '  ${CN}/aarch64-linux/include/op_common/op_host \' \
+    '  ${CN}/aarch64-linux/include/op_common/atvoss \' \
+    '  ${CN}/aarch64-linux/include/aicpu \' \
+    '  ${CN}/aarch64-linux/include/experiment \' \
+    '  ${CN}/aarch64-linux/include/experiment/cce \' \
+    '  ${CN}/aarch64-linux/include/experiment/msprof \' \
+    '  ${CN}/aarch64-linux/pkg_inc \' \
+    '  ${CN}/aarch64-linux/pkg_inc/aicpu \' \
+    '  ${CN}/aarch64-linux/pkg_inc/aicpu_common/context \' \
+    '  ${CN}/aarch64-linux/pkg_inc/aicpu_common/context/common \' \
+    '  ${CN}/aarch64-linux/pkg_inc/aicpu_common/context/cpu_proto \' \
+    '  ${CN}/aarch64-linux/pkg_inc/aicpu_common/context/utils \' \
+    '  ${CN}/aarch64-linux/include/aicpu_common/context \' \
+    '  ${CN}/aarch64-linux/include/aicpu_common/context/common \' \
+    '  ${CN}/aarch64-linux/include/aicpu_common/context/cpu_proto \' \
+    '  ${CN}/aarch64-linux/include/experiment/datagw/aicpu/common \' \
+    '  ${CN}/aarch64-linux/include/aicpu_common/context/utils \' \
+    '  ${CN}/include \' \
+    '  ${CN}/aarch64-linux/include/aclnn \' \
+    '  ${R}/csrc/common/inc/common \' \
+    '  ${CN}/aarch64-linux/include/exe_graph' \
+    'do' \
+    '  [ -d "$d" ] && INCS="${INCS} -I${d}"' \
+    'done' \
+    'FLAGS_CORE="-DBUILD_OPEN_PROJECT -DCFG_BUILD_NDEBUG -D_FORTIFY_SOURCE=2 -D_GLIBCXX_USE_CXX11_ABI=0 -D_GLIBCXX_USE_CXX11_ABI=1 -Dgoogle=ascend_private ${INCS} -Wall -Wextra -Wshadow -Wformat=2 -fno-common -fPIC -Wformat-signedness -Wno-missing-include-dirs -Wno-write-strings -O3 -DNDEBUG -std=gnu++17 -DDISABLE_COMPILE_V1 -Dgoogle=ascend_private -fvisibility=hidden -O2 -fstack-protector-all -fvisibility-inlines-hidden -frename-registers -fpeel-loops -DEIGEN_NO_DEBUG -DEIGEN_MPL2_ONLY -DNDEBUG -DEIGEN_HAS_CXX11_MATH -DEIGEN_OS_GNULINUX -DEigen=ascend_Eigen -fno-common -fPIC -Wall -fstack-protector-strong"' \
+    'V_ISYS="-isystem ${CN}/pkg_inc/base"' \
+    'V_WIN="-DLINUX=0 -DWIN64=1"' \
+    'V_CANN="-include${R}/csrc/common/include/cann_compat.h"' \
+    'V_STD="-std=c++17"' \
+    'FLAGS_ALL="${FLAGS_CORE} ${V_ISYS} ${V_WIN} ${V_CANN} ${V_STD}"' \
+    'cat > /tmp/trait_probe.cc <<EOF' \
+    '#include <type_traits>' \
+    '#include <utility>' \
+    '#include <vector>' \
+    '#include <functional>' \
+    '#include <memory>' \
+    'static_assert(std::is_constructible<long int, long int&>::value, "x1");' \
+    'static_assert(std::is_nothrow_constructible<long int, long int&>::value, "x2");' \
+    'static_assert(std::is_nothrow_default_constructible<long int>::value, "x3");' \
+    'static_assert(std::is_copy_constructible<long int>::value, "x4");' \
+    'static_assert(std::is_move_constructible<long int>::value, "x5");' \
+    'static_assert(std::is_copy_assignable<unsigned int>::value, "x6");' \
+    'int main() {' \
+    '  std::pair<long int, long int> p(1L, 2L);' \
+    '  std::vector<unsigned int> v(8);' \
+    '  std::function<void()> f;' \
+    '  std::shared_ptr<int> sp;' \
+    '  (void)p; (void)v; (void)f; (void)sp;' \
+    '  return 0;' \
+    '}' \
+    'EOF' \
+    'try() {' \
+    '  local tag="$1"; shift' \
+    '  if "$@" > /tmp/probe_${tag}.log 2>&1; then' \
+    '    echo "PROBE PASS: ${tag}"' \
+    '    return 0' \
+    '  else' \
+    '    echo "PROBE FAIL: ${tag}"' \
+    '    grep -m 2 -E "error:" /tmp/probe_${tag}.log || true' \
+    '    return 1' \
+    '  fi' \
+    '}' \
+    'echo "===== [1] 复现（真实 aicpu 源 + 全量 flags）====="' \
+    'try baseline_real "$W" /usr/local/bin/g++ ${FLAGS_ALL} -fsyntax-only "${SRC}"' \
+    'rc_real=$?' \
+    'echo "===== [2] 复现（最小 trait TU + 全量 flags）====="' \
+    'try baseline_trait "$W" /usr/local/bin/g++ ${FLAGS_ALL} -fsyntax-only /tmp/trait_probe.cc' \
+    'echo "===== [3] 差分试验（trait TU，定位根因/修复方向）====="' \
+    'try d1_drop_isystem "$W" /usr/local/bin/g++ ${FLAGS_CORE} ${V_WIN} ${V_CANN} ${V_STD} -fsyntax-only /tmp/trait_probe.cc' \
+    'try d2_prepend_cxxinc "$W" /usr/local/bin/g++ -I/opt/toolchain/cxx-include ${FLAGS_ALL} -fsyntax-only /tmp/trait_probe.cc' \
+    'try d3_direct_gxx /usr/local/bin/g++ ${FLAGS_ALL} -fsyntax-only /tmp/trait_probe.cc' \
+    'try d4_drop_win "$W" /usr/local/bin/g++ ${FLAGS_CORE} ${V_ISYS} ${V_CANN} ${V_STD} -fsyntax-only /tmp/trait_probe.cc' \
+    'try d5_drop_canninc "$W" /usr/local/bin/g++ ${FLAGS_CORE} ${V_ISYS} ${V_WIN} ${V_STD} -fsyntax-only /tmp/trait_probe.cc' \
+    'try d6_no_std17 "$W" /usr/local/bin/g++ ${FLAGS_CORE} ${V_ISYS} ${V_WIN} ${V_CANN} -fsyntax-only /tmp/trait_probe.cc' \
+    'echo "===== [diag] wrapper 身份 ====="' \
+    'if head -n 1 "$W" 2>/dev/null | grep -aq "^#!"; then' \
+    '  echo "wrapper 是脚本，shebang: $(head -n 1 "$W")"' \
+    '  head -n 60 "$W"' \
+    'else' \
+    '  echo "wrapper 是二进制（非脚本）"' \
+    '  file "$W" 2>/dev/null || true' \
+    'fi' \
+    'echo "===== [diag] pkg_inc/base 内容（检查是否藏有 bits/ 遮蔽目录）====="' \
+    'ls -la "${CN}/pkg_inc/base" 2>/dev/null | head -n 40 || true' \
+    'ls "${CN}/pkg_inc/base/bits" 2>/dev/null | head -n 20 || true' \
+    'echo "===== [diag] -H：bits/c++config.h 与各 std 头实际解析路径 ====="' \
+    '"$W" /usr/local/bin/g++ ${FLAGS_ALL} -H -fsyntax-only "${SRC}" > /tmp/probe_H.log 2>&1 || true' \
+    'grep -E "c\+\+config\.h|type_traits|stl_pair\.h|stl_vector\.h|std_function\.h|stl_uninitialized\.h" /tmp/probe_H.log | head -n 40 || true' \
+    'echo "===== [diag] -v：真实编译器版本与头文件搜索路径 ====="' \
+    '"$W" /usr/local/bin/g++ ${FLAGS_ALL} -v -fsyntax-only /tmp/trait_probe.cc > /tmp/probe_V.log 2>&1 || true' \
+    'grep -E "COLLECT_GCC=|gcc version|c\+\+ version" /tmp/probe_V.log | head -n 10 || true' \
+    'grep -A 25 "search starts here" /tmp/probe_V.log | head -n 30 || true' \
+    'echo "===== [diag] 关键宏（-dM）====="' \
+    'printf "#include <type_traits>\n" > /tmp/macro_probe.cc' \
+    '"$W" /usr/local/bin/g++ ${FLAGS_ALL} -dM -E /tmp/macro_probe.cc 2>/dev/null | grep -E "define (__GNUC|__cplusplus|_GLIBCXX_USE_CXX11_ABI|__GLIBCXX|_GLIBCXX_RELEASE)" | sort || true' \
+    'echo "CPLUS_INCLUDE_PATH=${CPLUS_INCLUDE_PATH:-}"' \
+    'echo "===== probe 汇总 ====="' \
+    'if [ $rc_real -ne 0 ]; then' \
+    '  echo "PROBE 结论: 真实 aicpu 源在 CANN 编译上下文下复现失败 => fail-fast 终止（省 ~50 分钟 pip install）；依据 [3] 差分结果确定根因与修复"' \
+    '  exit 1' \
+    'fi' \
+    'echo "PROBE 结论: 真实 aicpu 源通过 => 继续 pip install"' \
+    > /tmp/aicpu_probe.sh && \
+    bash /tmp/aicpu_probe.sh
 # 预置 protobuf/abseil 源码包，绕开 gitcode.com 的 Connection reset（CI 日志报
 # "Each download failed! error: downloading 'https://gitcode.com/cann-src-third-party/protobuf/...' failed"）。
 # csrc/cmake/third_party/ascend_protobuf.cmake 与 abseil-cpp.cmake 会先检查
@@ -490,34 +619,25 @@ RUN export PIP_EXTRA_INDEX_URL="${ASCEND_INDEX_URL}" && \
         fi; \
     done && \
     echo "===== 自检结束，开始 pip install =====" && \
+    set -o pipefail && \
     python3 -m pip install -e /vllm-workspace/vllm-ascend/ \
         --extra-index-url ${PYTORCH_INDEX_URL} \
-        > /tmp/vllm_ascend_install.log 2>&1 & \
-    install_pid=$!; \
-    n=0; \
-    while kill -0 $install_pid 2>/dev/null; do \
-        sleep 60; n=$((n+1)); \
-        echo "INFO: vllm-ascend 编译中 ${n} 分钟，日志 $(wc -l < /tmp/vllm_ascend_install.log) 行，末尾:"; \
-        tail -n 2 /tmp/vllm_ascend_install.log; \
-    done; \
-    wait $install_pid; \
-    rc=$?; \
+        2>&1 | tee /tmp/vllm_ascend_install.log; \
+    rc=${PIPESTATUS[0]}; \
     echo "INFO: vllm-ascend pip install rc=${rc}"; \
     if [ $rc -ne 0 ]; then \
-        echo "===== [diag1] 完整错误块（含 In file included from 链），末尾 600 行 ====="; \
-        grep -n -B 45 -A 10 -E "error:" /tmp/vllm_ascend_install.log | tail -n 600 || true; \
-        echo "===== [diag2] 失败目标与编译命令（FAILED: 及后续 2 行）====="; \
-        grep -n -A 2 -E "FAILED:|ninja: build stopped|Error running" /tmp/vllm_ascend_install.log | tail -n 30 || true; \
+        echo "===== [diag0] 日志末尾 800 行（每行截断 800 字符）====="; \
+        tail -n 800 /tmp/vllm_ascend_install.log | cut -c1-800; \
+        echo "===== [diag1] error/FAILED 上下文（B45/A10，含 In file included from 链）====="; \
+        grep -n -B 45 -A 10 -E "error:|FAILED:|ninja: build stopped" /tmp/vllm_ascend_install.log | tail -n 600 || true; \
+        echo "===== [diag2] csrc 下残留构建日志 ====="; \
+        find /vllm-workspace/vllm-ascend/csrc -maxdepth 4 -type f -name '*.log' 2>/dev/null | head -n 20 || true; \
         echo "===== [diag3] 编译器清单 ====="; \
         for c in g++ gcc c++ cc clang clang++; do printf '%s -> %s\n' "$c" "$(command -v "$c" 2>/dev/null || echo NOT_FOUND)"; done; \
         ls -l /usr/bin/cc /usr/bin/c++ /usr/bin/gcc /usr/bin/g++ /usr/local/bin/c++ 2>&1 || true; \
         echo "CC=${CC:-} CXX=${CXX:-} CPLUS_INCLUDE_PATH=${CPLUS_INCLUDE_PATH:-}"; \
         /usr/bin/g++ -dumpfullversion 2>&1 || true; \
-        readlink -f /opt/toolchain/cxx-include 2>&1 || true; \
-        ls -d /opt/toolchain/lib/gcc/*-conda-linux-gnu/* 2>&1 || true; \
-        echo "===== [diag4] /opt/toolchain/cxx-include/type_traits 1120-1135 行 ====="; \
-        sed -n '1120,1135p' /opt/toolchain/cxx-include/type_traits 2>&1 || true; \
-        echo "===== [diag5] 日志末尾 200 行（截断 500 字符）====="; \
+        echo "===== [diag4] 日志末尾 200 行（截断 500 字符）====="; \
         tail -n 200 /tmp/vllm_ascend_install.log | cut -c1-500; \
         exit $rc; \
     fi; \
