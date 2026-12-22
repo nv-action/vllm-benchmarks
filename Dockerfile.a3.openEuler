@@ -455,8 +455,22 @@ ENV SOC_VERSION=$SOC_VERSION \
     TASK_QUEUE_ENABLE=1 \
     OMP_NUM_THREADS=1
 COPY . /vllm-workspace/vllm-ascend/
+# 预置 protobuf/abseil 源码包，绕开 gitcode.com 的 Connection reset（CI 日志报
+# "Each download failed! error: downloading 'https://gitcode.com/cann-src-third-party/protobuf/...' failed"）。
+# csrc/cmake/third_party/ascend_protobuf.cmake 与 abseil-cpp.cmake 会先检查
+# ${CANN_3RD_LIB_PATH} 下的本地包（/vllm-workspace/vllm-ascend/csrc/third_party/...），命中即走 file:// 不再访问网络。
+# 注意：protobuf 目标文件名必须是 protobuf-all-25.1.tar.gz（cmake 检查的是该名字），源是 GitHub 的 protobuf-25.1.tar.gz，属有意重命名。
 RUN export PIP_EXTRA_INDEX_URL="${ASCEND_INDEX_URL}" && \
     export VLLM_BATCH_INVARIANT=1 && \
+    mkdir -p /vllm-workspace/vllm-ascend/csrc/third_party/protobuf \
+             /vllm-workspace/vllm-ascend/csrc/third_party/abseil-cpp && \
+    echo "INFO: 预下载 protobuf/abseil 源码包（替代 gitcode.com）" && \
+    curl -fL -C - --retry 5 --retry-all-errors --connect-timeout 30 \
+        -o /vllm-workspace/vllm-ascend/csrc/third_party/protobuf/protobuf-all-25.1.tar.gz \
+        https://github.com/protocolbuffers/protobuf/releases/download/v25.1/protobuf-25.1.tar.gz && \
+    curl -fL -C - --retry 5 --retry-all-errors --connect-timeout 30 \
+        -o /vllm-workspace/vllm-ascend/csrc/third_party/abseil-cpp/abseil-cpp-20230802.1.tar.gz \
+        https://github.com/abseil/abseil-cpp/archive/refs/tags/20230802.1.tar.gz && \
     for f in /usr/local/Ascend/cann/set_env.sh /usr/local/Ascend/ascend-toolkit/set_env.sh; do if [ -f "$f" ]; then . "$f"; fi; done && \
     source /usr/local/Ascend/nnal/atb/set_env.sh && \
     python3 -m pip install -e /vllm-workspace/vllm-ascend/ \
