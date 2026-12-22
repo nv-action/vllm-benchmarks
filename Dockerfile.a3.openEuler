@@ -461,16 +461,36 @@ ENV SOC_VERSION=$SOC_VERSION \
     TASK_QUEUE_ENABLE=1 \
     OMP_NUM_THREADS=1
 COPY . /vllm-workspace/vllm-ascend/
+# 6a0) aicpu 编译失败根因（logs_137854674324 轮 probe 容器内实测坐实）+ 纯 Dockerfile 修复：
+#      根因：csrc 将 CANN hcc wrapper（toolkit/toolchain/hcc/bin/aarch64-target-linux-gnu-g++，
+#      二进制）用作 CXX_COMPILER_LAUNCHER / CMAKE_CXX_COMPILER / aicpu 链接器
+#      （csrc/cmake/func.cmake:819、csrc/*/op_kernel_aicpu/CMakeLists.txt:14、
+#       csrc/cmake/symbol.cmake:229、csrc/common/CMakeLists.txt:114-115）。该 wrapper 忽略调用方
+#      传入的 /usr/local/bin/g++ 参数，实际 exec 华为 Do-Compiler GCC 7.3.0：
+#        - 不认识 __has_builtin          => bits/c++config.h:528/808 missing binary operator
+#        - 不认识 __is_constructible 等  => type_traits:971 无声明 [-fpermissive]
+#      与 /opt/toolchain/cxx-include 的 GCC 12.4 头不匹配（-dM：__GNUC__=7 但 _GLIBCXX_RELEASE=12），
+#      => 3 个 aicpu host 目标编译失败。probe 6 组差分中唯一 PASS 的是 d3_direct_gxx（直用 /usr/local/bin/g++）。
+#      修复：用脚本替换 wrapper，把 launcher 形式 "wrapper /usr/local/bin/g++ <flags>" 归一为
+#      "/usr/local/bin/g++ <flags>"（等价 d3 通过的场景）；直接编译/链接形式（首参为 flag）原样透传。
+#      不碰 csrc（CSRC_HASH 不变）；原二进制备份为 .orig；幂等（wrapper 不存在则跳过）。
+RUN W=/usr/local/Ascend/cann-9.1.0/toolkit/toolchain/hcc/bin/aarch64-target-linux-gnu-g++; \
+    if [ -f "$W" ]; then \
+        mv "$W" "$W.orig" && \
+        printf "%s\n" "#!/bin/bash" 'case "$1" in' '  /*g++|/*gcc|/*c++|/*cc) shift ;;' 'esac' 'exec /usr/local/bin/g++ "$@"' > "$W" && \
+        chmod +x "$W" && \
+        echo "PROBE APPLIED: hcc wrapper replaced by script -> /usr/local/bin/g++ (GCC 12.4), orig -> .orig"; \
+    else \
+        echo "PROBE INFO: hcc wrapper not found at $W -- fix not applied"; \
+    fi
 # 6a) aicpu 编译上下文复现 probe（fail-fast，省掉必然失败的 ~50 分钟 pip install）
-#     CI 日志显示 3 个 aicpu host 目标（store_kv_block_metadata / sparse_attn_sharedkv_metadata /
-#     vllm_quant_lightning_indexer_metadata）编译失败，错误全部来自 /opt/toolchain/cxx-include
-#     （GCC 12.4）中构造/赋值 trait 家族 is_constructible/is_*_assignable/is_nothrow_* 无 value/type。
-#     自检（无 CANN flags）通过 => 头本身完整；差异只可能来自 CANN hcc wrapper 注入的 flags
-#     （唯一 -isystem 是 ${CANN_HOME}/pkg_inc/base，另有 -DLINUX=0 -DWIN64=1、-include cann_compat.h、
-#     -std=c++17 覆盖 gnu++17 等；bits/c++config.h 的实际解析路径在 CI 日志中不可见）。
-#     本 probe 用与 CI 日志完全一致的 wrapper+flags 编译真实 aicpu 源与最小 trait TU：
-#       复现失败 => 采集 wrapper 身份 / pkg_inc/base 内容 / -H / -v / -dM + 6 组差分试验 => exit 1；
-#       全部通过 => 继续 pip install。
+#     本轮 probe 实测已坐实根因（见 6a0 注释）：wrapper 是二进制、真实编译器为 Do-Compiler
+#     GCC 7.3.0（-v）；-dM 显示 __GNUC__=7 / _GLIBCXX_RELEASE=12（编译器 7.3 vs 头 12.4 不匹配）；
+#     6 组差分中仅 d3_direct_gxx（直用 /usr/local/bin/g++）PASS => 修复方向即"绕过 wrapper 直用真 g++"。
+#     6a0 已把 wrapper 替换为脚本。本 probe 用与 CI 日志完全一致的 wrapper+flags 编译真实 aicpu 源：
+#       [1] 通过 => 6a0 修复命中（等价 d3 场景），继续 pip install（构建成功）；
+#       [1] 失败 => 6a0 未命中，采集 diag（wrapper 身份 / pkg_inc/base / -H / -v / -dM）+ 6 组差分 => exit 1，
+#       差分 PASS/FAIL 直接指出下一轮修复方向。
 RUN printf '%s\n' \
     '#!/bin/bash' \
     'set -u' \
