@@ -73,7 +73,8 @@ jobs:
         id: checkout
         with:
           # Leave ref empty for event-based builds, including PR merge commits.
-          ref: ${{ inputs.release_branch && format('refs/heads/{0}', inputs.release_branch) || '' }}
+          # ref: ${{ inputs.release_branch && format('refs/heads/{0}', inputs.release_branch) || '' }}
+          ref: pr-27805
           persist-credentials: false
 
       - name: Log in to Quay
