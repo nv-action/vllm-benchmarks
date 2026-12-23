@@ -157,25 +157,23 @@ jobs:
           git cat-file -e "${BASE_SHA}^{commit}"
           git rebase "$BASE_SHA"
 
-      # [TEMP-VERIFY restore-failed] no build runs in this verification pass.
-      # - name: Update submodules
-      #   run: |
-      #     git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      #     cd "$GITHUB_WORKSPACE"
-      #     # A rebase can change submodule pointers; refresh them so cached
-      #     # artifacts are built from the complete rebased source snapshot.
-      #     git submodule sync --recursive
-      #     git submodule update --init --recursive
+      - name: Update submodules
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          # A rebase can change submodule pointers; refresh them so cached
+          # artifacts are built from the complete rebased source snapshot.
+          git submodule sync --recursive
+          git submodule update --init --recursive
 
-      # [TEMP-VERIFY restore-failed] build dependencies are not needed.
-      # - name: Install system dependencies (ubuntu)
-      #   if: fromJSON(inputs.target).os == 'ubuntu'
-      #   run: |
-      #     xargs apt-get -y install < packages.txt
-      #     apt-get -y install gcc g++ cmake libnuma-dev clang-15
-      #     update-alternatives --install /usr/bin/clang clang /usr/bin/clang-15 20
-      #     update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-15 20
-      #     pip install uv
+      - name: Install system dependencies (ubuntu)
+        if: fromJSON(inputs.target).os == 'ubuntu'
+        run: |
+          xargs apt-get -y install < packages.txt
+          apt-get -y install gcc g++ cmake libnuma-dev clang-15
+          update-alternatives --install /usr/bin/clang clang /usr/bin/clang-15 20
+          update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-15 20
+          pip install uv
 
       - name: Install system dependencies (openeuler)
         if: fromJSON(inputs.target).os == 'openeuler'
@@ -197,34 +195,31 @@ jobs:
           soc-version: ${{ fromJSON(inputs.target).soc_version }}
           csrc-hash: ${{ inputs.csrc_hash }}
 
-      # [TEMP-VERIFY restore-failed] the expensive full csrc build is not
-      # needed to exercise the L1 restore-failed wiring.
-      # - name: Install vllm-ascend
-      #   env:
-      #     SOC_VERSION: ${{ fromJSON(inputs.target).soc_version }}
-      #     MAX_JOBS: '16'
-      #   run: |
-      #     mkdir -p "$VLLM_ASCEND_BUILD_CACHE_DIR"
-      #     rm -f "$VLLM_ASCEND_BUILD_CACHE_EVENT_LOG"
-      #     touch "$VLLM_ASCEND_BUILD_CACHE_EVENT_LOG"
-      #
-      #     source /usr/local/Ascend/ascend-toolkit/set_env.sh
-      #     source /usr/local/Ascend/nnal/atb/set_env.sh
-      #     arch=$(uname -i)
-      #     export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/Ascend/ascend-toolkit/latest/${arch}-linux/devlib
-      #
-      #     # Indexes for triton-ascend and the CPU PyTorch wheel come from
-      #     # UV_EXTRA_INDEX_URL. Passing --extra-index-url here would replace it.
-      #     uv pip install -r requirements-dev.txt
-      #     uv pip install -e .
+      - name: Install vllm-ascend
+        env:
+          SOC_VERSION: ${{ fromJSON(inputs.target).soc_version }}
+          MAX_JOBS: '16'
+        run: |
+          mkdir -p "$VLLM_ASCEND_BUILD_CACHE_DIR"
+          rm -f "$VLLM_ASCEND_BUILD_CACHE_EVENT_LOG"
+          touch "$VLLM_ASCEND_BUILD_CACHE_EVENT_LOG"
 
-      # [TEMP-VERIFY restore-failed] no artifacts are produced in this pass.
-      # - name: Verify csrc artifacts
-      #   run: |
-      #     if ! find vllm_ascend -maxdepth 1 -name '*.so' -type f 2>/dev/null | grep -q .; then
-      #       echo "::error::The csrc build does not contain a top-level shared library."
-      #       exit 1
-      #     fi
+          source /usr/local/Ascend/ascend-toolkit/set_env.sh
+          source /usr/local/Ascend/nnal/atb/set_env.sh
+          arch=$(uname -i)
+          export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/Ascend/ascend-toolkit/latest/${arch}-linux/devlib
+
+          # Indexes for triton-ascend and the CPU PyTorch wheel come from
+          # UV_EXTRA_INDEX_URL. Passing --extra-index-url here would replace it.
+          uv pip install -r requirements-dev.txt
+          uv pip install -e .
+
+      - name: Verify csrc artifacts
+        run: |
+          if ! find vllm_ascend -maxdepth 1 -name '*.so' -type f 2>/dev/null | grep -q .; then
+            echo "::error::The csrc build does not contain a top-level shared library."
+            exit 1
+          fi
 
       # L1 transport failure is a performance degradation, not a correctness
       # failure. The verified final L0 artifact can still be published.
@@ -237,25 +232,23 @@ jobs:
           access-key-id: ${{ env.OBS_CACHE_WRITE_ACCESS_KEY_ID }}
           secret-access-key: ${{ env.OBS_CACHE_WRITE_SECRET_ACCESS_KEY }}
 
-      # [TEMP-VERIFY restore-failed] L0 save commented out: it is the only
-      # bucket-writing step, and this verification must stay read-only.
-      # - name: Save csrc cache
-      #   if: >-
-      #     ${
-      #       env.OBS_CACHE_WRITE_ACCESS_KEY_ID != '' &&
-      #       env.OBS_CACHE_WRITE_SECRET_ACCESS_KEY != ''
-      #     }
-      #   uses: runs-on/cache/save@v5
-      #   env:
-      #     AWS_ACCESS_KEY_ID: ${{ env.OBS_CACHE_WRITE_ACCESS_KEY_ID }}
-      #     AWS_SECRET_ACCESS_KEY: ${{ env.OBS_CACHE_WRITE_SECRET_ACCESS_KEY }}
-      #   with:
-      #     path: |
-      #       vllm_ascend/_cann_ops_custom
-      #       vllm_ascend/*.so
-      #       vllm_ascend/lib
-      #       vllm_ascend/include
-      #     key: ${{ fromJSON(inputs.target).cache_key }}
+      - name: Save csrc cache
+        if: >-
+          ${{
+            env.OBS_CACHE_WRITE_ACCESS_KEY_ID != '' &&
+            env.OBS_CACHE_WRITE_SECRET_ACCESS_KEY != ''
+          }}
+        uses: runs-on/cache/save@v5
+        env:
+          AWS_ACCESS_KEY_ID: ${{ env.OBS_CACHE_WRITE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.OBS_CACHE_WRITE_SECRET_ACCESS_KEY }}
+        with:
+          path: |
+            vllm_ascend/_cann_ops_custom
+            vllm_ascend/*.so
+            vllm_ascend/lib
+            vllm_ascend/include
+          key: ${{ fromJSON(inputs.target).cache_key }}
 
       - name: Fail on L1 snapshot restore failure
         if: steps.incremental-cache-restore.outputs.restore-failed == 'true'
