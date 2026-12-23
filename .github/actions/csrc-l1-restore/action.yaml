@@ -117,7 +117,11 @@ runs:
           ${{ steps.key.outputs.same_csrc_prefix }}
           ${{ steps.key.outputs.compat_prefix }}
         lookup-only: true
-        fail-on-cache-miss: true
+        # [TEMP-VERIFY restore-failed] fail-on-cache-miss commented out so the
+        # probe soft-succeeds on a miss; restore-failed is then deterministically
+        # true and the downstream save-skip + fail wiring fires in the real
+        # pipeline. Revert after verification.
+        # fail-on-cache-miss: true
 
     # Retry the download once with a fresh connection; the observed failure
     # mode is a stalled transfer that the segment timeout abandons.
