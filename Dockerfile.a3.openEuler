@@ -672,6 +672,12 @@ RUN printf '%s\n' \
     'set +u' \
     'for f in /usr/local/Ascend/cann/set_env.sh /usr/local/Ascend/ascend-toolkit/set_env.sh; do if [ -f "$f" ]; then . "$f"; fi; done' \
     'set -u' \
+    '# 构建期编译器是 conda 交叉 g++（/usr/local/bin/g++ -> aarch64-conda-linux-gnu-g++），' \
+    '# 它只搜自己的 sysroot（.../aarch64-conda-linux-gnu/sysroot/usr/include），不搜宿主' \
+    '# /usr/include 与 /usr/local/include，故 moonlight 依赖的 jsoncpp 等头文件会找不到。' \
+    '# 这里显式补齐 conda prefix 与 /usr/local 的头/库搜索路径。' \
+    'export CPLUS_INCLUDE_PATH="${TOOLCHAIN_PREFIX}/include:/usr/local/include:${CPLUS_INCLUDE_PATH:-}"' \
+    'export LIBRARY_PATH="/usr/local/lib64:/usr/local/lib:${TOOLCHAIN_PREFIX}/lib:${LIBRARY_PATH:-}"' \
     'LOG=/tmp/mooncake_build.log' \
     ': > "$LOG"' \
     'if {' \
@@ -704,9 +710,13 @@ RUN printf '%s\n' \
     '  rm -rf /usr/lib64/cmake/yaml-cpp /usr/lib64/yaml-cpp /usr/lib/cmake/yaml-cpp /usr/lib/yaml-cpp &&' \
     '  rm -rf /tmp/yaml-cpp && ldconfig &&' \
     '  if [ ! -e /usr/include/json/json.h ] && [ ! -e /usr/local/include/json/json.h ]; then' \
-    '    echo "INFO: 系统无 jsoncpp 头（mooncake 的 default_config.h 走 CentOS 分支 #include <json/json.h>，' \
-    '         且 CMake 直接 -ljsoncpp 链接），把 conda jsoncpp 铺到系统默认搜索路径"' \
-    '    mkdir -p /usr/include /usr/lib64 && ln -sfn ${TOOLCHAIN_PREFIX}/include/json /usr/include/json &&' \
+    '    echo "INFO: 系统无 jsoncpp 头。构建期编译器是 conda 交叉 g++，只搜自身 sysroot，"' \
+    '    echo "      故头文件靠 CPLUS_INCLUDE_PATH 指向 ${TOOLCHAIN_PREFIX}/include 生效；"' \
+    '    echo "      同时把头真正复制到 /usr/include/json 与 /usr/local/include/json（软链对交叉 g++ 无效），"' \
+    '    echo "      库软链到 /usr/lib64（链接器默认搜索路径）。"' \
+    '    mkdir -p /usr/include/json /usr/local/include/json /usr/lib64 &&' \
+    '    cp -a ${TOOLCHAIN_PREFIX}/include/json/. /usr/include/json/ &&' \
+    '    cp -a ${TOOLCHAIN_PREFIX}/include/json/. /usr/local/include/json/ &&' \
     '    for f in ${TOOLCHAIN_PREFIX}/lib/libjsoncpp.so*; do ln -sfn "$f" /usr/lib64/; done && ldconfig' \
     '  fi &&' \
     '  cd /tmp/Mooncake && mkdir -p build && cd build &&' \
