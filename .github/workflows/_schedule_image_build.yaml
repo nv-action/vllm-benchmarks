@@ -400,7 +400,9 @@ jobs:
     name: merge-image-temp
     runs-on: ubuntu-latest
     needs: build-push-digest
-    if: ${{ inputs.should_push && inputs.temp_only }}
+    # temp_only 只在 commit 模式下有意义（tag 由 vllm/ascend commit short sha 组成）；
+    # 非 commit 的 temp_only 运行（如 fork 分支 dispatch 走 nightly tag）不合并，避免空 commit 产生坏 tag。
+    if: ${{ inputs.should_push && inputs.temp_only && inputs.vllm_commit != '' }}
     steps:
       - name: Download arm64 digests
         uses: actions/download-artifact@v8
