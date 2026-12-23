@@ -1,0 +1,70 @@
+name: Triage test results (empty steps only)
+on:
+  push:
+    branches: ['triage-check/149b11c-one7khpu-base']
+    paths: ['.github/workflows/triage-empty-e2e.yaml', '.github/workflows/scripts/empty_e2e.py']
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  simulate:
+    if: github.repository == 'nv-action/vllm-benchmarks' && github.actor == 'MrZ20' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TESTS_PUBLISHED: 'true'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Empty basic
+        id: basic
+        run: exit 0
+      - name: Empty E2E (skipped)
+        id: e2e0
+        if: steps.basic.outcome != 'success'
+        run: exit 0
+      - name: Run the production gate evaluation and export (skipped)
+        id: gate0
+        env:
+          BASIC: ${{ steps.basic.outcome }}
+          E2E: ${{ steps.e2e0.outcome }}
+        run: python3 .github/workflows/scripts/empty_e2e.py evaluate
+      - name: Verify the exported outcome and actual PR labels (skipped)
+        env:
+          E2E: ${{ steps.e2e0.outcome }}
+          SCOPE: ${{ steps.gate0.outputs.test_scope }}
+          RESULT: ${{ steps.gate0.outputs.test_result }}
+        run: python3 .github/workflows/scripts/empty_e2e.py apply
+      - name: Empty E2E (failure)
+        id: e2e1
+        continue-on-error: true
+        run: exit 1
+      - name: Run the production gate evaluation and export (failure)
+        id: gate1
+        env:
+          BASIC: ${{ steps.basic.outcome }}
+          E2E: ${{ steps.e2e1.outcome }}
+        run: python3 .github/workflows/scripts/empty_e2e.py evaluate
+      - name: Verify the exported outcome and actual PR labels (failure)
+        env:
+          E2E: ${{ steps.e2e1.outcome }}
+          SCOPE: ${{ steps.gate1.outputs.test_scope }}
+          RESULT: ${{ steps.gate1.outputs.test_result }}
+        run: python3 .github/workflows/scripts/empty_e2e.py apply
+      - name: Empty E2E (success)
+        id: e2e2
+        run: exit 0
+      - name: Run the production gate evaluation and export (success)
+        id: gate2
+        env:
+          BASIC: ${{ steps.basic.outcome }}
+          E2E: ${{ steps.e2e2.outcome }}
+        run: python3 .github/workflows/scripts/empty_e2e.py evaluate
+      - name: Verify the exported outcome and actual PR labels (success)
+        env:
+          E2E: ${{ steps.e2e2.outcome }}
+          SCOPE: ${{ steps.gate2.outputs.test_scope }}
+          RESULT: ${{ steps.gate2.outputs.test_result }}
+        run: python3 .github/workflows/scripts/empty_e2e.py apply
