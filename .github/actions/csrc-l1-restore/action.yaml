@@ -116,11 +116,13 @@ runs:
         restore-keys: |
           ${{ steps.key.outputs.same_csrc_prefix }}
           ${{ steps.key.outputs.compat_prefix }}
-        lookup-only: true
-        # [TEMP-VERIFY restore-failed] fail-on-cache-miss commented out so the
-        # probe soft-succeeds on a miss; restore-failed is then deterministically
-        # true and the downstream save-skip + fail wiring fires in the real
-        # pipeline. Revert after verification.
+        # [TEMP-VERIFY restore-failed] lookup-only and fail-on-cache-miss both
+        # commented out: the fork runners' runs-on/cache@v5 copy is missing
+        # dist/restore-only/index.js, so the lookup-only entry cannot load at
+        # all. With the probe on the plain restore entry, a genuine miss
+        # soft-succeeds, so restore-failed is deterministically true and the
+        # downstream save-skip + fail wiring fires. Revert after verification.
+        # lookup-only: true
         # fail-on-cache-miss: true
 
     # Retry the download once with a fresh connection; the observed failure
