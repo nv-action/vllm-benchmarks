@@ -81,8 +81,9 @@ jobs:
         env:
           CSRC_HASH: ${{ steps.hash.outputs.csrc_hash }}
         run: |
+          # [TEMP-VERIFY restore-failed] single target for the verification run.
           python3 .github/workflows/scripts/resolve_csrc_cache_targets.py \
-            --all \
+            --target-ids '["a3-x86-ubuntu"]' \
             --csrc-hash "$CSRC_HASH"
 
   build-cache:

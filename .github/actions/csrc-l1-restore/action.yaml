@@ -68,26 +68,29 @@ runs:
           --source-root "$SOURCE_ROOT" \
           --csrc-hash "$CALLER_CSRC_HASH"
 
-    - name: Restore L1 snapshot
-      id: restore
-      if: steps.key.outputs.supported == 'true'
-      continue-on-error: true
-      uses: runs-on/cache/restore@v5
-      env:
-        RUNS_ON_S3_BUCKET_CACHE: ascend-ci-cache-hk
-        RUNS_ON_S3_BUCKET_ENDPOINT: https://obs.ap-southeast-1.myhuaweicloud.com
-        RUNS_ON_S3_FORCE_PATH_STYLE: "false"
-        AWS_S3_FORCE_PATH_STYLE: "false"
-        AWS_REGION: ap-southeast-1
-        RUNS_ON_RUNNER_NAME: ""
-      with:
-        # The literal path versions the OBS namespace and archive layout.
-        # Use the same relative spelling in every producer/consumer.
-        path: ${{ inputs.cache-dir }}
-        key: ${{ steps.key.outputs.primary_key }}
-        restore-keys: |
-          ${{ steps.key.outputs.same_csrc_prefix }}
-          ${{ steps.key.outputs.compat_prefix }}
+    # [TEMP-VERIFY restore-failed] commented out so no download produces a
+    # cache-hit; with this and the retry step absent, restore-failed reduces
+    # to the probe result. Revert after verification.
+    # - name: Restore L1 snapshot
+    #   id: restore
+    #   if: steps.key.outputs.supported == 'true'
+    #   continue-on-error: true
+    #   uses: runs-on/cache/restore@v5
+    #   env:
+    #     RUNS_ON_S3_BUCKET_CACHE: ascend-ci-cache-hk
+    #     RUNS_ON_S3_BUCKET_ENDPOINT: https://obs.ap-southeast-1.myhuaweicloud.com
+    #     RUNS_ON_S3_FORCE_PATH_STYLE: "false"
+    #     AWS_S3_FORCE_PATH_STYLE: "false"
+    #     AWS_REGION: ap-southeast-1
+    #     RUNS_ON_RUNNER_NAME: ""
+    #   with:
+    #     # The literal path versions the OBS namespace and archive layout.
+    #     # Use the same relative spelling in every producer/consumer.
+    #     path: ${{ inputs.cache-dir }}
+    #     key: ${{ steps.key.outputs.primary_key }}
+    #     restore-keys: |
+    #       ${{ steps.key.outputs.same_csrc_prefix }}
+    #       ${{ steps.key.outputs.compat_prefix }}
 
     # The cache action soft-fails a broken download and reports it the same
     # way as a genuine miss ("Cache not found", step succeeds, cache-hit
@@ -118,27 +121,30 @@ runs:
 
     # Retry the download once with a fresh connection; the observed failure
     # mode is a stalled transfer that the segment timeout abandons.
-    - name: Retry L1 snapshot restore
-      id: restore-retry
-      if: >-
-        steps.key.outputs.supported == 'true' &&
-        steps.restore.outputs.cache-hit == '' &&
-        steps.probe.outcome == 'success'
-      continue-on-error: true
-      uses: runs-on/cache/restore@v5
-      env:
-        RUNS_ON_S3_BUCKET_CACHE: ascend-ci-cache-hk
-        RUNS_ON_S3_BUCKET_ENDPOINT: https://obs.ap-southeast-1.myhuaweicloud.com
-        RUNS_ON_S3_FORCE_PATH_STYLE: "false"
-        AWS_S3_FORCE_PATH_STYLE: "false"
-        AWS_REGION: ap-southeast-1
-        RUNS_ON_RUNNER_NAME: ""
-      with:
-        path: ${{ inputs.cache-dir }}
-        key: ${{ steps.key.outputs.primary_key }}
-        restore-keys: |
-          ${{ steps.key.outputs.same_csrc_prefix }}
-          ${{ steps.key.outputs.compat_prefix }}
+    # [TEMP-VERIFY restore-failed] retry commented out so cache-hit stays
+    # empty whenever the probe succeeds; restore-failed then mirrors the
+    # probe outcome. Revert after verification.
+    # - name: Retry L1 snapshot restore
+    #   id: restore-retry
+    #   if: >-
+    #     steps.key.outputs.supported == 'true' &&
+    #     steps.restore.outputs.cache-hit == '' &&
+    #     steps.probe.outcome == 'success'
+    #   continue-on-error: true
+    #   uses: runs-on/cache/restore@v5
+    #   env:
+    #     RUNS_ON_S3_BUCKET_CACHE: ascend-ci-cache-hk
+    #     RUNS_ON_S3_BUCKET_ENDPOINT: https://obs.ap-southeast-1.myhuaweicloud.com
+    #     RUNS_ON_S3_FORCE_PATH_STYLE: "false"
+    #     AWS_S3_FORCE_PATH_STYLE: "false"
+    #     AWS_REGION: ap-southeast-1
+    #     RUNS_ON_RUNNER_NAME: ""
+    #   with:
+    #     path: ${{ inputs.cache-dir }}
+    #     key: ${{ steps.key.outputs.primary_key }}
+    #     restore-keys: |
+    #       ${{ steps.key.outputs.same_csrc_prefix }}
+    #       ${{ steps.key.outputs.compat_prefix }}
 
     - name: Report L1 restore failure
       if: >-
