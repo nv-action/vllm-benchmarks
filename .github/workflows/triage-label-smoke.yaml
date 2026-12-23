@@ -1,0 +1,39 @@
+name: Triage label smoke (149b11c)
+run-name: 'Triage smoke · ${{ github.event.action || github.event.head_commit.message }}'
+on:
+  pull_request:
+    branches: ['triage-check/149b11c-one7khpu-base']
+    types: [opened, synchronize]
+  push:
+    branches: ['triage-check/149b11c-one7khpu-base']
+    paths: ['probe.json']
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  labels:
+    if: >-
+      github.repository == 'nv-action/vllm-benchmarks' && github.actor == 'MrZ20' &&
+      ((github.event_name == 'push' && !github.event.created && !github.event.deleted) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'triage-check/149b11c-one7khpu-case'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Fetch the isolated base commit only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - name: Exercise live labels using simulated test verdicts
+        id: scan
+        run: python3 .github/workflows/scripts/probe.py
+      - name: Pass the actual scan output to the triage CLI
+        if: github.event_name == 'push'
+        env:
+          CANDIDATES: ${{ steps.scan.outputs.candidates }}
+        run: |
+          python3 .github/workflows/scripts/pr_triage.py conflicts --prs-file "$CANDIDATES"
+          python3 .github/workflows/scripts/probe.py verify
