@@ -703,6 +703,12 @@ RUN printf '%s\n' \
     '  rm -f /usr/lib64/libyaml-cpp.a /usr/lib/libyaml-cpp.a &&' \
     '  rm -rf /usr/lib64/cmake/yaml-cpp /usr/lib64/yaml-cpp /usr/lib/cmake/yaml-cpp /usr/lib/yaml-cpp &&' \
     '  rm -rf /tmp/yaml-cpp && ldconfig &&' \
+    '  if [ ! -e /usr/include/json/json.h ] && [ ! -e /usr/local/include/json/json.h ]; then' \
+    '    echo "INFO: 系统无 jsoncpp 头（mooncake 的 default_config.h 走 CentOS 分支 #include <json/json.h>，' \
+    '         且 CMake 直接 -ljsoncpp 链接），把 conda jsoncpp 铺到系统默认搜索路径"' \
+    '    mkdir -p /usr/include /usr/lib64 && ln -sfn ${TOOLCHAIN_PREFIX}/include/json /usr/include/json &&' \
+    '    for f in ${TOOLCHAIN_PREFIX}/lib/libjsoncpp.so*; do ln -sfn "$f" /usr/lib64/; done && ldconfig' \
+    '  fi &&' \
     '  cd /tmp/Mooncake && mkdir -p build && cd build &&' \
     '  MPI_ARGS="" &&' \
     '  for d in "${TOOLCHAIN_PREFIX}/bin" /usr/lib64/mpich /usr/lib64/openmpi /usr/lib/x86_64-linux-gnu/openmpi /usr/lib/aarch64-linux-gnu/openmpi; do' \
