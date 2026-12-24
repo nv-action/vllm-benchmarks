@@ -25,8 +25,8 @@ on:
     inputs:
       # Keep the options list in sync with the validate-tag job's allowlist.
       tag:
-        description: 'Docker tag for build results'
-        default: main
+        description: 'Release tag used for package versioning'
+        default: v0.35.0rc1
         required: true
         type: choice
         options:
@@ -86,12 +86,27 @@ jobs:
         with:
           submodules: recursive
 
-      - name: checkout vllm-ascend ${{ inputs.tag }}
+      - name: checkout vllm-ascend ${{ github.ref_name }}
         if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          ref: ${{ inputs.tag }}
+          ref: ${{ github.ref }}
+
+      - name: Tag selected source for package versioning
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          case "${TAG}" in
+            v*)
+              git tag --force "${TAG}" HEAD
+              git describe --tags --exact-match HEAD
+              ;;
+            *)
+              echo "Tag '${TAG}' is not a release version; keeping the source-derived package version"
+              ;;
+          esac
 
       - name: Print
         run: |
@@ -141,12 +156,27 @@ jobs:
         with:
           submodules: recursive
 
-      - name: checkout vllm-ascend ${{ inputs.tag }}
+      - name: checkout vllm-ascend ${{ github.ref_name }}
         if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          ref: ${{ inputs.tag }}
+          ref: ${{ github.ref }}
+
+      - name: Tag selected source for package versioning
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          case "${TAG}" in
+            v*)
+              git tag --force "${TAG}" HEAD
+              git describe --tags --exact-match HEAD
+              ;;
+            *)
+              echo "Tag '${TAG}' is not a release version; keeping the source-derived package version"
+              ;;
+          esac
 
       - name: Free up disk space
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
@@ -179,11 +209,23 @@ jobs:
           python3 .github/workflows/scripts/wheel/auto_exclude.py dist
           ls dist
 
-      - name: Verify automatic platform tags
+      - name: Verify wheel version and automatic platform tags
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           cd dist
+          expected_version="${RELEASE_TAG#v}"
           for wheel in *.whl; do
             echo "verification file: $wheel"
+            if [[ "${RELEASE_TAG}" == v* ]]; then
+              case "${wheel}" in
+                *"-${expected_version}-"*) ;;
+                *)
+                  echo "::error::Wheel '${wheel}' does not contain expected version '${expected_version}'"
+                  exit 1
+                  ;;
+              esac
+            fi
             auditwheel show "$wheel"
           done
 
@@ -243,12 +285,27 @@ jobs:
         with:
           submodules: recursive
 
-      - name: checkout vllm-ascend ${{ inputs.tag }}
+      - name: checkout vllm-ascend ${{ github.ref_name }}
         if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          ref: ${{ inputs.tag }}
+          ref: ${{ github.ref }}
+
+      - name: Tag selected source for package versioning
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          case "${TAG}" in
+            v*)
+              git tag --force "${TAG}" HEAD
+              git describe --tags --exact-match HEAD
+              ;;
+            *)
+              echo "Tag '${TAG}' is not a release version; keeping the source-derived package version"
+              ;;
+          esac
 
       - name: Free up disk space
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
@@ -281,11 +338,23 @@ jobs:
           python3 .github/workflows/scripts/wheel/auto_exclude.py dist
           ls dist
 
-      - name: Verify automatic platform tags
+      - name: Verify wheel version and automatic platform tags
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           cd dist
+          expected_version="${RELEASE_TAG#v}"
           for wheel in *.whl; do
             echo "verification file: $wheel"
+            if [[ "${RELEASE_TAG}" == v* ]]; then
+              case "${wheel}" in
+                *"-${expected_version}-"*) ;;
+                *)
+                  echo "::error::Wheel '${wheel}' does not contain expected version '${expected_version}'"
+                  exit 1
+                  ;;
+              esac
+            fi
             auditwheel show "$wheel"
           done
 
@@ -339,12 +408,27 @@ jobs:
         with:
           submodules: recursive
 
-      - name: checkout vllm-ascend ${{ inputs.tag }}
+      - name: checkout vllm-ascend ${{ github.ref_name }}
         if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          ref: ${{ inputs.tag }}
+          ref: ${{ github.ref }}
+
+      - name: Tag selected source for package versioning
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          case "${TAG}" in
+            v*)
+              git tag --force "${TAG}" HEAD
+              git describe --tags --exact-match HEAD
+              ;;
+            *)
+              echo "Tag '${TAG}' is not a release version; keeping the source-derived package version"
+              ;;
+          esac
 
       - name: Free up disk space
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
@@ -377,11 +461,23 @@ jobs:
           python3 .github/workflows/scripts/wheel/auto_exclude.py dist
           ls dist
 
-      - name: Verify automatic platform tags
+      - name: Verify wheel version and automatic platform tags
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           cd dist
+          expected_version="${RELEASE_TAG#v}"
           for wheel in *.whl; do
             echo "verification file: $wheel"
+            if [[ "${RELEASE_TAG}" == v* ]]; then
+              case "${wheel}" in
+                *"-${expected_version}-"*) ;;
+                *)
+                  echo "::error::Wheel '${wheel}' does not contain expected version '${expected_version}'"
+                  exit 1
+                  ;;
+              esac
+            fi
             auditwheel show "$wheel"
           done
 
@@ -435,12 +531,27 @@ jobs:
         with:
           submodules: recursive
 
-      - name: checkout vllm-ascend ${{ inputs.tag }}
+      - name: checkout vllm-ascend ${{ github.ref_name }}
         if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          ref: ${{ inputs.tag }}
+          ref: ${{ github.ref }}
+
+      - name: Tag selected source for package versioning
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          case "${TAG}" in
+            v*)
+              git tag --force "${TAG}" HEAD
+              git describe --tags --exact-match HEAD
+              ;;
+            *)
+              echo "Tag '${TAG}' is not a release version; keeping the source-derived package version"
+              ;;
+          esac
 
       - name: Free up disk space
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
@@ -474,11 +585,23 @@ jobs:
           python3 .github/workflows/scripts/wheel/auto_exclude.py dist
           ls dist
 
-      - name: Verify automatic platform tags
+      - name: Verify wheel version and automatic platform tags
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           cd dist
+          expected_version="${RELEASE_TAG#v}"
           for wheel in *.whl; do
             echo "verification file: $wheel"
+            if [[ "${RELEASE_TAG}" == v* ]]; then
+              case "${wheel}" in
+                *"-${expected_version}-"*) ;;
+                *)
+                  echo "::error::Wheel '${wheel}' does not contain expected version '${expected_version}'"
+                  exit 1
+                  ;;
+              esac
+            fi
             auditwheel show "$wheel"
           done
 
