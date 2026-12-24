@@ -82,11 +82,11 @@ jobs:
       matrix:
         include:
           - arch: linux/amd64
-            runner: ubuntu-latest
+            runner: linux-aarch64-cpu-4-gy006
             tag: amd64
 
           - arch: linux/arm64
-            runner: ubuntu-22.04-arm
+            runner: linux-aarch64-cpu-4-gy006
             tag: arm64
 
     steps:
