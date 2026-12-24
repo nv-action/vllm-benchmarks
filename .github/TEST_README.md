@@ -187,7 +187,7 @@ All E2E tests run on NPU. E2E routing is determined by the `runner_mapping` patt
 
 | Pattern | Runner |
 |---------|--------|
-| `tests/e2e/pull_request/one_card/` | A2 NPU x1 |
+| `tests/e2e/pull_request/one_card/` | A5 NPU x4 |
 | `tests/e2e/pull_request/two_card/` | A3 NPU x2 |
 | `tests/e2e/pull_request/four_card/` | A3 NPU x4 |
 | `tests/e2e/pull_request/one_card/_310p/` | 310P NPU x1 |
@@ -212,7 +212,7 @@ No configuration change is needed: the precision-testing recommendation and `--a
 
 2. Add one line for the file under `estimated_times:` in `estimated_times.yaml`. A rough estimate in seconds is enough. `coverage.py` fails the `select-tests` job when a PR E2E test file has no entry.
 
-3. For a test that runs only on A5, add a `runner_mapping` rule with `default: a5-4` and append the file to `curated_tests.a5` in `test_config.yaml`.
+3. For a test that runs only on A5 under `two_card/` or `four_card/`, add a `runner_mapping` rule with `default: a5-4` and append the file to `curated_tests.a5` in `test_config.yaml`. For a test that runs only on A2, add the same kind of rule with `default: a2-1`, because `one_card/` defaults to A5.
 
 The directory decides the default runner. The routing metadata needs no other change.
 
