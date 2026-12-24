@@ -227,27 +227,37 @@ jobs:
         key: vllm-ascend-build-v1-${{ steps.get_arch.outputs.arch }}-${{ steps.get_base_image_tag.outputs.BASE_IMAGE_TAG }}-${{ steps.get_csrc_hash.outputs.CSRC_HASH }}
 
 
+    # The self-hosted runner has no docker daemon (buildkitd only), so
+    # docker/build-push-action (which connects to /var/run/docker.sock) cannot
+    # be used. Build and push with the native docker CLI as done in
+    # _nightly_image_build.yaml instead.
     - name: Build and push
-      uses: docker/build-push-action@v7
       id: build
-      with:
-        platforms: ${{ matrix.arch }}
-        # use the current repo path as the build context, ensure .git is contained
-        context: .
-        file: ${{ inputs.dockerfile || 'Dockerfile' }}
-        # only trigger when tag, branch/main push
-        push: ${{ inputs.should_push }}
-        outputs: type=image,name=${{ env.QUAY_TEMP_REPO }},push-by-digest=true,name-canonical=true,push=${{ inputs.should_push }}
-        build-args: |
-          PIP_INDEX_URL=https://pypi.org/simple
-          COMPILE_CUSTOM_KERNELS=${{ steps.cache-csrc.outputs.cache-hit == 'true' && '0' || '1' }}
-          VLLM_COMMIT=${{ inputs.vllm_commit }}
-        provenance: false
-        # To speed up the build, we use registry cache. The cache tag is determined by the suffix and architecture, and shared across different workflow runs.
-        # For example, the cache tag for arm64 image with suffix "openeuler" will be "buildcache-openeuler-arm64".
-        # When a new image is built and pushed, the cache will also be updated in the registry, so that next build can benefit from it.
-        cache-from: type=registry,ref=${{ env.CACHE_REPO }}:${{ steps.cache-tag.outputs.value }}
-        cache-to: ${{ inputs.should_push && format('type=registry,ref={0}:{1},mode=max', env.CACHE_REPO, steps.cache-tag.outputs.value) || '' }}
+      env:
+        IMAGE: ${{ env.QUAY_TEMP_REPO }}:${{ matrix.tag }}-${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        CACHE_TO=""
+        if [ "${{ inputs.should_push }}" = "true" ]; then
+          CACHE_TO="--cache-to type=registry,ref=${{ env.CACHE_REPO }}:${{ steps.cache-tag.outputs.value }},mode=max"
+        fi
+        docker build \
+          --network host \
+          --platform ${{ matrix.arch }} \
+          -f ${{ inputs.dockerfile || 'Dockerfile' }} \
+          --build-arg PIP_INDEX_URL=https://pypi.org/simple \
+          --build-arg COMPILE_CUSTOM_KERNELS=${{ steps.cache-csrc.outputs.cache-hit == 'true' && '0' || '1' }} \
+          --build-arg VLLM_COMMIT=${{ inputs.vllm_commit }} \
+          --cache-from type=registry,ref=${{ env.CACHE_REPO }}:${{ steps.cache-tag.outputs.value }} \
+          $CACHE_TO \
+          -t "$IMAGE" .
+        if [ "${{ inputs.should_push }}" = "true" ]; then
+          docker push "$IMAGE"
+          # docker buildx imagetools talks to the registry directly, no daemon needed
+          DIGEST=$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+        fi
+        echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
 
     # Quay.io automatically cleans up untagged digests on a regular basis, with a cycle of approximately one hour. 
     # Add temporary tags to digests to prevent them from being removed.
@@ -272,12 +282,14 @@ jobs:
 
 
     - name: Export digest
+      if: ${{ steps.build.outputs.digest != '' }}
       run: |
         mkdir -p ${{ runner.temp }}/digests
         digest="${{ steps.build.outputs.digest }}"
         touch "${{ runner.temp }}/digests/${digest#sha256:}"
 
     - name: Upload digest
+      if: ${{ steps.build.outputs.digest != '' }}
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact_prefix }}-${{ inputs.suffix }}-${{ matrix.tag }}
