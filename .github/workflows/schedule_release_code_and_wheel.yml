@@ -25,13 +25,13 @@ on:
     inputs:
       # Keep the options list in sync with the validate-tag job's allowlist.
       tag:
-        description: 'Release tag used for package versioning'
-        default: v0.35.0rc1
+        description: 'Source branch or tag to build'
+        default: zxy_v0.35.0rc1
         required: true
         type: choice
         options:
           - main
-          - v0.35.0rc1
+          - zxy_v0.35.0rc1
           - v0.34.0rc1
           - v0.32.0rc1
           - v0.26.0rc1
@@ -48,9 +48,9 @@ jobs:
   validate-tag:
     # The workflow_dispatch API does not enforce `choice` input options, so
     # the tag input is checked here before any job checks it out or uploads
-    # with it: only the tags listed in the workflow_dispatch options (plus
-    # main, for the image-tag flow) may be built. Push events skip this job
-    # (they carry the pushed tag ref instead), and the build jobs run on
+    # with it: only the source branches/tags listed in the workflow_dispatch
+    # options (plus main, for the image-tag flow) may be built. Push events skip
+    # this job (they carry the pushed tag ref instead), and the build jobs run on
     # either success or skip. Keep the allowlist below in sync with the
     # workflow_dispatch options above.
     if: ${{ github.event_name == 'workflow_dispatch' }}
@@ -63,7 +63,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           case "${TAG}" in
-            main|v0.35.0rc1|v0.34.0rc1|v0.32.0rc1|v0.26.0rc1|v0.23.0|v0.23.0rc1|v0.22.1rc1|v0.21.0rc1|v0.20.2rc1)
+            main|zxy_v0.35.0rc1|v0.34.0rc1|v0.32.0rc1|v0.26.0rc1|v0.23.0|v0.23.0rc1|v0.22.1rc1|v0.21.0rc1|v0.20.2rc1)
               echo "tag '${TAG}' is allowed";;
             "")
               echo "::error::tag input is required on workflow_dispatch"; exit 1;;
@@ -86,25 +86,29 @@ jobs:
         with:
           submodules: recursive
 
-      - name: checkout vllm-ascend ${{ github.ref_name }}
+      - name: checkout vllm-ascend ${{ inputs.tag }}
         if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          ref: ${{ github.ref }}
+          ref: ${{ inputs.tag }}
 
       - name: Tag selected source for package versioning
         if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          case "${TAG}" in
+          release_tag="${TAG}"
+          if [[ "${TAG}" == "zxy_v0.35.0rc1" ]]; then
+            release_tag="v0.35.0rc1"
+          fi
+          case "${release_tag}" in
             v*)
-              git tag --force "${TAG}" HEAD
+              git tag --force "${release_tag}" HEAD
               git describe --tags --exact-match HEAD
               ;;
             *)
-              echo "Tag '${TAG}' is not a release version; keeping the source-derived package version"
+              echo "Source '${TAG}' does not specify a release version; keeping the source-derived package version"
               ;;
           esac
 
@@ -146,7 +150,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.11", "3.12"]
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -156,25 +160,29 @@ jobs:
         with:
           submodules: recursive
 
-      - name: checkout vllm-ascend ${{ github.ref_name }}
+      - name: checkout vllm-ascend ${{ inputs.tag }}
         if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          ref: ${{ github.ref }}
+          ref: ${{ inputs.tag }}
 
       - name: Tag selected source for package versioning
         if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          case "${TAG}" in
+          release_tag="${TAG}"
+          if [[ "${TAG}" == "zxy_v0.35.0rc1" ]]; then
+            release_tag="v0.35.0rc1"
+          fi
+          case "${release_tag}" in
             v*)
-              git tag --force "${TAG}" HEAD
+              git tag --force "${release_tag}" HEAD
               git describe --tags --exact-match HEAD
               ;;
             *)
-              echo "Tag '${TAG}' is not a release version; keeping the source-derived package version"
+              echo "Source '${TAG}' does not specify a release version; keeping the source-derived package version"
               ;;
           esac
 
@@ -211,13 +219,17 @@ jobs:
 
       - name: Verify wheel version and automatic platform tags
         env:
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          SOURCE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           cd dist
-          expected_version="${RELEASE_TAG#v}"
+          release_tag="${SOURCE_REF}"
+          if [[ "${SOURCE_REF}" == "zxy_v0.35.0rc1" ]]; then
+            release_tag="v0.35.0rc1"
+          fi
+          expected_version="${release_tag#v}"
           for wheel in *.whl; do
             echo "verification file: $wheel"
-            if [[ "${RELEASE_TAG}" == v* ]]; then
+            if [[ "${release_tag}" == v* ]]; then
               case "${wheel}" in
                 *"-${expected_version}-"*) ;;
                 *)
@@ -262,7 +274,8 @@ jobs:
           path: dist/
 
       - name: Release
-        if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+        # Manual builds publish to OBS only. PyPI rejects duplicate filenames.
+        if: ${{ github.event_name == 'push' }}
         run: |
           python3 -m pip install twine
           python3 -m twine upload --verbose dist/*.whl -u __token__ -p ${{ secrets.PYPI_TOKEN }}
@@ -275,7 +288,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.11", "3.12"]
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -285,25 +298,29 @@ jobs:
         with:
           submodules: recursive
 
-      - name: checkout vllm-ascend ${{ github.ref_name }}
+      - name: checkout vllm-ascend ${{ inputs.tag }}
         if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          ref: ${{ github.ref }}
+          ref: ${{ inputs.tag }}
 
       - name: Tag selected source for package versioning
         if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          case "${TAG}" in
+          release_tag="${TAG}"
+          if [[ "${TAG}" == "zxy_v0.35.0rc1" ]]; then
+            release_tag="v0.35.0rc1"
+          fi
+          case "${release_tag}" in
             v*)
-              git tag --force "${TAG}" HEAD
+              git tag --force "${release_tag}" HEAD
               git describe --tags --exact-match HEAD
               ;;
             *)
-              echo "Tag '${TAG}' is not a release version; keeping the source-derived package version"
+              echo "Source '${TAG}' does not specify a release version; keeping the source-derived package version"
               ;;
           esac
 
@@ -340,13 +357,17 @@ jobs:
 
       - name: Verify wheel version and automatic platform tags
         env:
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          SOURCE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           cd dist
-          expected_version="${RELEASE_TAG#v}"
+          release_tag="${SOURCE_REF}"
+          if [[ "${SOURCE_REF}" == "zxy_v0.35.0rc1" ]]; then
+            release_tag="v0.35.0rc1"
+          fi
+          expected_version="${release_tag#v}"
           for wheel in *.whl; do
             echo "verification file: $wheel"
-            if [[ "${RELEASE_TAG}" == v* ]]; then
+            if [[ "${release_tag}" == v* ]]; then
               case "${wheel}" in
                 *"-${expected_version}-"*) ;;
                 *)
@@ -398,7 +419,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.11", "3.12"]
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -408,25 +429,29 @@ jobs:
         with:
           submodules: recursive
 
-      - name: checkout vllm-ascend ${{ github.ref_name }}
+      - name: checkout vllm-ascend ${{ inputs.tag }}
         if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          ref: ${{ github.ref }}
+          ref: ${{ inputs.tag }}
 
       - name: Tag selected source for package versioning
         if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          case "${TAG}" in
+          release_tag="${TAG}"
+          if [[ "${TAG}" == "zxy_v0.35.0rc1" ]]; then
+            release_tag="v0.35.0rc1"
+          fi
+          case "${release_tag}" in
             v*)
-              git tag --force "${TAG}" HEAD
+              git tag --force "${release_tag}" HEAD
               git describe --tags --exact-match HEAD
               ;;
             *)
-              echo "Tag '${TAG}' is not a release version; keeping the source-derived package version"
+              echo "Source '${TAG}' does not specify a release version; keeping the source-derived package version"
               ;;
           esac
 
@@ -463,13 +488,17 @@ jobs:
 
       - name: Verify wheel version and automatic platform tags
         env:
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          SOURCE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           cd dist
-          expected_version="${RELEASE_TAG#v}"
+          release_tag="${SOURCE_REF}"
+          if [[ "${SOURCE_REF}" == "zxy_v0.35.0rc1" ]]; then
+            release_tag="v0.35.0rc1"
+          fi
+          expected_version="${release_tag#v}"
           for wheel in *.whl; do
             echo "verification file: $wheel"
-            if [[ "${RELEASE_TAG}" == v* ]]; then
+            if [[ "${release_tag}" == v* ]]; then
               case "${wheel}" in
                 *"-${expected_version}-"*) ;;
                 *)
@@ -521,7 +550,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.11", "3.12"]
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -531,25 +560,29 @@ jobs:
         with:
           submodules: recursive
 
-      - name: checkout vllm-ascend ${{ github.ref_name }}
+      - name: checkout vllm-ascend ${{ inputs.tag }}
         if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          ref: ${{ github.ref }}
+          ref: ${{ inputs.tag }}
 
       - name: Tag selected source for package versioning
         if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          case "${TAG}" in
+          release_tag="${TAG}"
+          if [[ "${TAG}" == "zxy_v0.35.0rc1" ]]; then
+            release_tag="v0.35.0rc1"
+          fi
+          case "${release_tag}" in
             v*)
-              git tag --force "${TAG}" HEAD
+              git tag --force "${release_tag}" HEAD
               git describe --tags --exact-match HEAD
               ;;
             *)
-              echo "Tag '${TAG}' is not a release version; keeping the source-derived package version"
+              echo "Source '${TAG}' does not specify a release version; keeping the source-derived package version"
               ;;
           esac
 
@@ -587,13 +620,17 @@ jobs:
 
       - name: Verify wheel version and automatic platform tags
         env:
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          SOURCE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           cd dist
-          expected_version="${RELEASE_TAG#v}"
+          release_tag="${SOURCE_REF}"
+          if [[ "${SOURCE_REF}" == "zxy_v0.35.0rc1" ]]; then
+            release_tag="v0.35.0rc1"
+          fi
+          expected_version="${release_tag#v}"
           for wheel in *.whl; do
             echo "verification file: $wheel"
-            if [[ "${RELEASE_TAG}" == v* ]]; then
+            if [[ "${release_tag}" == v* ]]; then
               case "${wheel}" in
                 *"-${expected_version}-"*) ;;
                 *)
