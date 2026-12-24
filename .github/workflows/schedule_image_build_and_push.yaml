@@ -104,8 +104,7 @@ jobs:
       # 放开仓库属主限制：fork 仓库（如 nv-action）的 workflow_dispatch 也能真正推送镜像。
       # PR 事件仍不推送。fork 没有 QUAY_PASSWORD（推官方 quay.io/ascend/vllm-ascend 的凭据），
       # 因此非 vllm-project 属主一律 temp_only=true，只推临时仓库 quay.io/atlas-ci/vllm-atlas-temp。
-      should_push: ${{ github.event_name != 'pull_request' }}
-      temp_only: ${{ github.repository_owner != 'vllm-project' }}
+      should_push: ${{ github.repository_owner == 'vllm-project'}}
       workflow_dispatch_tag: ${{ inputs.tag != 'none' && inputs.tag || '' }}
       branch_ref: ${{ inputs.branch != 'none' && inputs.branch || '' }}
     secrets:
