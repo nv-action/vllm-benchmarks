@@ -82,7 +82,7 @@ jobs:
       matrix:
         include:
           - arch: linux/amd64
-            runner: linux-aarch64-cpu-4-gy006
+            runner: linux-amd64-cpu-4-gy006
             tag: amd64
 
           - arch: linux/arm64
@@ -227,39 +227,27 @@ jobs:
         key: vllm-ascend-build-v1-${{ steps.get_arch.outputs.arch }}-${{ steps.get_base_image_tag.outputs.BASE_IMAGE_TAG }}-${{ steps.get_csrc_hash.outputs.CSRC_HASH }}
 
 
-    # The self-hosted runner has no docker daemon (buildkitd only). Jobs on the
-    # runner act as buildkitd clients via the buildctl CLI, so build with
-    # buildctl instead of docker/build-push-action / docker build (both of
-    # which need /var/run/docker.sock).
     - name: Build and push
+      uses: docker/build-push-action@v7
       id: build
-      env:
-        IMAGE: ${{ env.QUAY_TEMP_REPO }}:${{ matrix.tag }}-${{ github.run_id }}
-      run: |
-        set -euo pipefail
-        EXPORT_CACHE=""
-        if [ "${{ inputs.should_push }}" = "true" ]; then
-          EXPORT_CACHE="--export-cache type=registry,ref=${{ env.CACHE_REPO }}:${{ steps.cache-tag.outputs.value }},mode=max"
-        fi
-        buildctl build \
-          --frontend dockerfile.v0 \
-          --local context=. \
-          --local dockerfile=. \
-          --opt filename=${{ inputs.dockerfile || 'Dockerfile' }} \
-          --opt platform=${{ matrix.arch }} \
-          --opt network=host \
-          --opt build-arg:PIP_INDEX_URL=https://pypi.org/simple \
-          --opt build-arg:COMPILE_CUSTOM_KERNELS=${{ steps.cache-csrc.outputs.cache-hit == 'true' && '0' || '1' }} \
-          --opt build-arg:VLLM_COMMIT=${{ inputs.vllm_commit }} \
-          --import-cache type=registry,ref=${{ env.CACHE_REPO }}:${{ steps.cache-tag.outputs.value }} \
-          $EXPORT_CACHE \
-          --output type=image,name=$IMAGE,push=${{ inputs.should_push }}
-        if [ "${{ inputs.should_push }}" = "true" ]; then
-          # docker buildx imagetools talks to the registry directly, no daemon needed
-          DIGEST=$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')
-          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
-        fi
-        echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+      with:
+        platforms: ${{ matrix.arch }}
+        # use the current repo path as the build context, ensure .git is contained
+        context: .
+        file: ${{ inputs.dockerfile || 'Dockerfile' }}
+        # only trigger when tag, branch/main push
+        push: ${{ inputs.should_push }}
+        outputs: type=image,name=${{ env.QUAY_TEMP_REPO }},push-by-digest=true,name-canonical=true,push=${{ inputs.should_push }}
+        build-args: |
+          PIP_INDEX_URL=https://pypi.org/simple
+          COMPILE_CUSTOM_KERNELS=${{ steps.cache-csrc.outputs.cache-hit == 'true' && '0' || '1' }}
+          VLLM_COMMIT=${{ inputs.vllm_commit }}
+        provenance: false
+        # To speed up the build, we use registry cache. The cache tag is determined by the suffix and architecture, and shared across different workflow runs.
+        # For example, the cache tag for arm64 image with suffix "openeuler" will be "buildcache-openeuler-arm64".
+        # When a new image is built and pushed, the cache will also be updated in the registry, so that next build can benefit from it.
+        cache-from: type=registry,ref=${{ env.CACHE_REPO }}:${{ steps.cache-tag.outputs.value }}
+        cache-to: ${{ inputs.should_push && format('type=registry,ref={0}:{1},mode=max', env.CACHE_REPO, steps.cache-tag.outputs.value) || '' }}
 
     # Quay.io automatically cleans up untagged digests on a regular basis, with a cycle of approximately one hour. 
     # Add temporary tags to digests to prevent them from being removed.
@@ -284,14 +272,12 @@ jobs:
 
 
     - name: Export digest
-      if: ${{ steps.build.outputs.digest != '' }}
       run: |
         mkdir -p ${{ runner.temp }}/digests
         digest="${{ steps.build.outputs.digest }}"
         touch "${{ runner.temp }}/digests/${digest#sha256:}"
 
     - name: Upload digest
-      if: ${{ steps.build.outputs.digest != '' }}
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact_prefix }}-${{ inputs.suffix }}-${{ matrix.tag }}
@@ -406,7 +392,9 @@ jobs:
     name: merge-image-temp
     runs-on: ubuntu-latest
     needs: build-push-digest
-    if: ${{ inputs.should_push}}
+    # temp_only 只在 commit 模式下有意义（tag 由 vllm/ascend commit short sha 组成）；
+    # 非 commit 的 temp_only 运行（如 fork 分支 dispatch 走 nightly tag）不合并，避免空 commit 产生坏 tag。
+    if: ${{ inputs.should_push && inputs.temp_only && inputs.vllm_commit != '' }}
     steps:
       - name: Download arm64 digests
         uses: actions/download-artifact@v8
