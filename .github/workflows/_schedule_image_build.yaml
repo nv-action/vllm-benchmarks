@@ -265,9 +265,25 @@ jobs:
         BUILDCTL_ARCH=$(echo "${{ matrix.arch }}" | awk -F/ '{print $NF}')
         # The buildkitd daemon is not local: the runners talk to a remote daemon
         # (TLS) exposed through a per-arch headless k8s service on port 1234.
-        # The client certs are injected by the runner at /home/user/.docker.
+        # The client certs are injected by the runner platform, but the location
+        # differs between platforms (e.g. gitcode injects them under
+        # /home/user/.docker), so probe for them instead of assuming a path.
         BUILDKIT_ADDR="tcp://buildkitd-${BUILDCTL_ARCH}-headless.buildkitd:1234"
-        BUILDKIT_TLS_ARGS="--tlscacert /home/user/.docker/ca.pem --tlscert /home/user/.docker/cert.pem --tlskey /home/user/.docker/key.pem"
+        BUILDKIT_TLS_ARGS=""
+        for D in /home/user/.docker "$HOME/.docker" /root/.docker /home/runner/.docker /etc/buildkit /etc/docker; do
+          if [ -f "$D/ca.pem" ] && [ -f "$D/cert.pem" ] && [ -f "$D/key.pem" ]; then
+            BUILDKIT_TLS_ARGS="--tlscacert $D/ca.pem --tlscert $D/cert.pem --tlskey $D/key.pem"
+            break
+          fi
+        done
+        echo "::group::buildkitd client environment"
+        echo "whoami=$(whoami) HOME=$HOME DOCKER_CONFIG=${DOCKER_CONFIG:-}"
+        echo "BUILDKIT_ADDR=$BUILDKIT_ADDR"
+        echo "BUILDKIT_TLS_ARGS=${BUILDKIT_TLS_ARGS:-<no client certs found, connecting without TLS>}"
+        if command -v docker >/dev/null 2>&1; then
+          docker buildx ls 2>&1 || true
+        fi
+        echo "::endgroup::"
         EXPORT_CACHE=""
         # temp_only（fork/commit 模式）只读 GHCR 缓存，不写缓存：
         # fork 的 ghcr 账号对 vllm-project 组织包无 packages:write 权限，写缓存会 denied。
