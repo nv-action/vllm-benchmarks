@@ -78,10 +78,12 @@ jobs:
     # (not the runner host) that acts as the buildkitd client: the platform
     # injects the client certificates (ca/cert/key.pem, fetched from Vault)
     # into the job container. Without `container:`, steps run directly in the
-    # runner host process and never see those certs. Use the same kylin base
-    # image that Dockerfile.a3.openEuler is built on.
+    # runner host process and never see those certs. Use a full CANN image
+    # (same one other workflows run job containers on) instead of the bare
+    # kylin-base runtime image: a job container needs bash/git/tools, and the
+    # bare kylin base fails to start as a job container (exit 255).
     container:
-      image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/kylin-base:2303
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann:9.1.0-a3-openeuler24.03-py3.12
     permissions:
       packages: write
       contents: read
