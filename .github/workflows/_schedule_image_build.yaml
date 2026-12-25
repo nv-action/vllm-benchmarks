@@ -244,7 +244,9 @@ jobs:
         mkdir -p "$HOME/.local/bin"
         install -m 0755 "$TMP_DIR/bin/buildctl" "$HOME/.local/bin/buildctl"
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-        buildctl --version
+        # $GITHUB_PATH only takes effect for subsequent steps, so invoke the
+        # freshly installed binary by its absolute path here.
+        "$HOME/.local/bin/buildctl" --version
 
     # The self-hosted runners have no docker daemon (buildkitd only). Jobs on the
     # runner act as buildkitd clients via the buildctl CLI, so build with
