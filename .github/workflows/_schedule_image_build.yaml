@@ -74,6 +74,14 @@ jobs:
   build-push-digest:
     name: build
     runs-on: ${{ matrix.runner }}
+    # The runner creates the job as a container, and it is the job container
+    # (not the runner host) that acts as the buildkitd client: the platform
+    # injects the client certificates (ca/cert/key.pem, fetched from Vault)
+    # into the job container. Without `container:`, steps run directly in the
+    # runner host process and never see those certs. Use the same kylin base
+    # image that Dockerfile.a3.openEuler is built on.
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/kylin-base:2303
     permissions:
       packages: write
       contents: read
