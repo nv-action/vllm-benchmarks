@@ -101,7 +101,9 @@ jobs:
       suffix: ${{ matrix.build_meta.suffix }}
       quay_username: ${{ vars.QUAY_USERNAME }}
       quay_temp_username: ${{ vars.QUAY_TEMP_USERNAME }}
-      should_push: ${{(github.event_name != 'pull_request') }}
+      should_push: ${{ (github.event_name != 'pull_request') }}
+      # 非 vllm-project 属主（fork）一律 temp_only=true：只推临时仓 QUAY_TEMP_REPO，不写官方 GHCR 缓存、不推 QUAY_REPO。
+      temp_only: ${{ github.repository_owner != 'vllm-project' }}
       workflow_dispatch_tag: ${{ inputs.tag != 'none' && inputs.tag || '' }}
       branch_ref: ${{ inputs.branch != 'none' && inputs.branch || '' }}
     secrets:
