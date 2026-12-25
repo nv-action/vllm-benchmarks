@@ -227,8 +227,10 @@ runner_mapping:
 # Maps logical test buckets to exact labels from runner_label.json and controls
 # how many load-balanced groups are created for each bucket.
 partition:
+  # Use the upstream runner labels here: the benchmark-only a5-fed-4 and
+  # a2b1b3-1-hk-001 labels have no online runners and jobs queue forever.
   a5-4:
-    runner_label: linux-aarch64-a5-fed-4
+    runner_label: linux-a5-4
     count: 4
   310p-1:
     runner_label: linux-aarch64-310p-1
@@ -240,7 +242,7 @@ partition:
     runner_label: linux-aarch64-310p-4
     count: 1
   a2-1:
-    runner_label: linux-aarch64-a2b1b3-1-hk-001
+    runner_label: linux-aarch64-a2-1
     count: 7
   a3-2:
     runner_label: linux-aarch64-a3-800i-2
