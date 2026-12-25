@@ -101,7 +101,7 @@ jobs:
       suffix: ${{ matrix.build_meta.suffix }}
       quay_username: ${{ vars.QUAY_USERNAME }}
       quay_temp_username: ${{ vars.QUAY_TEMP_USERNAME }}
-      should_push: ${{ (github.event_name != 'pull_request') }}
+      should_push: ${{ github.repository_owner == 'vllm-project' && (github.event_name != 'pull_request') }}
       workflow_dispatch_tag: ${{ inputs.tag != 'none' && inputs.tag || '' }}
       branch_ref: ${{ inputs.branch != 'none' && inputs.branch || '' }}
     secrets:
