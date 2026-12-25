@@ -91,10 +91,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - arch: linux/amd64
-            runner: linux-amd64-cpu-4-gy006
-            tag: amd64
-
+          # Dockerfile.a3.openEuler only supports linux/arm64 (its base image
+          # kylin-base:2303 is arm64-only), so do not build linux/amd64 here.
           - arch: linux/arm64
             runner: linux-aarch64-cpu-4-gy006
             tag: arm64
@@ -356,12 +354,15 @@ jobs:
           pattern: ${{ inputs.artifact_prefix }}-${{ inputs.suffix }}-arm64
           merge-multiple: true
 
+      # Only linux/arm64 is built (Dockerfile.a3.openEuler is arm64-only), so
+      # there is no amd64 digest artifact; tolerate its absence.
       - name: Download amd64 digests
         uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/digests
           pattern: ${{ inputs.artifact_prefix }}-${{ inputs.suffix }}-amd64
           merge-multiple: true
+          if-no-files-found: warn
 
       - name: Prepare suffix
         id: suffix
@@ -447,12 +448,15 @@ jobs:
           pattern: ${{ inputs.artifact_prefix }}-${{ inputs.suffix }}-arm64
           merge-multiple: true
 
+      # Only linux/arm64 is built (Dockerfile.a3.openEuler is arm64-only), so
+      # there is no amd64 digest artifact; tolerate its absence.
       - name: Download amd64 digests
         uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/digests
           pattern: ${{ inputs.artifact_prefix }}-${{ inputs.suffix }}-amd64
           merge-multiple: true
+          if-no-files-found: warn
 
       - name: Login to Quay Temp
         uses: docker/login-action@v4
