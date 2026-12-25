@@ -1,122 +1,476 @@
-# This is a docker build check and publish job:
-# 1. PR Triggered docker image build check
-#   - 'image-build' label should be added
-#   - is for image build check
-#   - Enable on main/releases branch
-#   - push: ${{ github.event_name != 'pull_request' }} ==> false
-# 2. branches push trigger image publish
-#   - is for branch/dev/nightly image
-#   - commits are merge into main/*-dev  ==> vllm-ascend:main / vllm-ascend:*-dev
-# 3. tags push trigger image publish
-#   - is for final release image
-#   - Publish when tag with v* (pep440 version)  ===>  vllm-ascend:v1.2.3 / vllm-ascend:v1.2.3rc1
-name: Image Build and Push
+name: Image_oncall
 on:
-  push:
-    tags:
-      - 'v*'
-  pull_request: 
-    branches:
-      - 'main'
-      - 'releases/*'
-    types: [ labeled ]
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      tag:
-        description: 'Docker tag for build results (mutually exclusive with branch)'
-        default: "none"
+      suffix:
+        description: 'The tag subfix to use'
+        required: true
+        type: string
+      should_push:
+        description: 'Whether to push the image'
         required: false
-        type: choice
-        options:
-          - main
-          - v0.23.0
-          - v0.23.0rc1
-          - v0.22.1rc1
-          - v0.21.0rc1
-          - v0.20.2rc1
-          - none
-      branch:
-        description: 'Docker branch for build results (mutually exclusive with tag)'
-        default: "none"
+        type: boolean
+        default: False
+      dockerfile:
+        description: 'The Dockerfile to use'
         required: false
-        type: choice
-        options:
-          - main
-          - releases/v0.23.0
-          - releases/v0.22.1rc
-          - releases/v0.21.0rc
-          - releases/v0.20.2rc
-          - releases/v0.18.0
-          - none
+        type: string
+      quay_username:
+        description: 'Quay username for pushing images'
+        required: false
+        type: string
+      quay_temp_username:
+        description: 'Quay username for pushing temp tag digests'
+        required: false
+        type: string
+      workflow_dispatch_tag:
+        description: 'The tag to use for workflow dispatch'
+        required: false
+        type: string
+      branch_ref:
+        description: 'Branch/ref to check out for non-workflow_dispatch events'
+        required: false
+        type: string
+        default: 'main'
+      schedule_tag_pattern:
+        description: 'Pattern used for the schedule Docker tag'
+        required: false
+        type: string
+        default: 'main'
+      artifact_prefix:
+        description: 'Prefix for digest artifact names'
+        required: false
+        type: string
+        default: 'digests'
       vllm_commit:
-        description: 'vLLM commit hash (must be paired with vllm_ascend_commit; mutually exclusive with tag/branch). Image will be pushed only to QUAY_TEMP_USERNAME.'
+        description: 'vLLM commit hash to checkout (used when set; mutually exclusive with tag/branch).'
         required: false
-        default: ''
         type: string
+        default: ''
       vllm_ascend_commit:
-        description: 'vllm-ascend commit hash (must be paired with vllm_commit; mutually exclusive with tag/branch). Image will be pushed only to QUAY_TEMP_USERNAME.'
+        description: 'vllm-ascend commit hash to checkout (used when set; mutually exclusive with tag/branch).'
         required: false
-        default: ''
         type: string
+        default: ''
+      temp_only:
+        description: 'If true, push only to QUAY_TEMP_REPO and skip the merge-image job (no push to QUAY_REPO).'
+        required: false
+        type: boolean
+        default: false
+    secrets:
+        QUAY_PASSWORD:
+            description: 'Quay password for pushing images'
+            required: false
+        QUAY_TEMP_PASSWORD:
+            description: 'Quay password for pushing temp tag digests'
+            required: false
 
-permissions:
-  packages: write
-  contents: read
+env:
+  QUAY_REPO: quay.io/ascend/vllm-ascend
+  QUAY_TEMP_REPO: quay.io/atlas-ci/vllm-atlas-temp
+  CACHE_REPO: ghcr.io/vllm-project/vllm-ascend
 
 jobs:
-  image_build:
-    name: Image Build and Push
-    if: ${{ !((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'image-build')))
-        && !(github.event_name == 'workflow_dispatch' && inputs.vllm_commit != '' && inputs.vllm_ascend_commit != '') }}
-    strategy:
-      matrix:
-        build_meta:
-          # 调试期只保留 A3 openEuler，其余镜像构建已屏蔽。
-          - name: A3 openEuler
-            dockerfile: Dockerfile.a3.openEuler
-            suffix: 'a3-openeuler'
-    uses: ./.github/workflows/_schedule_image_build.yaml
-    with:
-      dockerfile: ${{ matrix.build_meta.dockerfile }}
-      suffix: ${{ matrix.build_meta.suffix }}
-      quay_username: ${{ vars.QUAY_USERNAME }}
-      quay_temp_username: ${{ vars.QUAY_TEMP_USERNAME }}
-      # fork 上手动 dispatch 也推镜像（到 QUAY_TEMP_REPO），且 temp_only=true：
-      # 只读 GHCR 缓存、不写缓存、不合并到 QUAY_REPO。
-      should_push: ${{ (github.event_name != 'pull_request') }}
-      temp_only: ${{ github.repository_owner != 'vllm-project' }}
-      workflow_dispatch_tag: ${{ inputs.tag != 'none' && inputs.tag || '' }}
-      branch_ref: ${{ inputs.branch != 'none' && inputs.branch || '' }}
-    secrets:
-      QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
-      QUAY_TEMP_PASSWORD: ${{ secrets.QUAY_TEMP_PASSWORD }}
+  build-push-digest:
+    name: build
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      packages: write
+      contents: read
 
-  image_build_by_commit:
-    name: Image Build (commit mode) and Push to QUAY_TEMP
-    if: ${{ github.event_name == 'workflow_dispatch'
-        && inputs.vllm_commit != ''
-        && inputs.vllm_ascend_commit != ''
-        && inputs.tag == 'none'
-        && inputs.branch == 'none' }}
     strategy:
       matrix:
-        build_meta:
-          # 调试期只保留 A3 openEuler，其余镜像构建已屏蔽。
-          - name: A3 openEuler
-            dockerfile: Dockerfile.a3.openEuler
-            suffix: 'a3-openeuler'
-    uses: ./.github/workflows/_schedule_image_build.yaml
-    with:
-      dockerfile: ${{ matrix.build_meta.dockerfile }}
-      suffix: ${{ matrix.build_meta.suffix }}
-      quay_temp_username: ${{ vars.QUAY_TEMP_USERNAME }}
-      # Commit mode always pushes (to QUAY_TEMP_REPO only) and never promotes
-      # the image to QUAY_REPO via merge-image, so quay_username is intentionally omitted.
-      should_push: true
-      temp_only: true
-      vllm_commit: ${{ inputs.vllm_commit }}
-      vllm_ascend_commit: ${{ inputs.vllm_ascend_commit }}
-      workflow_dispatch_tag: ''
-      branch_ref: ''
-    secrets:
-      QUAY_TEMP_PASSWORD: ${{ secrets.QUAY_TEMP_PASSWORD }}
+        include:
+          - arch: linux/amd64
+            runner: linux-amd64-cpu-4-gy006
+            tag: amd64
+
+          - arch: linux/arm64
+            runner: linux-aarch64-cpu-4-gy006
+            tag: arm64
+
+    steps:
+
+    - name: Validate inputs (workflow_dispatch only)
+      if: ${{ github.event_name == 'workflow_dispatch' }}
+      run: |
+        tag="${{ inputs.workflow_dispatch_tag }}"
+        branch="${{ inputs.branch_ref }}"
+        vllm_commit="${{ inputs.vllm_commit }}"
+        vllm_ascend_commit="${{ inputs.vllm_ascend_commit }}"
+
+        commit_mode="false"
+        if [[ -n "$vllm_commit" || -n "$vllm_ascend_commit" ]]; then
+          if [[ -z "$vllm_commit" || -z "$vllm_ascend_commit" ]]; then
+            echo "Error: 'vllm_commit' and 'vllm_ascend_commit' must be specified together."
+            exit 1
+          fi
+          for c in "$vllm_commit" "$vllm_ascend_commit"; do
+            if ! echo "$c" | grep -Eq '^[0-9a-f]{7,40}$'; then
+              echo "Error: invalid commit format: $c (expected 7-40 hex chars)."
+              exit 1
+            fi
+          done
+          commit_mode="true"
+        fi
+
+        if [[ "$commit_mode" == "true" ]]; then
+          if [[ -n "$tag" || -n "$branch" ]]; then
+            echo "Error: commit mode is mutually exclusive with 'tag'/'branch'."
+            exit 1
+          fi
+        else
+          if [[ -n "$tag" && -n "$branch" ]]; then
+            echo "Error: 'tag' and 'branch' are mutually exclusive. Please specify only one."
+            exit 1
+          fi
+          if [[ -z "$tag" && -z "$branch" ]]; then
+            echo "Error: Either 'tag', 'branch', or (vllm_commit + vllm_ascend_commit) must be specified."
+            exit 1
+          fi
+        fi
+
+    - uses: actions/checkout@v7
+      if: ${{ github.event_name == 'workflow_dispatch' && inputs.vllm_ascend_commit != '' }}
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+        ref: ${{ inputs.vllm_ascend_commit }}
+
+    - uses: actions/checkout@v7
+      if: ${{ github.event_name != 'workflow_dispatch' }}
+      with:
+        submodules: recursive
+        fetch-depth: 0
+        persist-credentials: false
+        ref: ${{ inputs.branch_ref }}
+
+    - uses: actions/checkout@v7
+      if: ${{ github.event_name == 'workflow_dispatch' && inputs.workflow_dispatch_tag != '' }}
+      with:
+        submodules: recursive
+        fetch-depth: 0
+        persist-credentials: false
+        ref: ${{ inputs.workflow_dispatch_tag }}
+
+    - uses: actions/checkout@v7
+      if: ${{ github.event_name == 'workflow_dispatch' && inputs.workflow_dispatch_tag == '' && inputs.vllm_ascend_commit == '' }}
+      with:
+        submodules: recursive
+        fetch-depth: 0
+        persist-credentials: false
+        ref: ${{ inputs.branch_ref }}
+
+    - name: Free up disk space
+      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+      with:
+        tool-cache: true
+        docker-images: false
+
+    - name: Publish - Login to Quay Temp (for pushing temp tag digest)
+      if: ${{ inputs.should_push }}
+      uses: docker/login-action@v4
+      with:
+        registry: quay.io
+        username: ${{ inputs.quay_temp_username }}
+        password: ${{ secrets.QUAY_TEMP_PASSWORD }}
+
+    - name: Login to GitHub Container Registry (for cache)
+      uses: docker/login-action@v4
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Compute cache tag
+      id: cache-tag
+      run: |
+        if [ -n "${{ inputs.suffix }}" ]; then
+          echo "value=buildcache-${{ inputs.suffix }}-${{ matrix.tag }}" >> $GITHUB_OUTPUT
+        else
+          echo "value=buildcache-${{ matrix.tag }}" >> $GITHUB_OUTPUT
+        fi
+
+    - name: Get csrc hash
+      id: get_csrc_hash
+      run: |
+        CSRC_HASH=$(find ./csrc ./setup.py ./CMakeLists.txt ./cmake \
+        -type f -not -path '*/.*' | sort | xargs sha256sum | sha256sum | awk '{print $1}')
+        echo "CSRC_HASH=$CSRC_HASH" >> $GITHUB_OUTPUT
+
+    - name: Get Dockerfile base image tag
+      id: get_base_image_tag
+      run: |
+        DOCKERFILE="${{ inputs.dockerfile || 'Dockerfile' }}"
+        BASE_IMAGE_TAG=$(grep -m1 '^FROM' "$DOCKERFILE" | awk -F: '{print $NF}')
+        echo "BASE_IMAGE_TAG=$BASE_IMAGE_TAG" >> $GITHUB_OUTPUT
+        
+    - name: Get architecture
+      id: get_arch
+      run: |
+        ARCH=$(uname -m)
+        case "$ARCH" in
+          x86_64) echo "arch=X64" >> $GITHUB_OUTPUT ;;
+          aarch64) echo "arch=ARM64" >> $GITHUB_OUTPUT ;;
+          *) echo "arch=$ARCH" >> $GITHUB_OUTPUT ;;
+        esac
+
+    - name: Cache vllm-ascend csrc
+      id: cache-csrc
+      uses: runs-on/cache/restore@v5
+      with:
+        path: |
+            vllm_ascend/_cann_ops_custom
+            vllm_ascend/*.so
+            vllm_ascend/lib
+            vllm_ascend/include
+        key: vllm-ascend-build-v1-${{ steps.get_arch.outputs.arch }}-${{ steps.get_base_image_tag.outputs.BASE_IMAGE_TAG }}-${{ steps.get_csrc_hash.outputs.CSRC_HASH }}
+
+    # The self-hosted runners are buildkitd-only (no docker daemon) and do not
+    # preinstall the buildctl CLI, so download it on demand to act as a
+    # buildkitd client. Pinned to the buildkit v0.35.2 release assets.
+    - name: Install buildctl
+      run: |
+        set -euo pipefail
+        BUILDKIT_VERSION="v0.35.2"
+        BUILDCTL_ARCH=$(echo "${{ matrix.arch }}" | awk -F/ '{print $NF}')
+        URL="https://github.com/moby/buildkit/releases/download/${BUILDKIT_VERSION}/buildkit-${BUILDKIT_VERSION}.linux-${BUILDCTL_ARCH}.tar.gz"
+        TMP_DIR=$(mktemp -d)
+        if ! curl -fsSL "$URL" -o "$TMP_DIR/buildkit.tar.gz"; then
+          # CN network fallback: download via GitHub proxy mirror
+          curl -fsSL "https://gh-proxy.com/${URL}" -o "$TMP_DIR/buildkit.tar.gz"
+        fi
+        tar -xzf "$TMP_DIR/buildkit.tar.gz" -C "$TMP_DIR" bin/buildctl
+        mkdir -p "$HOME/.local/bin"
+        install -m 0755 "$TMP_DIR/bin/buildctl" "$HOME/.local/bin/buildctl"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        buildctl --version
+
+    # The self-hosted runners have no docker daemon (buildkitd only). Jobs on the
+    # runner act as buildkitd clients via the buildctl CLI, so build with
+    # buildctl instead of docker/build-push-action / docker build (both of
+    # which need /var/run/docker.sock). Registry cache is used to speed up
+    # builds: the cache tag is determined by the suffix and architecture, and
+    # shared across different workflow runs (e.g. arm64 + suffix "openeuler" ->
+    # "buildcache-openeuler-arm64"). When a new image is built and pushed, the
+    # cache is updated in the registry so the next build can benefit from it.
+    - name: Build and push
+      id: build
+      env:
+        IMAGE: ${{ env.QUAY_TEMP_REPO }}:${{ matrix.tag }}-${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        EXPORT_CACHE=""
+        # temp_only（fork/commit 模式）只读 GHCR 缓存，不写缓存：
+        # fork 的 ghcr 账号对 vllm-project 组织包无 packages:write 权限，写缓存会 denied。
+        if [ "${{ inputs.should_push }}" = "true" ] && [ "${{ inputs.temp_only }}" != "true" ]; then
+          EXPORT_CACHE="--export-cache type=registry,ref=${{ env.CACHE_REPO }}:${{ steps.cache-tag.outputs.value }},mode=max"
+        fi
+        buildctl build \
+          --frontend dockerfile.v0 \
+          --local context=. \
+          --local dockerfile=. \
+          --opt filename=${{ inputs.dockerfile || 'Dockerfile' }} \
+          --opt platform=${{ matrix.arch }} \
+          --opt network=host \
+          --opt build-arg:PIP_INDEX_URL=https://pypi.org/simple \
+          --opt build-arg:COMPILE_CUSTOM_KERNELS=${{ steps.cache-csrc.outputs.cache-hit == 'true' && '0' || '1' }} \
+          --opt build-arg:VLLM_COMMIT=${{ inputs.vllm_commit }} \
+          --import-cache type=registry,ref=${{ env.CACHE_REPO }}:${{ steps.cache-tag.outputs.value }} \
+          $EXPORT_CACHE \
+          --output type=image,name=$IMAGE,push=${{ inputs.should_push }}
+        if [ "${{ inputs.should_push }}" = "true" ]; then
+          # docker buildx imagetools talks to the registry directly, no daemon needed
+          DIGEST=$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+        fi
+        echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+    # Quay.io automatically cleans up untagged digests on a regular basis, with a cycle of approximately one hour. 
+    # Add temporary tags to digests to prevent them from being removed.
+    - name: Tag digest to prevent GC
+      if: ${{ inputs.should_push }}
+      run: |
+        SUFFIX=""
+        if [ -n "${{ inputs.suffix }}" ]; then
+          SUFFIX="-${{ inputs.suffix }}"
+        fi
+        if [ "${{ inputs.temp_only }}" = "true" ]; then
+          VLLM_SHORT=$(echo "${{ inputs.vllm_commit }}" | cut -c1-7)
+          ASCEND_SHORT=$(echo "${{ inputs.vllm_ascend_commit }}" | cut -c1-7)
+          TAG="vllm-ascend-${VLLM_SHORT}-${ASCEND_SHORT}${SUFFIX}-${{ matrix.tag }}-temp"
+        else
+          TAG="nightly-${{ inputs.schedule_tag_pattern }}${SUFFIX}-${{ matrix.tag }}-temp"
+        fi
+        echo "Creating temp tag: ${{ env.QUAY_TEMP_REPO }}:$TAG"
+        docker buildx imagetools create \
+          -t "${{ env.QUAY_TEMP_REPO }}:$TAG" \
+          "${{ env.QUAY_TEMP_REPO }}@${{ steps.build.outputs.digest }}"
+
+
+    - name: Export digest
+      if: ${{ steps.build.outputs.digest != '' }}
+      run: |
+        mkdir -p ${{ runner.temp }}/digests
+        digest="${{ steps.build.outputs.digest }}"
+        touch "${{ runner.temp }}/digests/${digest#sha256:}"
+
+    - name: Upload digest
+      if: ${{ steps.build.outputs.digest != '' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact_prefix }}-${{ inputs.suffix }}-${{ matrix.tag }}
+        path: ${{ runner.temp }}/digests/*
+        if-no-files-found: error
+        retention-days: 1
+
+
+  merge-image:
+    runs-on: ubuntu-latest
+    needs: build-push-digest
+    if: ${{ inputs.should_push && !inputs.temp_only }}
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v7
+        if: ${{ github.event_name != 'workflow_dispatch' || (github.event_name == 'workflow_dispatch' && inputs.workflow_dispatch_tag == '') }}
+        with:
+          submodules: recursive
+          ref: ${{ inputs.branch_ref }}
+
+      - name: Checkout tag
+        uses: actions/checkout@v7
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.workflow_dispatch_tag != '' }}
+        with:
+          submodules: recursive
+          ref: ${{ inputs.workflow_dispatch_tag }}
+
+      - name: Download arm64 digests
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: ${{ inputs.artifact_prefix }}-${{ inputs.suffix }}-arm64
+          merge-multiple: true
+
+      - name: Download amd64 digests
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: ${{ inputs.artifact_prefix }}-${{ inputs.suffix }}-amd64
+          merge-multiple: true
+
+      - name: Prepare suffix
+        id: suffix
+        run: |
+          # Prepend '-' to suffix so Docker metadata action can append it directly
+          # to the tag (e.g. suffix=310p-openeuler → SUFFIX=-310p-openeuler,
+          # resulting in tags like main-310p-openeuler).
+          # Leave SUFFIX empty when no suffix is provided (plain tags like main).
+          if [ -n "${{ inputs.suffix }}" ]; then
+            echo "SUFFIX=-${{ inputs.suffix }}" >> $GITHUB_ENV
+          else
+            echo "SUFFIX=" >> $GITHUB_ENV
+          fi
+
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          # TODO(yikun): add more hub image and a note on release policy for container image
+          images: |
+            ${{ env.QUAY_REPO }}
+          # Three trigger scenarios and resulting image tags:
+          # https://github.com/marketplace/actions/docker-metadata-action#typeref
+          #
+          # 1. Push tag (on: push tags: v*) → type=pep440
+          #    Only pep440-compliant tags are published:
+          #    - v0.16.0rc1       --> vllm-ascend:v0.16.0rc1[-suffix]
+          #    Non-pep440 tags are ignored.
+          #
+          # 2. Schedule (on: schedule) → type=schedule,pattern=main
+          #    Triggered by cron, always produces a fixed tag:
+          #    - (any schedule run) --> vllm-ascend:main[-suffix]
+          #
+          # 3. Manual (on: workflow_dispatch) → type=raw,value=inputs.workflow_dispatch_tag
+          #    Tag is determined by the user-selected input at dispatch time:
+          #    - inputs.tag=main       --> vllm-ascend:main[-suffix]
+          #    - inputs.tag=v0.16.0rc1 --> vllm-ascend:v0.16.0rc1[-suffix]
+          tags: |
+            type=pep440,pattern={{raw}},suffix=${{ env.SUFFIX }}
+            type=schedule,pattern=${{ inputs.schedule_tag_pattern }},prefix=nightly-,suffix=${{ env.SUFFIX }}
+            type=raw,value=${{ inputs.workflow_dispatch_tag }},enable=${{ github.event_name == 'workflow_dispatch' && inputs.workflow_dispatch_tag != '' }},suffix=${{ env.SUFFIX }}
+            type=raw,value=${{ inputs.branch_ref }},enable=${{ github.event_name == 'workflow_dispatch' && inputs.workflow_dispatch_tag == '' }},prefix=nightly-,suffix=${{ env.SUFFIX }}
+          flavor:
+            latest=false
+
+      - name: Login to Quay
+        uses: docker/login-action@v4
+        with:
+          registry: quay.io
+          username: ${{ inputs.quay_username }}
+          password: ${{ secrets.QUAY_PASSWORD }}
+
+      - name: Merge and push multi-arch image
+        env:
+          IMAGE: ${{ env.QUAY_TEMP_REPO }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          DIGESTS=$(printf "$IMAGE@sha256:%s " $(ls ${{ runner.temp }}/digests))
+
+          echo "Digests: $DIGESTS"
+          echo "Current tags:"
+          echo "$TAGS"
+
+          for tag in $TAGS; do
+            echo "Creating tag $tag"
+            docker buildx imagetools create \
+              -t "$tag" \
+              $DIGESTS
+          done
+
+  merge-image-temp:
+    name: merge-image-temp
+    runs-on: ubuntu-latest
+    needs: build-push-digest
+    # temp_only 只在 commit 模式下有意义（tag 由 vllm/ascend commit short sha 组成）；
+    # 非 commit 的 temp_only 运行（如 fork 分支 dispatch 走 nightly tag）不合并，避免空 commit 产生坏 tag。
+    if: ${{ inputs.should_push && inputs.temp_only && inputs.vllm_commit != '' }}
+    steps:
+      - name: Download arm64 digests
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: ${{ inputs.artifact_prefix }}-${{ inputs.suffix }}-arm64
+          merge-multiple: true
+
+      - name: Download amd64 digests
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: ${{ inputs.artifact_prefix }}-${{ inputs.suffix }}-amd64
+          merge-multiple: true
+
+      - name: Login to Quay Temp
+        uses: docker/login-action@v4
+        with:
+          registry: quay.io
+          username: ${{ inputs.quay_temp_username }}
+          password: ${{ secrets.QUAY_TEMP_PASSWORD }}
+
+      - name: Merge and push multi-arch manifest to QUAY_TEMP_REPO
+        env:
+          IMAGE: ${{ env.QUAY_TEMP_REPO }}
+        run: |
+          set -euo pipefail
+          SUFFIX=""
+          if [ -n "${{ inputs.suffix }}" ]; then
+            SUFFIX="-${{ inputs.suffix }}"
+          fi
+          VLLM_SHORT=$(echo "${{ inputs.vllm_commit }}" | cut -c1-7)
+          ASCEND_SHORT=$(echo "${{ inputs.vllm_ascend_commit }}" | cut -c1-7)
+          TAG="${IMAGE}:vllm-ascend-${VLLM_SHORT}-${ASCEND_SHORT}${SUFFIX}"
+          DIGESTS=$(printf "$IMAGE@sha256:%s " $(ls ${{ runner.temp }}/digests))
+          echo "Digests: $DIGESTS"
+          echo "Creating multi-arch manifest tag: $TAG"
+          docker buildx imagetools create \
+            -t "$TAG" \
+            $DIGESTS
