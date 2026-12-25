@@ -226,6 +226,25 @@ jobs:
             vllm_ascend/include
         key: vllm-ascend-build-v1-${{ steps.get_arch.outputs.arch }}-${{ steps.get_base_image_tag.outputs.BASE_IMAGE_TAG }}-${{ steps.get_csrc_hash.outputs.CSRC_HASH }}
 
+    # The self-hosted runners are buildkitd-only (no docker daemon) and do not
+    # preinstall the buildctl CLI, so download it on demand to act as a
+    # buildkitd client. Pinned to the buildkit v0.35.2 release assets.
+    - name: Install buildctl
+      run: |
+        set -euo pipefail
+        BUILDKIT_VERSION="v0.35.2"
+        BUILDCTL_ARCH=$(echo "${{ matrix.arch }}" | awk -F/ '{print $NF}')
+        URL="https://github.com/moby/buildkit/releases/download/${BUILDKIT_VERSION}/buildkit-${BUILDKIT_VERSION}.linux-${BUILDCTL_ARCH}.tar.gz"
+        TMP_DIR=$(mktemp -d)
+        if ! curl -fsSL "$URL" -o "$TMP_DIR/buildkit.tar.gz"; then
+          # CN network fallback: download via GitHub proxy mirror
+          curl -fsSL "https://gh-proxy.com/${URL}" -o "$TMP_DIR/buildkit.tar.gz"
+        fi
+        tar -xzf "$TMP_DIR/buildkit.tar.gz" -C "$TMP_DIR" bin/buildctl
+        mkdir -p "$HOME/.local/bin"
+        install -m 0755 "$TMP_DIR/bin/buildctl" "$HOME/.local/bin/buildctl"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        buildctl --version
 
     # The self-hosted runners have no docker daemon (buildkitd only). Jobs on the
     # runner act as buildkitd clients via the buildctl CLI, so build with
