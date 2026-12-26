@@ -19,10 +19,6 @@ on:
         description: 'Quay username for pushing images'
         required: false
         type: string
-      quay_temp_username:
-        description: 'Quay username for pushing temp tag digests'
-        required: false
-        type: string
       workflow_dispatch_tag:
         description: 'The tag to use for workflow dispatch'
         required: false
@@ -53,7 +49,7 @@ on:
         type: string
         default: ''
       temp_only:
-        description: 'If true, push only to QUAY_TEMP_REPO and skip the merge-image job (no push to QUAY_REPO).'
+        description: 'If true, push only to SWR_TEMP_REPO and skip the merge-image job (no push to QUAY_REPO).'
         required: false
         type: boolean
         default: false
@@ -61,13 +57,21 @@ on:
         QUAY_PASSWORD:
             description: 'Quay password for pushing images'
             required: false
-        QUAY_TEMP_PASSWORD:
-            description: 'Quay password for pushing temp tag digests'
+        HW_USERNAME:
+            description: 'Huawei Cloud SWR username for pushing temp tag digests'
+            required: false
+        HW_TOKEN:
+            description: 'Huawei Cloud SWR token for pushing temp tag digests'
             required: false
 
 env:
   QUAY_REPO: quay.io/ascend/vllm-ascend
-  QUAY_TEMP_REPO: quay.io/atlas-ci/vllm-atlas-temp
+  # Temp/digest images are pushed to Huawei Cloud SWR (the same repository the
+  # nightly build uses), not quay.io: the quay robot account
+  # (wjunlu+wjunlu_quay_robot) has no write permission on
+  # quay.io/atlas-ci/vllm-atlas-temp (docker login succeeds but the push is
+  # rejected with "unauthorized").
+  SWR_TEMP_REPO: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend
   CACHE_REPO: ghcr.io/vllm-project/vllm-ascend
 
 jobs:
@@ -175,13 +179,13 @@ jobs:
         tool-cache: true
         docker-images: false
 
-    - name: Publish - Login to Quay Temp (for pushing temp tag digest)
+    - name: Publish - Login to Huawei Cloud SWR (for pushing temp tag digest)
       if: ${{ inputs.should_push }}
       uses: docker/login-action@v4
       with:
-        registry: quay.io
-        username: ${{ inputs.quay_temp_username }}
-        password: ${{ secrets.QUAY_TEMP_PASSWORD }}
+        registry: swr.cn-southwest-2.myhuaweicloud.com
+        username: ${{ secrets.HW_USERNAME }}
+        password: ${{ secrets.HW_TOKEN }}
 
     - name: Login to GitHub Container Registry (for cache)
       uses: docker/login-action@v4
@@ -249,7 +253,9 @@ jobs:
     - name: Build and push
       id: build
       env:
-        IMAGE: ${{ env.QUAY_TEMP_REPO }}:${{ matrix.tag }}-${{ github.run_id }}
+        # `_zhongxin` suffix marks images pushed by this (fork debug) workflow so
+        # they do not get mixed with images from other CI runs on the same SWR repo.
+        IMAGE: ${{ env.SWR_TEMP_REPO }}:${{ matrix.tag }}-${{ github.run_id }}_zhongxin
       run: |
         set -euo pipefail
         echo "::group::buildx environment"
@@ -289,8 +295,9 @@ jobs:
         fi
         echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
 
-    # Quay.io automatically cleans up untagged digests on a regular basis, with a cycle of approximately one hour. 
-    # Add temporary tags to digests to prevent them from being removed.
+    # Some registries clean up untagged digests on a regular basis; add a
+    # temporary tag to the pushed digest to prevent it from being removed
+    # before the merge job (if any) consumes it.
     - name: Tag digest to prevent GC
       if: ${{ inputs.should_push }}
       run: |
@@ -305,10 +312,10 @@ jobs:
         else
           TAG="nightly-${{ inputs.schedule_tag_pattern }}${SUFFIX}-${{ matrix.tag }}-temp"
         fi
-        echo "Creating temp tag: ${{ env.QUAY_TEMP_REPO }}:$TAG"
+        echo "Creating temp tag: ${{ env.SWR_TEMP_REPO }}:$TAG"
         docker buildx imagetools create \
-          -t "${{ env.QUAY_TEMP_REPO }}:$TAG" \
-          "${{ env.QUAY_TEMP_REPO }}@${{ steps.build.outputs.digest }}"
+          -t "${{ env.SWR_TEMP_REPO }}:$TAG" \
+          "${{ env.SWR_TEMP_REPO }}@${{ steps.build.outputs.digest }}"
 
 
     - name: Export digest
@@ -415,9 +422,16 @@ jobs:
           username: ${{ inputs.quay_username }}
           password: ${{ secrets.QUAY_PASSWORD }}
 
+      - name: Login to Huawei Cloud SWR (to read temp digests)
+        uses: docker/login-action@v4
+        with:
+          registry: swr.cn-southwest-2.myhuaweicloud.com
+          username: ${{ secrets.HW_USERNAME }}
+          password: ${{ secrets.HW_TOKEN }}
+
       - name: Merge and push multi-arch image
         env:
-          IMAGE: ${{ env.QUAY_TEMP_REPO }}
+          IMAGE: ${{ env.SWR_TEMP_REPO }}
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           DIGESTS=$(printf "$IMAGE@sha256:%s " $(ls ${{ runner.temp }}/digests))
@@ -458,16 +472,16 @@ jobs:
           merge-multiple: true
           if-no-files-found: warn
 
-      - name: Login to Quay Temp
+      - name: Login to Huawei Cloud SWR (for pushing temp tag digest)
         uses: docker/login-action@v4
         with:
-          registry: quay.io
-          username: ${{ inputs.quay_temp_username }}
-          password: ${{ secrets.QUAY_TEMP_PASSWORD }}
+          registry: swr.cn-southwest-2.myhuaweicloud.com
+          username: ${{ secrets.HW_USERNAME }}
+          password: ${{ secrets.HW_TOKEN }}
 
-      - name: Merge and push multi-arch manifest to QUAY_TEMP_REPO
+      - name: Merge and push multi-arch manifest to SWR_TEMP_REPO
         env:
-          IMAGE: ${{ env.QUAY_TEMP_REPO }}
+          IMAGE: ${{ env.SWR_TEMP_REPO }}
         run: |
           set -euo pipefail
           SUFFIX=""
