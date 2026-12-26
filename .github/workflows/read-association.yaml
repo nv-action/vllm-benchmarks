@@ -1,0 +1,22 @@
+name: Read contributor status with PR Create permissions
+on:
+  push:
+    branches: [triage-first-api-4ac4dd0e]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  compare:
+    if: github.repository == 'nv-action/vllm-benchmarks' && github.actor == 'MrZ20'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Read REST and GraphQL for the same first-time fork PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api repos/nv-action/vllm-benchmarks/pulls/525 --jq '"REST PR #\(.number) actor=\(.user.login) author_association=\(.author_association)"'
+          gh api repos/nv-action/vllm-benchmarks/issues/525 --jq '"REST issue #\(.number) actor=\(.user.login) author_association=\(.author_association)"'
+          gh api graphql -f query='query {repository(owner:"nv-action", name:"vllm-benchmarks"){pullRequest(number:525){number author {login} authorAssociation}}}' --jq '.data.repository.pullRequest | "GraphQL #\(.number) actor=\(.author.login) author_association=\(.authorAssociation)"'
+          gh api 'search/issues?q=repo%3Anv-action%2Fvllm-benchmarks+is%3Apr+is%3Amerged+author%3AMrLoongs&per_page=1' --jq '"Trial result: previously merged PR count=\(.total_count), incomplete=\(.incomplete_results)"'
