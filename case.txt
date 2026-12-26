@@ -1,1 +1,1 @@
-Isolated contributor association test.
+Compare first-time contributor status in the opening event and the GitHub API.
