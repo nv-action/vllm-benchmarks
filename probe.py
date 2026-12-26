@@ -12,6 +12,7 @@ opened = event["pull_request"]
 repo = os.environ["GITHUB_REPOSITORY"]
 upstream = "vllm-project/vllm-ascend"
 print("event:", os.environ["GITHUB_EVENT_NAME"], event["action"])
+print("PR author:", opened["user"]["login"], "fork:", opened["head"]["repo"]["full_name"])
 
 
 def observe(source, project, pr):
@@ -41,7 +42,7 @@ def live(project, number, auth):
 
 
 opened_association = observe("opened", repo, opened)
-for project, number in [(repo, opened["number"]), (repo, 513), (upstream, 28672), (upstream, 27904)]:
+for project, number in [(repo, opened["number"]), (repo, 524), (upstream, 28672)]:
     auth = live(project, number, True)
     public = live(project, number, False)
     if project == repo and number == opened["number"]:

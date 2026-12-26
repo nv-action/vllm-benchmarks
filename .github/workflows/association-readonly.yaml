@@ -2,10 +2,10 @@ name: Contributor association check
 run-name: Compare ${{ github.event_name }} opened and live author associations
 on:
   pull_request:
-    branches: ['triage-check/association-4ac4dd0e-base']
+    branches: ['triage-first-4ac4dd0e']
     types: [opened]
   pull_request_target:
-    branches: ['triage-check/association-4ac4dd0e-base']
+    branches: ['triage-first-4ac4dd0e']
     types: [opened]
 permissions:
   contents: read
@@ -14,9 +14,8 @@ jobs:
   compare:
     if: >-
       github.repository == 'nv-action/vllm-benchmarks' &&
-      github.actor == 'MrZ20' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'triage-check/association-4ac4dd0e-case'
+      github.actor == 'MrLoongs' &&
+      github.event.pull_request.head.repo.full_name == 'MrLoongs/vllm-benchmarks'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
