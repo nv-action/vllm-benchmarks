@@ -152,13 +152,19 @@ class TestColocatedRecipe(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "case.yaml"
             path.write_text(yaml.safe_dump({**effective, "cluster_hosts": ips}), encoding="utf-8")
+            env = {"LOG_PREFIX": directory, "CONFIG_BASE_PATH": f"{directory}/recipe", "LWS_LEADER_ADDRESS": "leader"}
             for index, ip in enumerate(ips):
                 with (
+                    patch.dict(os.environ, env),
                     patch.object(multi_node_config, "resolve_current_node_index", return_value=index),
                     patch.object(multi_node_config, "get_net_interface", return_value=f"eth{index}"),
                     patch.object(multi_node_config, "get_available_port", return_value=9000),
                 ):
                     config = multi_node_config.MultiNodeConfigLoader.from_yaml(str(path))
+                    self.assertEqual(config.envs["TORCH_EXTENSIONS_DIR"], f"/tmp/torch_extensions/internal_dp_{index}")
+                    with patch.dict(os.environ, {"CONFIG_BASE_PATH": "/sit"}):
+                        sit = multi_node_config.MultiNodeConfigLoader.from_yaml(str(path))
+                    self.assertNotIn("TORCH_EXTENSIONS_DIR", sit.envs)
                 argv = shlex.split(config.server_cmd)
                 self.assertEqual(argv[argv.index("--data-parallel-address") + 1], ips[0])
                 self.assertEqual(argv[argv.index("--port") + 1], "8010")

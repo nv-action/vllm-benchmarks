@@ -213,6 +213,10 @@ class MultiNodeConfig:
             cur_node=self.cur_node,
             master_ip=master_ip,
         ).build()
+        if _colocated_recipe_prefix(self):
+            # Both pods mount /root/.cache from the same PVC. Keep JIT locks and
+            # build products local while sharing model weights and startup markers.
+            self.envs["TORCH_EXTENSIONS_DIR"] = f"/tmp/torch_extensions/internal_dp_{self.cur_index}"
         logger.info("Node %d envs: %s", self.cur_index, self.envs)
 
         self.server_cmd = self._expand_env(self.cur_node.server_cmd)
@@ -257,9 +261,7 @@ class MultiNodeConfig:
         return master_ip, server_port
 
 
-@contextmanager
-def colocated_startup(config: MultiNodeConfig, timeout: float = 1800) -> Iterator[None]:
-    """Synchronize two LWS pods after installation, before the headless handshake starts."""
+def _colocated_recipe_prefix(config: MultiNodeConfig) -> str | None:
     prefix = os.getenv("LOG_PREFIX")
     if (
         not prefix
@@ -270,6 +272,15 @@ def colocated_startup(config: MultiNodeConfig, timeout: float = 1800) -> Iterato
         or config.nodes[0].headless
         or not config.nodes[1].headless
     ):
+        return None
+    return prefix
+
+
+@contextmanager
+def colocated_startup(config: MultiNodeConfig, timeout: float = 1800) -> Iterator[None]:
+    """Synchronize two LWS pods after installation, before the headless handshake starts."""
+    prefix = _colocated_recipe_prefix(config)
+    if not prefix:
         yield
         return
 
