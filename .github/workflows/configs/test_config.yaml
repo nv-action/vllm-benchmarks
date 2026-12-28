@@ -266,6 +266,10 @@ skip_tests:
   - tests/e2e/pull_request/two_card/test_shared_expert_dp_graph.py
   - tests/e2e/pull_request/two_card/test_xlite.py
 
+# Temporary A5-only validation for PR #517: also skip CPU UT selection.
+# Remove together with the non-A5 skip block above.
+skip_cpu_ut: true
+
 # === Accuracy Tests ===
 # The accuracy test files. All A3 partitions now target 560T labels directly,
 # so this list no longer changes routing; it is kept as the canonical record

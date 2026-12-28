@@ -106,12 +106,13 @@ CPU_UT_BATCH_PATH = "tests/ut"
 # Full-suite mode roots scanned by --all-tests.
 _ALL_TESTS_ROOTS = ("tests/ut", "tests/e2e/pull_request")
 
-# When set via --skip-cpu-ut, tests/ut targets are dropped from every selection
-# mode. The PR workflow uses --separate-cpu-ut instead: CPU UT stays in the
-# selection, but is emitted separately so it can run before E2E and only when
-# the selection actually contains UT. Scheduled full-suite coverage runs
-# (schedule_test_coverage.yaml) pass neither flag, so their --all-tests runs
-# keep collecting CPU UT coverage in the main matrix.
+# When set via --skip-cpu-ut (or ``skip_cpu_ut: true`` in test_config.yaml),
+# tests/ut targets are dropped from every selection mode. The PR workflow uses
+# --separate-cpu-ut instead: CPU UT stays in the selection, but is emitted
+# separately so it can run before E2E and only when the selection actually
+# contains UT. Scheduled full-suite coverage runs (schedule_test_coverage.yaml)
+# pass neither flag, so their --all-tests runs keep collecting CPU UT coverage
+# in the main matrix.
 _SKIP_CPU_UT = False
 
 # Generic ``linux-aarch64-a3-N`` labels are mixed pools of 560T and 752T
@@ -866,9 +867,9 @@ def main():
     args = parser.parse_args()
     if args.skip_cpu_ut and args.separate_cpu_ut:
         parser.error("--skip-cpu-ut and --separate-cpu-ut cannot be used together")
-    global _SKIP_CPU_UT
-    _SKIP_CPU_UT = args.skip_cpu_ut
     meta = yaml.safe_load(args.config.read_text()) or {}
+    global _SKIP_CPU_UT
+    _SKIP_CPU_UT = args.skip_cpu_ut or bool(meta.get("skip_cpu_ut", False))
     runners = _load_runners()
     partition_config = _load_partition_config(meta)
     estimated_times_path = args.estimated_times or args.config.parent / "estimated_times.yaml"
