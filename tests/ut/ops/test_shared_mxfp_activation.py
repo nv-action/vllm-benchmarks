@@ -92,6 +92,8 @@ class TestSharedMXFPActivation(unittest.TestCase):
             "logger": Mock(),
             "as_quantized_activation": lambda x, key: None,
             "kMxfp8Dynamic": object(),
+            "HardwareCapability": SimpleNamespace(FUSED_SWIGLU_TUNING_ARGS=object()),
+            "get_current_hardware_profile": lambda: SimpleNamespace(supports=lambda _: True),
         }
         self.load_ast(source, [paths, *constants, *methods])
         self.paths = self.namespace["SharedExpertMLPPath"]
@@ -229,6 +231,14 @@ class TestSharedMXFPActivation(unittest.TestCase):
                 self.assertEqual(
                     self.executor._can_fuse_w8a8_mxfp_activation(self.gate_up), quant is self.quant.W8A8MXFP
                 )
+
+    def test_hardware_without_swiglu_tuning_args_falls_back_for_non_situ(self):
+        self.executor.quant_type = self.quant.W8A8
+        self.namespace["get_current_hardware_profile"] = lambda: SimpleNamespace(supports=lambda _: False)
+        self.assertIs(self.executor._select_mlp_path(), self.paths.LINEAR_WRAPPER)
+        # SiTU uses dequant_situ_quant, not the GPT-OSS SwiGLU tuning arguments.
+        self.executor.situ_activation = object()
+        self.assertIs(self.executor._select_mlp_path(), self.paths.A8_INT_FUSED)
 
     def test_lora_selects_generic_wrapper_for_every_quantization(self):
         self.executor.lora_context = object()
