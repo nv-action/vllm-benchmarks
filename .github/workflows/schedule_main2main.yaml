@@ -60,7 +60,7 @@ jobs:
     env:
       FLOW_SHA: ${{ inputs.flow_sha }}
       # This is the complete reviewed Git tree, including the pending local changes.
-      FLOW_TREE: 9b6142f7f8b6ed3fb2c72dbf41174a5cf1300ca5
+      FLOW_TREE: 88d2efc6af50ffe5ffdc73643d9c26a0a8ad8f54
       PLUGIN_SHA: e09efc7b2b99a5199f7d7390d9d8f469297cfeaf
       MAIN_PIN: cd32c411e0366decdf6bfd28e821072977a9b4e2
       OLD_TAG: v0.35.0
