@@ -60,7 +60,7 @@ jobs:
     env:
       FLOW_SHA: ${{ inputs.flow_sha }}
       # This is the complete reviewed Git tree, including the pending local changes.
-      FLOW_TREE: 451dd8b7b97b416642d58bdc8999523479c28f06
+      FLOW_TREE: 9b6142f7f8b6ed3fb2c72dbf41174a5cf1300ca5
       PLUGIN_SHA: e09efc7b2b99a5199f7d7390d9d8f469297cfeaf
       MAIN_PIN: cd32c411e0366decdf6bfd28e821072977a9b4e2
       OLD_TAG: v0.35.0
@@ -404,6 +404,8 @@ jobs:
                          "could not read Username", "couldn't find remote ref", "unable to access",
                          "No space left on device", "Permission denied", "unable to create",
                          "cannot run", "not a git repository", "Manual approval required",
+                         "protected_pin", "protected_ci_or_pin", "protected_e2e_test", "protected_docs",
+                         "untracked_file", "staged_edit", "file_mode_change",
                          "Release source changed", "Release inventory changed", "Untracked or staged edits",
                          "adaptation or review failed", "opencode CLI probe failed")
               with os.fdopen(diagnostic_fd, "w") as out:
@@ -412,6 +414,7 @@ jobs:
                   for line in Path("kickoff.log").open(errors="replace"):
                       for marker in ("adapter unavailable", "context_limit", "API rejection",
                                      "failed to render blocked preview", "git] FAILED",
+                                     "REVERTED forbidden release", "release reconcile failed",
                                      "HTTP 401", "HTTP 403", "HTTP 429", "no-edit watchdog"):
                           if marker in line:
                               print(marker, file=out)
