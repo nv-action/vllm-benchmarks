@@ -60,7 +60,7 @@ jobs:
     env:
       FLOW_SHA: ${{ inputs.flow_sha }}
       # This is the complete reviewed Git tree, including the pending local changes.
-      FLOW_TREE: 61dc7f69bd969e7ae54d64a0b13ccdd12a6014bc
+      FLOW_TREE: 451dd8b7b97b416642d58bdc8999523479c28f06
       PLUGIN_SHA: e09efc7b2b99a5199f7d7390d9d8f469297cfeaf
       MAIN_PIN: cd32c411e0366decdf6bfd28e821072977a9b4e2
       OLD_TAG: v0.35.0
@@ -353,6 +353,9 @@ jobs:
               raise SystemExit("Wrong Flow installation")
           PY
           kickoff --help | grep -- --target-release
+          # Exercise native Linux symlinks before the model receives any input.
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q -p no:cacheprovider \
+            flow/main2main_flow/tests/test_release_only.py -k test_release_build_
 
       - name: Validate Tag upgrade without publishing
         env:
