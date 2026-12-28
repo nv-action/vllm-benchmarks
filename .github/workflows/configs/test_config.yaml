@@ -108,6 +108,18 @@ skip_tests:
   - tests/e2e/pull_request/one_card/lora/test_ilama_lora.py
   - tests/e2e/pull_request/one_card/lora/test_lora_with_spec_decode.py
   - tests/e2e/pull_request/one_card/lora/test_llama32_lora.py
+  # Temporarily skipped: these files already passed on A5 in the PR #517 full
+  # run (51750363689). Skipping them keeps the next validation run focused on
+  # the cases that have not run or failed yet; remove once validation is done.
+  - tests/e2e/pull_request/one_card/aclgraph/test_qsa_v_scale_reload_a5.py
+  - tests/e2e/pull_request/one_card/aclgraph/test_device_metadata.py
+  - tests/e2e/pull_request/one_card/aclgraph/test_qli_metadata_a5.py
+  - tests/e2e/pull_request/one_card/compile/test_graphex_norm_quant_fusion.py
+  - tests/e2e/pull_request/one_card/compile/test_norm_quant_fusion.py
+  - tests/e2e/pull_request/one_card/compile/test_aot_cache_restart.py
+  - tests/e2e/pull_request/four_card/test_engram_registration_performance.py
+  - tests/e2e/pull_request/four_card/test_data_parallel_tp2.py
+  - tests/e2e/pull_request/four_card/test_glm5_3_flash_hif8.py
 
 # === Accuracy Tests ===
 # The accuracy test files. All A3 partitions now target 560T labels directly,
