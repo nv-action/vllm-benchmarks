@@ -60,7 +60,7 @@ jobs:
     env:
       FLOW_SHA: ${{ inputs.flow_sha }}
       # This is the complete reviewed Git tree, including the pending local changes.
-      FLOW_TREE: 88d2efc6af50ffe5ffdc73643d9c26a0a8ad8f54
+      FLOW_TREE: 00be380c4cc02970996ede27f3b4a150e3e15a10
       PLUGIN_SHA: e09efc7b2b99a5199f7d7390d9d8f469297cfeaf
       MAIN_PIN: cd32c411e0366decdf6bfd28e821072977a9b4e2
       OLD_TAG: v0.35.0
@@ -412,9 +412,13 @@ jobs:
                   print("Flow diagnostic", file=out)
                   sys.stdout.flush()
                   for line in Path("kickoff.log").open(errors="replace"):
-                      for marker in ("adapter unavailable", "context_limit", "API rejection",
+                      for marker in ("opencode attempt", "pre_ci passed", "pre_ci failed",
+                                     "release reconcile failed", "critic passed", "critic found",
+                                     "critic still has issues", "zero-progress",
+                                     "final_quality_gate", "release smoke", "gate e2e",
+                                     "adapter unavailable", "context_limit", "API rejection",
                                      "failed to render blocked preview", "git] FAILED",
-                                     "REVERTED forbidden release", "release reconcile failed",
+                                     "REVERTED forbidden release",
                                      "HTTP 401", "HTTP 403", "HTTP 429", "no-edit watchdog"):
                           if marker in line:
                               print(marker, file=out)
