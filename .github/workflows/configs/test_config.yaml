@@ -108,6 +108,14 @@ skip_tests:
   - tests/e2e/pull_request/one_card/lora/test_ilama_lora.py
   - tests/e2e/pull_request/one_card/lora/test_lora_with_spec_decode.py
   - tests/e2e/pull_request/one_card/lora/test_llama32_lora.py
+  # Temporarily skipped on A5: the offline ModelConfig lookup fails because
+  # Qwen/Qwen3-0.6B, Qwen/Qwen3-Reranker-0.6B and Qwen/Qwen3-8B are not in
+  # the A5 ModelScope cache yet (they are listed only in models.a2/models.a3;
+  # sync is blocked by the unset MODEL_SYNC_PAT secret). Remove once these
+  # models are synced to A5 (see a5-failures-pr517.md).
+  - tests/e2e/pull_request/one_card/compile/test_graphex_qknorm_rope_fusion.py
+  - tests/e2e/pull_request/one_card/lora/test_qwen3_reranker_lora.py
+  - tests/e2e/pull_request/one_card/model_runner_v2/test_qwen3_8b_dflash.py
   # Temporarily skipped: these files already passed on A5 in the PR #517 full
   # run (51750363689). Skipping them keeps the next validation run focused on
   # the cases that have not run or failed yet; remove once validation is done.
@@ -171,6 +179,9 @@ skip_tests:
   - tests/e2e/pull_request/one_card/test_kv_pool_accuracy.py
   - tests/e2e/pull_request/one_card/test_linear_quantization.py
   - tests/e2e/pull_request/one_card/test_mla_prolog_head_padding.py
+  # Routed to a2-1 (the xlite runtime only supports Ascend A2/A3); skip it
+  # during the temporary A5-only validation so no a2-1 job is scheduled.
+  - tests/e2e/pull_request/one_card/test_xlite.py
   - tests/e2e/pull_request/two_card/_310p/test_dense_model_310p.py
   - tests/e2e/pull_request/two_card/_310p/test_moe_model_310p.py
   - tests/e2e/pull_request/two_card/_310p/test_vl_model_310p.py
@@ -372,6 +383,10 @@ runner_mapping:
   # Only the single-slot Triton LoRA test in this file is limited to A2/A3 and
   # skips itself on A5.
   tests/e2e/pull_request/one_card/lora/test_qwen3_multi_loras\.py$:
+    default: a2-1
+  # The xlite runtime currently supports Ascend A2/A3 only (the test is marked
+  # hardware="A2"), so keep this file on the a2-1 pool.
+  tests/e2e/pull_request/one_card/test_xlite\.py$:
     default: a2-1
   # Single-card tests run on A5. A test that needs another chip is pinned to
   # its own partition by a pattern above.
