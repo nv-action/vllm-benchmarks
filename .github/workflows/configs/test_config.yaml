@@ -101,6 +101,13 @@ skip_tests:
   - tests/e2e/pull_request/four_card/spec_decode/test_mtp_step3p5.py
   # Temporarily skip while A3 NPU startup timeouts are investigated in PR #23118.
   - tests/e2e/pull_request/one_card/test_sparse_kv_offload_lifecycle.py
+  # Temporarily skipped on A5: the models these lora tests need are listed in
+  # models.a5 but not yet synced to the A5 ModelScope cache because /ci
+  # download is blocked by the unset MODEL_SYNC_PAT secret. Remove these three
+  # entries once the models are downloaded (see a5-failures-pr517.md).
+  - tests/e2e/pull_request/one_card/lora/test_ilama_lora.py
+  - tests/e2e/pull_request/one_card/lora/test_lora_with_spec_decode.py
+  - tests/e2e/pull_request/one_card/lora/test_llama32_lora.py
 
 # === Accuracy Tests ===
 # The accuracy test files. All A3 partitions now target 560T labels directly,
