@@ -1,4 +1,5 @@
 import copy
+from collections import Counter
 
 import npugraph_ex as nge
 import numpy as np
@@ -15,6 +16,7 @@ from vllm_ascend.compilation.passes.qknorm_rope_fusion_pass import (
     QKNormRopeFusionPattern,
     QKNormRopeFusionPatternWithBias,
 )
+from vllm_ascend.device.hardware_profile import DeviceAdaptorFamily, get_current_hardware_profile
 from vllm_ascend.ops.triton.triton_utils import init_device_properties_triton
 
 MAX_POSITION_EMBEDDING = 262144
@@ -22,6 +24,19 @@ MAX_POSITION_EMBEDDING = 262144
 
 def find_op(gm, op_default):
     return any(node.op == "call_function" and node.target == op_default for node in gm.graph.nodes)
+
+
+def graph_op_summary(gm):
+    """Op names in the graph, most frequent first, for diagnosing a missed match."""
+    counts = Counter(str(node.target) for node in gm.graph.nodes if node.op == "call_function")
+    return ", ".join(f"{name} x{n}" for name, n in counts.most_common())
+
+
+def expected_fused_op():
+    """Return the fused op produced by DeviceOperator for the current hardware."""
+    if get_current_hardware_profile().device_adaptor_family == DeviceAdaptorFamily.FP8_OPTIMIZED:
+        return torch.ops.vllm.qkv_rmsnorm_rope_simt.default
+    return torch.ops.vllm.qkv_rmsnorm_rope.default
 
 
 def create_pattern_wrapper(assert_func):
@@ -146,7 +161,7 @@ class ModelQKNormRopeWithBias(nn.Module):
 
 def assert_qknorm_rope_fusion(after_gm, expect_fused=True, use_bias=False):
     check_rules = [
-        (torch.ops.vllm.qkv_rmsnorm_rope.default, expect_fused),
+        (expected_fused_op(), expect_fused),
         (torch.ops.npu.npu_rms_norm.default, not expect_fused),
         (torch.ops.vllm.npu_rotary_embedding.default, not expect_fused),
     ]
@@ -155,9 +170,9 @@ def assert_qknorm_rope_fusion(after_gm, expect_fused=True, use_bias=False):
     for torch_op, expect_exist in check_rules:
         found = find_op(after_gm, torch_op)
         if expect_exist:
-            assert found, f"Expected operator '{torch_op}' but not find"
+            assert found, f"Expected operator '{torch_op}' but not find. Graph holds: {graph_op_summary(after_gm)}"
         else:
-            assert not found, f"Not expected operator '{torch_op}' but find"
+            assert not found, f"Not expected operator '{torch_op}' but find. Graph holds: {graph_op_summary(after_gm)}"
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
@@ -220,9 +235,9 @@ def test_rmsnorm_quant_fusion(
             nge.npu_fx_compiler._optimize_fx = create_pattern_wrapper(
                 lambda gm: assert_qknorm_rope_fusion(gm, expect_fused=True, use_bias=use_bias)
             )
+            try:
+                compiled_model = torch.compile(model, backend="npugraph_ex", fullgraph=True, dynamic=True)
 
-            compiled_model = torch.compile(model, backend="npugraph_ex", fullgraph=True, dynamic=True)
-
-            compiled_model(qkv, cos_sin_cache, positions)
-
-            nge.npu_fx_compiler._optimize_fx = original_optimize
+                compiled_model(qkv, cos_sin_cache, positions)
+            finally:
+                nge.npu_fx_compiler._optimize_fx = original_optimize
