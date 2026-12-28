@@ -371,13 +371,66 @@ jobs:
           export PATH="$HOME/.opencode/bin:/opt/nodejs/bin:$PATH"
           # Public repository. Keep adapter output and patch contents off the Actions log.
           umask 077
-          kickoff \
+          python3 - \
             --vllm-path "$GITHUB_WORKSPACE/vllm-upstream" \
             --vllm-ascend-path "$GITHUB_WORKSPACE" \
-            --target-release "$TARGET_TAG" > kickoff.log 2>&1 || {
-              echo "::error::Tag upgrade failed. Inspect the validation stage in the next step."
-              exit 1
-            }
+            --target-release "$TARGET_TAG" <<'PY'
+          import os
+          import sys
+          import traceback
+          from pathlib import Path
+          diagnostic_fd = os.dup(1)
+          with open("kickoff.log", "w") as log:
+              os.dup2(log.fileno(), 1)
+              os.dup2(log.fileno(), 2)
+
+          # Keep exceptions, command arguments and model output private. Only
+          # emit fixed categories and line numbers in the reviewed Flow source.
+          try:
+              from main2main_flow.cli import kickoff
+              kickoff()
+          except BaseException as exc:
+              modules = ("flow.py", "detect_commits.py", "commit_ref.py", "release_review.py",
+                         "opencode_adapter.py", "utils.py", "plan_steps.py", "e2e_recurrence.py")
+              kinds = ("ValueError", "RuntimeError", "CalledProcessError", "TimeoutExpired",
+                       "FileNotFoundError", "PermissionError", "ImportError", "KeyError",
+                       "TypeError", "OSError", "SystemExit", "AttributeError", "AssertionError")
+              reasons = ("Unsafe plugin build output", "Missing ignored", "Tracked plugin changes",
+                         "Plugin build outputs must stay outside", "Cannot query upstream release tags",
+                         "Upstream tag missing", "Upstream reference changed", "dubious ownership",
+                         "could not read Username", "couldn't find remote ref", "unable to access",
+                         "No space left on device", "Permission denied", "unable to create",
+                         "cannot run", "not a git repository", "Manual approval required",
+                         "Release source changed", "Release inventory changed", "Untracked or staged edits",
+                         "adaptation or review failed", "opencode CLI probe failed")
+              with os.fdopen(diagnostic_fd, "w") as out:
+                  print("Flow diagnostic", file=out)
+                  sys.stdout.flush()
+                  for line in Path("kickoff.log").open(errors="replace"):
+                      for marker in ("adapter unavailable", "context_limit", "API rejection",
+                                     "failed to render blocked preview", "git] FAILED",
+                                     "HTTP 401", "HTTP 403", "HTTP 429", "no-edit watchdog"):
+                          if marker in line:
+                              print(marker, file=out)
+                  for _ in range(4):
+                      kind = type(exc).__name__
+                      print(kind if kind in kinds else "Other exception", file=out)
+                      for frame in traceback.extract_tb(exc.__traceback__):
+                          name = Path(frame.filename).name
+                          if name in modules:
+                              print(name, frame.lineno, file=out)
+                      detail = str(exc) + str(getattr(exc, "stderr", ""))
+                      for reason in reasons:
+                          if reason in detail:
+                              print(reason, file=out)
+                      if "Unsafe plugin build output" in detail:
+                          path = Path(sys.argv[sys.argv.index("--vllm-ascend-path")+1]) / str(exc).split(": ", 1)[-1]
+                          print("symlink" if path.is_symlink() else "other path conflict", file=out)
+                      exc = exc.__cause__ or exc.__context__
+                      if exc is None:
+                          break
+              raise
+          PY
 
       - name: Require complete validation evidence
         if: ${{ !cancelled() && steps.sources_ready.outcome == 'success' }}
