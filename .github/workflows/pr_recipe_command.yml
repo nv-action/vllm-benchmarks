@@ -17,18 +17,8 @@
 
 name: Handle /ci recipe Command
 
-# Lightweight, opt-in pre-merge Recipe smoke gate.
-#
-# The slash-command router dispatches `recipe-command` for `/ci recipe ...`
-# comments. Recipe Feature Owners decide freely whether to trigger it; there is
-# no automatic trigger and no prerequisite label.
-#
-# This handler validates the live comment/PR against the canonical
-# github.repository, persists a trusted request record in a bot-authored PR
-# state comment and marks the recipe-failure merge gate pending BEFORE dispatching the
-# fixed-image Recipe-Smoke workflow on main. A failed dispatch is recorded as a
-# blocking failure. The Recipe-Smoke workflow never executes PR-tree code or
-# receives unrelated repository secrets.
+# Opt-in /ci recipe gate: validate the live comment/PR, register the request,
+# mark recipe-failure pending, then dispatch the fixed-image Recipe-Smoke workflow.
 
 on:
   repository_dispatch:
@@ -82,12 +72,7 @@ jobs:
           ARGS: ${{ github.event.client_payload.slash_command.args.all }}
         run: |
           set -euo pipefail
-          eligible=false
-          level=CAUTION
-          reason=""
-          HEAD_SHA=""
-          ACTOR=""
-          PR_AUTHOR=""
+          eligible=false reason="" HEAD_SHA="" ACTOR="" PR_AUTHOR=""
 
           if [ -z "$CANONICAL_REPO" ] || [ "$CANONICAL_REPO" != "$PAYLOAD_REPO" ]; then
             reason="repository mismatch between dispatch payload and this workflow; refusing to act."
@@ -157,7 +142,6 @@ jobs:
           {
             echo "eligible=$eligible"
             echo "reason=$reason"
-            echo "level=$level"
             echo "pr_number=$PR_NUMBER"
             echo "head_sha=$HEAD_SHA"
             echo "actor=$ACTOR"
@@ -194,8 +178,7 @@ jobs:
             --pr-number "${{ steps.gate.outputs.pr_number }}" \
             --head-sha "${{ steps.gate.outputs.head_sha }}" \
             --request-id "${{ steps.gate.outputs.request_id }}" \
-            --comment-id "${{ steps.gate.outputs.comment_id }}" \
-            --actor "${{ steps.gate.outputs.actor }}"
+            --comment-id "${{ steps.gate.outputs.comment_id }}"
 
       - name: Dispatch Recipe-Smoke workflow
         id: dispatch
@@ -244,10 +227,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          python3 .github/workflows/scripts/recipe_smoke.py dispatch-failed \
+          python3 .github/workflows/scripts/recipe_smoke.py report \
             --pr-number "${{ steps.gate.outputs.pr_number }}" \
             --request-id "${{ steps.gate.outputs.request_id }}" \
             --comment-id "${{ steps.gate.outputs.comment_id }}" \
+            --result failure \
             --error "Recipe-Smoke workflow dispatch failed"
 
       - name: Post dispatch failure comment

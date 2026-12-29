@@ -17,21 +17,9 @@
 
 name: Recipe-Smoke
 
-# Lightweight pre-merge Recipe gate dispatched by /ci recipe.
-#
-# prepare: CPU-only validation of the registered request + PR preview render
-#          and runner selection (does not execute PR code or hold an NPU).
-# smoke:   fixed trusted nightly image on an NPU runner; runs the trusted main
-#          probe script (never PR-tree tests), starts one service and sends
-#          exactly one curl "你好" request; evidence is verified separately.
-# report:  updates the bot-authored request/result state comment, bound to
-#          request id + head SHA; stale/superseded/cancelled runs are skipped.
-# verdict: always-run assertion that prepare/smoke/report all succeeded; a
-#          missing config, skipped job or missing evidence cannot stay green.
-#
-# The Nightly Result Label bot watches this workflow's completion and
-# maintains the independent recipe-failure label (read live by ci-gate), using
-# the state comment's request/scope/head binding.
+# Dispatched by pr_recipe_command.yml: prepare validates the registered request
+# and preview; smoke runs the trusted fixed-image probe; report writes the bound
+# result comment and fails the run unless prepare and smoke succeeded.
 
 run-name: Recipe-Smoke (PR) ${{ inputs.pr_number }} sha=${{ inputs.head_sha }} req=${{ inputs.request_id }}
 
@@ -88,11 +76,9 @@ jobs:
       preview_digest: ${{ steps.resolve.outputs.preview_digest }}
       runner: ${{ steps.resolve.outputs.runner }}
       chip: ${{ steps.resolve.outputs.chip }}
-      soc_version: ${{ steps.resolve.outputs.soc_version }}
-      display_name: ${{ steps.resolve.outputs.display_name }}
       error: ${{ steps.resolve.outputs.error }}
     steps:
-      - name: Checkout trusted workflow scripts
+      - name: Checkout scripts
         uses: actions/checkout@v7
         with:
           sparse-checkout: |
@@ -116,9 +102,7 @@ jobs:
           COMMENT_ID: ${{ inputs.comment_id }}
           COMMAND_ARGS: ${{ inputs.command_args }}
         run: |
-          python3 .github/workflows/scripts/recipe_smoke.py resolve \
-            --output "$RUNNER_TEMP/recipe-smoke-spec.json" \
-            --github-output "$GITHUB_OUTPUT"
+          python3 .github/workflows/scripts/recipe_smoke.py resolve --github-output "$GITHUB_OUTPUT"
 
       - name: Fail when preview resolution failed
         if: steps.resolve.outcome != 'success'
@@ -135,7 +119,7 @@ jobs:
     container:
       image: swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend:nightly-ci-main-${{ needs.prepare.outputs.chip }}
     steps:
-      - name: Checkout trusted probe scripts
+      - name: Checkout probe scripts
         uses: actions/checkout@v7
         with:
           sparse-checkout: |
@@ -190,7 +174,7 @@ jobs:
       group: ci-gate-label-writes
       cancel-in-progress: false
     steps:
-      - name: Checkout trusted workflow scripts
+      - name: Checkout scripts
         uses: actions/checkout@v7
         with:
           sparse-checkout: |
@@ -256,19 +240,8 @@ jobs:
           fi
           python3 .github/workflows/scripts/recipe_smoke.py report "${ARGS[@]}"
 
-  verdict:
-    name: Assert Recipe smoke gate result
-    needs: [prepare, smoke, report]
-    if: always()
-    runs-on: linux-amd64-cpu-1-hk
-    timeout-minutes: 5
-    steps:
-      - name: Fail unless prepare, smoke and report all succeeded
+      - name: Fail unless prepare and smoke succeeded
+        if: ${{ needs.prepare.result != 'success' || needs.smoke.result != 'success' }}
         run: |
-          if [ "${{ needs.prepare.result }}" != "success" ] || \
-             [ "${{ needs.smoke.result }}" != "success" ] || \
-             [ "${{ needs.report.result }}" != "success" ]; then
-            echo "::error::Recipe-Smoke gate failed closed: prepare=${{ needs.prepare.result }} smoke=${{ needs.smoke.result }} report=${{ needs.report.result }}"
-            exit 1
-          fi
-          echo "Recipe-Smoke gate: prepare, smoke and report all succeeded."
+          echo "::error::Recipe-Smoke gate failed closed: prepare=${{ needs.prepare.result }} smoke=${{ needs.smoke.result }}"
+          exit 1

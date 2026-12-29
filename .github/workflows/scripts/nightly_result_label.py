@@ -647,8 +647,6 @@ def evaluate_recipe_state(
         matching.append(run)
     newest = max(matching, key=lambda item: (item.get("created_at") or "", item.get("id") or 0)) if matching else None
 
-    if request_state == "dispatch_failed":
-        return {"status": "completed", "conclusion": "failure"}
     if request_state == "failure":
         return {"status": "completed", "conclusion": "failure"}
     if request_state in ("queued", "prepared"):

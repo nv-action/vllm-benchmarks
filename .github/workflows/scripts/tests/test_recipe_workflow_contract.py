@@ -51,5 +51,5 @@ def test_recipe_smoke_uses_trusted_probe_and_verdict_jobs() -> None:
     text = _read("recipe_smoke.yaml")
     assert "recipe_smoke_probe.py" in text
     assert "Verify smoke evidence fails closed" in text
-    assert "Fail unless prepare, smoke and report all succeeded" in text
+    assert "Fail unless prepare and smoke succeeded" in text
     assert "test_single_node.py" not in text
