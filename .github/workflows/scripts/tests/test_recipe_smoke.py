@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import urllib.error
 from pathlib import Path
@@ -120,6 +121,7 @@ class FakeGitHub:
         self.next_comment_id = 500
         self.labels: set[str] = set()
         self.calls: list[tuple[str, str]] = []
+        self.nudged: list[int] = []
 
     def _ok(self, status: int, data: Any = None) -> tuple[int, Any]:
         return status, data
@@ -180,7 +182,7 @@ def fake_github(monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
     monkeypatch.setenv("GH_TOKEN", "tok")
     monkeypatch.setattr(rs, "_gh_request", fake.request)
     monkeypatch.setattr(rs, "_gh_json", fake.json)
-    monkeypatch.setattr(rs, "nudge_gate", lambda repo, token, pull: None)
+    monkeypatch.setattr(rs, "nudge_gate", lambda repo, token, pull: fake.nudged.append(int(pull["number"])))
     return fake
 
 
@@ -338,6 +340,37 @@ def test_select_recipe_selection_prefers_ascend_and_honors_overrides() -> None:
             rs.select_recipe_selection(_metadata(), "Qwen/Qwen3.8-27B", hardware, variant)
 
 
+def test_select_recipe_selection_supports_old_schema_variants() -> None:
+    metadata = {
+        "hf_id": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+        "meta": {
+            "hardware": {"ascend_910c": "verified"},
+            "default_hardware": "ascend_910c",
+        },
+        "recommended_command": {"hardware": "ascend_910c", "variant": "default"},
+        "variants": {
+            "bf16_generic": {"supported_hardware": ["h100", "h200"]},
+            "default": {
+                "supported_hardware": ["ascend_910c"],
+                "hardware_overrides": {"ascend_910c": {"docker_image": "img"}},
+            },
+            "bf16": {
+                "supported_hardware": ["ascend_910c"],
+                "hardware_overrides": {"ascend_910c": {"docker_image": "img"}},
+            },
+        },
+    }
+    hf_id = "Qwen/Qwen3-Coder-30B-A3B-Instruct"
+    assert rs.select_recipe_selection(metadata, hf_id, None, None) == ("ascend_910c", "default")
+    assert rs.select_recipe_selection(metadata, hf_id, "ascend_910c", "bf16") == ("ascend_910c", "bf16")
+    with pytest.raises(rs.RecipeSmokeError, match="not offered"):
+        rs.select_recipe_selection(metadata, hf_id, "ascend_910c", "bf16_generic")
+    with pytest.raises(rs.RecipeSmokeError, match="does not declare hardware"):
+        rs.select_recipe_selection(metadata, hf_id, "ascend_910b", None)
+    with pytest.raises(rs.RecipeSmokeError, match="only supports Ascend"):
+        rs.select_recipe_selection(metadata, hf_id, "h100", None)
+
+
 def test_validate_render_and_probe_spec_keep_raw_env_for_npu_expansion() -> None:
     render = _render()
     spec = rs.build_probe_spec(
@@ -384,6 +417,8 @@ def test_validate_render_and_probe_spec_keep_raw_env_for_npu_expansion() -> None
             {"argv": ["vllm", "serve", "model", "--tensor-parallel-size", "2", "--tensor-parallel-size=4"]},
             "conflicting values",
         ),
+        ({"argv": ["vllm", "serve"]}, "Malformed Recipe render launch"),
+        ({"argv": ["vllm", "serve", "model", "--tensor-parallel-size"]}, "requires a value"),
     ],
 )
 def test_validate_render_rejects_non_smoke_or_ambiguous_shapes(overrides: dict[str, Any], needle: str) -> None:
@@ -399,6 +434,31 @@ def test_runner_for_uses_known_pools_and_rejects_overflow() -> None:
     assert rs.runner_for("ascend_950pr_8x", 8)[0] == "linux-aarch64-a5-8"
     with pytest.raises(rs.RecipeSmokeError, match="exceeds the largest"):
         rs.runner_for("ascend_910b", 16)
+
+
+def test_launch_flags_support_underscores_and_visible_devices_validation() -> None:
+    assert rs.required_device_count(["vllm", "serve", "M", "--tensor_parallel_size", "4"]) == 4
+    assert rs.required_device_count(["vllm", "serve", "M", "--tensor-parallel-size=2"]) == 2
+    with pytest.raises(rs.RecipeSmokeError, match="requires a value"):
+        rs.required_device_count(["vllm", "serve", "M", "--tensor-parallel-size"])
+    render = _render(env={"ASCEND_RT_VISIBLE_DEVICES": "0,1", "HCCL_BUFFSIZE": "512"})
+    with pytest.raises(rs.RecipeSmokeError, match="exposes 2"):
+        rs.build_probe_spec(
+            repo="o/r",
+            pr_number=42,
+            head_sha=HEAD,
+            request_id="comment-7",
+            comment_id=7,
+            preview_url=rs.default_preview_url("vllm-ascend", 42),
+            preview_pr=42,
+            source="vllm-ascend",
+            preview_commit=HEAD,
+            digest="d" * 64,
+            hf_id="Qwen/Qwen3.8-27B",
+            hardware="ascend_910b",
+            variant="ascend_w8a8",
+            render=render,
+        )
 
 
 def test_extract_preview_commit_and_redirect_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -417,6 +477,46 @@ def test_extract_preview_commit_and_redirect_refusal(monkeypatch: pytest.MonkeyP
         rs.fetch_json(
             "https://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app/Qwen/Qwen3.8-27B.json"
         )
+
+
+def test_preview_url_rejects_invalid_ports_and_fetch_checks_final_url_and_http_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = "https://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app"
+    for bad in (base + ":abc", base + ":99999"):
+        with pytest.raises(rs.RecipeSmokeError, match="malformed"):
+            rs.validate_preview_url(bad, "vllm-ascend")
+
+    class ChangedUrlOpener:
+        def open(self, request, timeout=None):
+            class Response:
+                status = 200
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def geturl(self):
+                    return "https://recipes.vllm.ai/Qwen/Qwen3.8-27B.json"
+
+                def read(self, size=-1):
+                    return b"{}"
+
+            return Response()
+
+    monkeypatch.setattr(rs.urllib.request, "build_opener", lambda *a, **k: ChangedUrlOpener())
+    with pytest.raises(rs.RecipeSmokeError, match="changed URL"):
+        rs.fetch_json(base + "/Qwen/Qwen3.8-27B.json")
+
+    class ProtocolErrorOpener:
+        def open(self, request, timeout=None):
+            raise http.client.IncompleteRead(b"partial")
+
+    monkeypatch.setattr(rs.urllib.request, "build_opener", lambda *a, **k: ProtocolErrorOpener())
+    with pytest.raises(rs.RecipeSmokeError, match="Could not fetch Recipe preview"):
+        rs.fetch_json(base + "/Qwen/Qwen3.8-27B.json")
 
 
 def test_register_resolve_and_state_binding_end_to_end(
@@ -446,6 +546,7 @@ def test_register_resolve_and_state_binding_end_to_end(
     assert meta["request"]["head_sha"] == HEAD
     assert meta["request"]["state"] == "queued"
     assert "nightly-failure" in fake_github.labels
+    assert fake_github.nudged == [42]
 
     fetched: list[str] = []
 
@@ -634,6 +735,33 @@ def test_resolve_rejects_unregistered_manual_dispatch(fake_github: FakeGitHub, m
     assert rs.main(["resolve"]) == 1
 
 
+def test_resolve_generic_exception_records_error_output(
+    fake_github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rs.main(
+        [
+            "register",
+            "--pr-number",
+            "42",
+            "--head-sha",
+            HEAD,
+            "--request-id",
+            "comment-7",
+            "--comment-id",
+            "7",
+        ]
+    )
+    _resolve_env(monkeypatch)
+    monkeypatch.setattr(
+        rs,
+        "fetch_json",
+        lambda url, timeout=20: (_ for _ in ()).throw(ValueError("malformed preview value")),
+    )
+    output_path = tmp_path / "github-output.txt"
+    assert rs.main(["resolve", "--github-output", str(output_path)]) == 1
+    assert "error=malformed preview value" in output_path.read_text(encoding="utf-8")
+
+
 def test_report_failure_success_scope_and_stale_rules(fake_github: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
     _write_state(fake_github, _state_meta())
     common = [
@@ -811,3 +939,4 @@ def test_dispatch_failed_records_blocking_state(fake_github: FakeGitHub) -> None
     assert meta["request"]["state"] == "dispatch_failed"
     assert meta["scopes"]["_preflight"]["status"] == "failure"
     assert "nightly-failure" in fake_github.comments[0]["body"]
+    assert fake_github.nudged == [42, 42]

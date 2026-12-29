@@ -62,6 +62,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pull-requests: write
   issues: write
 
@@ -200,6 +201,13 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Download smoke evidence artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: recipe-smoke-evidence-${{ inputs.request_id }}
+          path: /tmp/recipe-smoke-report-artifact
+
       - name: Update PR request/result state comment
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -222,6 +230,9 @@ jobs:
           PREPARE_ERROR: ${{ needs.prepare.outputs.error }}
         run: |
           ERROR="${PREPARE_ERROR}"
+          if [ -z "$ERROR" ] && [ -f /tmp/recipe-smoke-report-artifact/evidence.json ]; then
+            ERROR=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("error", ""))' /tmp/recipe-smoke-report-artifact/evidence.json 2>/dev/null || true)
+          fi
           if [ -z "$ERROR" ] && [ "$RESULT" = "failure" ]; then
             ERROR="Recipe-Smoke smoke/evidence verification failed; see workflow logs"
           fi

@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -180,7 +181,11 @@ def default_preview_url(source: str, preview_pr: int) -> str:
 
 def validate_preview_url(url: str, source: str) -> tuple[str, int]:
     """Accept only this repository's Recipes preview host; reject production."""
-    parsed = urllib.parse.urlsplit(url.strip())
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+        port = parsed.port
+    except ValueError as error:
+        raise RecipeSmokeError(f"--preview-url is malformed ({error}); expected an https preview origin.") from None
     if (
         parsed.scheme != "https"
         or parsed.path not in ("", "/")
@@ -188,7 +193,7 @@ def validate_preview_url(url: str, source: str) -> tuple[str, int]:
         or parsed.fragment
         or parsed.username
         or parsed.password
-        or parsed.port is not None
+        or port is not None
     ):
         raise RecipeSmokeError(
             "--preview-url must be an https origin without path, query or fragment, "
@@ -355,6 +360,11 @@ def fetch_json(url: str, timeout: int = RENDER_TIMEOUT_SECONDS) -> dict[str, Any
         with opener.open(request, timeout=timeout) as response:
             if response.status != 200:
                 raise RecipeSmokeError(f"Recipe preview returned HTTP {response.status} for {url}.")
+            final_url = response.geturl()
+            if final_url != url:
+                raise RecipeSmokeError(
+                    f"Recipe preview changed URL from {url} to {final_url}; redirects or origin changes are refused."
+                )
             raw = response.read(MAX_JSON_BYTES + 1)
     except urllib.error.HTTPError as error:
         if 300 <= error.code < 400:
@@ -366,7 +376,7 @@ def fetch_json(url: str, timeout: int = RENDER_TIMEOUT_SECONDS) -> dict[str, Any
             "The preview deployment may not be ready for this PR commit; wait for the "
             "Recipes Preview workflow and re-comment /ci recipe."
         ) from None
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
         raise RecipeSmokeError(f"Could not fetch Recipe preview {url}: {error}") from None
     if len(raw) > MAX_JSON_BYTES:
         raise RecipeSmokeError(f"Recipe preview response from {url} is too large.")
@@ -390,6 +400,79 @@ def render_url(preview_base: str, hf_id: str, hardware: str, variant: str) -> st
     )
 
 
+def _recipe_variant_catalog(
+    metadata: dict[str, Any], meta: dict[str, Any]
+) -> tuple[dict[str, list[str]], dict[str, str], dict[str, Any]]:
+    """Return hardware -> variants / defaults / hardware status for both schemas.
+
+    Newer metadata carries ``meta.supported_variants`` and
+    ``meta.default_variant``. Older metadata only lists variants at the top
+    level (``variants.<name>.supported_hardware`` / ``hardware_overrides``),
+    so derive the equivalent catalog from those fields when the meta maps are
+    absent. ``meta.default_hardware`` and ``recommended_command`` provide the
+    preferred hardware/variant when present.
+    """
+    raw_hardware = meta.get("hardware")
+    hardware_status: dict[str, Any] = dict(raw_hardware) if isinstance(raw_hardware, dict) else {}
+    raw_supported = meta.get("supported_variants")
+    supported: dict[str, list[str]] = {}
+    if isinstance(raw_supported, dict):
+        for hardware, names in raw_supported.items():
+            if isinstance(hardware, str) and isinstance(names, list):
+                cleaned = [name for name in names if isinstance(name, str) and IDENTIFIER_RE.fullmatch(name)]
+                if cleaned:
+                    supported[hardware] = cleaned
+    defaults: dict[str, str] = {}
+    raw_defaults = meta.get("default_variant")
+    if isinstance(raw_defaults, dict):
+        for hardware, variant in raw_defaults.items():
+            if isinstance(hardware, str) and isinstance(variant, str) and IDENTIFIER_RE.fullmatch(variant):
+                defaults[hardware] = variant
+
+    derived: dict[str, list[str]] = {}
+    variants = metadata.get("variants")
+    if isinstance(variants, dict):
+        for variant_name, spec in variants.items():
+            if not isinstance(variant_name, str) or not IDENTIFIER_RE.fullmatch(variant_name):
+                continue
+            if not isinstance(spec, dict):
+                continue
+            hardware_names: list[str] = []
+            supported_hardware = spec.get("supported_hardware")
+            if isinstance(supported_hardware, list):
+                hardware_names.extend(item for item in supported_hardware if isinstance(item, str))
+            hardware_overrides = spec.get("hardware_overrides")
+            if isinstance(hardware_overrides, dict):
+                hardware_names.extend(item for item in hardware_overrides if isinstance(item, str))
+            for hardware in dict.fromkeys(hardware_names):
+                derived.setdefault(hardware, []).append(variant_name)
+    for hardware, names in derived.items():
+        if supported.get(hardware):
+            continue
+        ordered: list[str] = []
+        if "default" in names:
+            ordered.append("default")
+        for name in names:
+            if name not in ordered:
+                ordered.append(name)
+        supported[hardware] = ordered
+
+    recommended = metadata.get("recommended_command")
+    recommended_hw = recommended.get("hardware") if isinstance(recommended, dict) else None
+    recommended_variant = recommended.get("variant") if isinstance(recommended, dict) else None
+    for hardware, names in supported.items():
+        if hardware in defaults:
+            continue
+        if recommended_hw == hardware and isinstance(recommended_variant, str) and recommended_variant in names:
+            defaults[hardware] = recommended_variant
+        elif "default" in names:
+            defaults[hardware] = "default"
+        elif names:
+            defaults[hardware] = names[0]
+        hardware_status.setdefault(hardware, "supported")
+    return supported, defaults, hardware_status
+
+
 def select_recipe_selection(
     metadata: dict[str, Any],
     hf_id: str,
@@ -401,15 +484,9 @@ def select_recipe_selection(
     meta = metadata.get("meta")
     if not isinstance(meta, dict):
         raise RecipeSmokeError("Recipe preview metadata is missing the 'meta' object.")
-    hardware_status = meta.get("hardware")
-    if not isinstance(hardware_status, dict) or not hardware_status:
+    supported_variants, default_variants, hardware_status = _recipe_variant_catalog(metadata, meta)
+    if not hardware_status:
         raise RecipeSmokeError("Recipe preview metadata is missing 'meta.hardware'.")
-    supported_variants = meta.get("supported_variants")
-    if not isinstance(supported_variants, dict):
-        supported_variants = {}
-    default_variants = meta.get("default_variant")
-    if not isinstance(default_variants, dict):
-        default_variants = {}
 
     def has_variants(hardware: str) -> bool:
         return bool(supported_variants.get(hardware)) or hardware in default_variants
@@ -418,6 +495,8 @@ def select_recipe_selection(
         hw for hw in HARDWARE_PREFERENCE if hardware_status.get(hw) in ("verified", "supported") and has_variants(hw)
     ]
     if requested_hardware:
+        if not requested_hardware.startswith("ascend_"):
+            raise RecipeSmokeError(f"/ci recipe only supports Ascend hardware, got {requested_hardware!r}.")
         status = hardware_status.get(requested_hardware)
         if status is None:
             ascends = sorted(hw for hw in hardware_status if hw.startswith("ascend_"))
@@ -441,7 +520,8 @@ def select_recipe_selection(
                 "Recipe preview declares no supported Ascend hardware with variants; "
                 f"available Ascend entries: {', '.join(ascends) or 'none'}."
             )
-        hardware = available[0]
+        preferred = meta.get("default_hardware")
+        hardware = preferred if preferred in available else available[0]
     if not IDENTIFIER_RE.fullmatch(hardware):
         raise RecipeSmokeError(f"Preview selected an invalid hardware identifier: {hardware!r}")
 
@@ -466,13 +546,24 @@ def select_recipe_selection(
 
 
 def launch_flag_int(argv: list[str], flags: tuple[str, ...], default: int = 1) -> int:
+    normalized_flags = {flag.replace("_", "-") for flag in flags}
     values: list[str] = []
-    for index, arg in enumerate(argv):
-        for flag in flags:
-            if arg == flag and index + 1 < len(argv) and not argv[index + 1].startswith("--"):
-                values.append(argv[index + 1])
-            elif arg.startswith(f"{flag}="):
-                values.append(arg.split("=", 1)[1])
+    index = 0
+    while index < len(argv):
+        token = argv[index].replace("_", "-") if argv[index].startswith("--") else argv[index]
+        flag_part, equals, inline = token.partition("=")
+        if flag_part in normalized_flags:
+            if equals:
+                value = inline
+            else:
+                if index + 1 >= len(argv) or argv[index + 1].startswith("--"):
+                    raise RecipeSmokeError(f"Recipe flag {flag_part} requires a value.")
+                index += 1
+                value = argv[index]
+            if not value:
+                raise RecipeSmokeError(f"Recipe flag {flag_part} requires a non-empty value.")
+            values.append(value)
+        index += 1
     if not values:
         return default
     if len(set(values)) != 1:
@@ -498,8 +589,9 @@ REMOTE_TOPOLOGY_FLAGS = (
 
 def required_device_count(argv: list[str]) -> int:
     for arg in argv:
+        normalized = arg.replace("_", "-") if arg.startswith("--") else arg
         for flag in REMOTE_TOPOLOGY_FLAGS:
-            if arg == flag or arg.startswith(f"{flag}="):
+            if normalized == flag or normalized.startswith(f"{flag}="):
                 raise RecipeSmokeError(f"/ci recipe single-node smoke rejects remote topology flag {flag}.")
     has_dp_size = any(arg == "--data-parallel-size" or arg.startswith("--data-parallel-size=") for arg in argv)
     has_dp_local = any(
@@ -563,8 +655,8 @@ def validate_render(render: dict[str, Any], hf_id: str, hardware: str, variant: 
         )
     try:
         argv, env = recipe_common.serve_launch(render)
-    except ValueError as error:
-        raise RecipeSmokeError(str(error)) from None
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise RecipeSmokeError(f"Malformed Recipe render launch: {error}") from None
     if len(argv) > MAX_ARGV_ARGS:
         raise RecipeSmokeError(f"Recipe launch has too many arguments ({len(argv)} > {MAX_ARGV_ARGS}).")
     for arg in argv:
@@ -660,6 +752,13 @@ def build_probe_spec(
 ) -> dict[str, Any]:
     argv = validate_render(render, hf_id, hardware, variant)
     required_npus = required_device_count(argv)
+    visible = (render.get("env") or {}).get("ASCEND_RT_VISIBLE_DEVICES")
+    if isinstance(visible, str) and re.fullmatch(r"\d+(,\d+)*", visible.strip()):
+        visible_count = len(visible.split(","))
+        if visible_count < required_npus:
+            raise RecipeSmokeError(
+                f"Recipe launch needs {required_npus} NPUs but ASCEND_RT_VISIBLE_DEVICES exposes {visible_count}."
+            )
     runner, chip, soc_version = runner_for(hardware, required_npus)
     return {
         "repo": repo,
@@ -1324,13 +1423,20 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args))
     except RecipeSmokeError as error:
         print(f"::error::{error}", file=sys.stderr)
-        if getattr(args, "github_output", None):
-            with open(args.github_output, "a", encoding="utf-8") as handle:
-                handle.write(f"error={str(error).replace(chr(10), ' ')[:500]}\n")
+        _write_error_output(args, str(error))
         return 1
-    except (OSError, KeyError, ValueError, json.JSONDecodeError) as error:
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, json.JSONDecodeError) as error:
         print(f"::error::{error}", file=sys.stderr)
+        _write_error_output(args, str(error))
         return 1
+
+
+def _write_error_output(args: argparse.Namespace, message: str) -> None:
+    output_path = getattr(args, "github_output", None)
+    if not output_path:
+        return
+    with open(output_path, "a", encoding="utf-8") as handle:
+        handle.write(f"error={message.replace(chr(10), ' ')[:500]}\n")
 
 
 if __name__ == "__main__":

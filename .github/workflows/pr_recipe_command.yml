@@ -103,9 +103,11 @@ jobs:
               LIVE_ACTOR=$(jq -r '.user.login // ""' <<< "$COMMENT_JSON")
               LIVE_TYPE=$(jq -r '.user.type // ""' <<< "$COMMENT_JSON")
               LIVE_BODY=$(jq -r '.body // ""' <<< "$COMMENT_JSON")
+              LIVE_ACTOR_LC=$(printf '%s' "$LIVE_ACTOR" | tr '[:upper:]' '[:lower:]')
+              PAYLOAD_ACTOR_LC=$(printf '%s' "$PAYLOAD_ACTOR" | tr '[:upper:]' '[:lower:]')
               FIRST_LINE=$(printf '%s\n' "$LIVE_BODY" | awk 'NF {print; exit}')
               read -r -a FIRST_WORDS <<< "$FIRST_LINE"
-              if [ "$LIVE_ACTOR" != "$PAYLOAD_ACTOR" ] || [ "$LIVE_TYPE" != "User" ]; then
+              if [ "$LIVE_ACTOR_LC" != "$PAYLOAD_ACTOR_LC" ] || [ "$LIVE_TYPE" != "User" ]; then
                 reason="live comment author does not match the dispatch payload or is not a user."
               elif [ "${FIRST_WORDS[0]:-}" != "/ci" ] || [ "$(echo "${FIRST_WORDS[1]:-}" | tr '[:upper:]' '[:lower:]')" != "recipe" ]; then
                 reason="the triggering comment is not a \`/ci recipe\` command."
@@ -119,6 +121,7 @@ jobs:
                   BASE_REF=$(jq -r '.base.ref // ""' <<< "$PR_JSON")
                   HEAD_SHA=$(jq -r '.head.sha // ""' <<< "$PR_JSON")
                   PR_AUTHOR=$(jq -r '.user.login // ""' <<< "$PR_JSON")
+                  PR_AUTHOR_LC=$(printf '%s' "$PR_AUTHOR" | tr '[:upper:]' '[:lower:]')
                   if [ "$PR_STATE" != "open" ]; then
                     reason="pull request #$PR_NUMBER is not open (state: $PR_STATE)."
                   elif [ "$BASE_REF" != "main" ]; then
@@ -129,12 +132,14 @@ jobs:
                     reason="/ci recipe arguments are too long (max 512 characters)."
                   else
                     AUTHORIZED=false
-                    if [ "$ACTOR" = "$PR_AUTHOR" ]; then
+                    if [ "$LIVE_ACTOR_LC" = "$PR_AUTHOR_LC" ]; then
                       AUTHORIZED=true
                     else
-                      ROLE_NAME=$(gh api "repos/$CANONICAL_REPO/collaborators/$ACTOR/permission" --jq '.role_name' 2>/dev/null || true)
-                      case "$ROLE_NAME" in
-                        triage|write|maintain|admin) AUTHORIZED=true ;;
+                      PERM_JSON=$(gh api "repos/$CANONICAL_REPO/collaborators/$LIVE_ACTOR/permission" 2>/dev/null || true)
+                      ROLE_NAME=$(jq -r '.role_name // empty' <<< "$PERM_JSON" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+                      LEGACY_PERM=$(jq -r '.permission // empty' <<< "$PERM_JSON" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+                      case "$ROLE_NAME:$LEGACY_PERM" in
+                        triage:*|write:*|maintain:*|admin:*|*:write|*:admin) AUTHORIZED=true ;;
                       esac
                     fi
                     if [ "$AUTHORIZED" = "true" ]; then
