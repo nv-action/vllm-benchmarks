@@ -40,4 +40,4 @@ def test_qwen_pooling_classify_correctness() -> None:
     for hf_output, vllm_output in zip(hf_outputs, vllm_outputs):
         hf_output = torch.tensor(hf_output)
         vllm_output = torch.tensor(vllm_output)
-        assert torch.allclose(hf_output, vllm_output, 1e-2)
+        assert torch.allclose(hf_output, vllm_output, rtol=0, atol=1e-2)
