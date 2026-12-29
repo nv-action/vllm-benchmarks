@@ -33,7 +33,7 @@ weakened to ``Any source``). Aggregates live state on the PR head SHA:
   checkout the caller prepared);
 - the revert CI waiver (revert_waiver.py building blocks, verified live -
   the /ci skip handler is UX only);
-- the ``nightly-failure`` label (read live, fails open like the old gate).
+- the ``nightly-failure`` label (read live, fails closed on read errors).
 
 Verdict rules, pinned by ``tests/test_ci_gate_status.py``: the nightly
 label blocks everything including a verified waiver; a verified waiver
@@ -49,7 +49,7 @@ status exists on the SHA, or the PR carries ``skip_ci`` (a /ci skip
 evaluation must produce the gate a revert merges against). PRs on the
 frozen release-branch flow are left alone. Status/artifact reads fail
 CLOSED (a red gate re-evaluates on the next trigger); the nightly label
-read fails open.
+read fails closed.
 
 Runs from:
 - ``bot_ci_gate_status.yaml`` (the single serialized writer of ``ci-gate``,
@@ -88,7 +88,7 @@ from pathlib import Path
 
 import pr_ci_prepare
 import revert_waiver
-from ci_gate import NIGHTLY_FAILURE_REASON
+from ci_gate import NIGHTLY_FAILURE_REASON, NIGHTLY_LABEL_READ_FAILED_REASON
 from refresh_ci_gate import resolve_review_pull
 
 API_ROOT = "https://api.github.com"
@@ -224,8 +224,9 @@ def build_verdict(gate: GateInput) -> GateVerdict:
     reasons: list[str] = []
     if gate.nightly_failure:
         reasons.append(NIGHTLY_FAILURE_REASON)
-    # A failed nightly-label read does not block the gate: it fails open like
-    # the old in-run check (ci_gate.py), and render_report surfaces it.
+    if gate.nightly_check_failed:
+        # Fail closed: an unverifiable label must not let the gate go green.
+        reasons.append(NIGHTLY_LABEL_READ_FAILED_REASON)
 
     if "skip_ci" in gate.labels and not gate.waiver_verified and gate.waiver_ineligible_reason:
         reasons.append(
@@ -237,7 +238,7 @@ def build_verdict(gate: GateInput) -> GateVerdict:
     # A verified waiver skips the suites entirely (the old gate exited
     # green before judging them); an ineligible one must not hide the
     # missing-suite reasons behind the waiver line either.
-    if not gate.waiver_verified or gate.nightly_failure:
+    if not gate.waiver_verified or gate.nightly_failure or gate.nightly_check_failed:
         for context in required:
             suite = gate.suites.get(context) or SuiteInput()
             if suite.state == "pending":
@@ -253,7 +254,7 @@ def build_verdict(gate: GateInput) -> GateVerdict:
     if not gate.waiver_verified and not gate.codeowners_ok and basic_green:
         reasons.extend(gate.codeowners_reasons)
 
-    if gate.waiver_verified and not gate.nightly_failure:
+    if gate.waiver_verified and not reasons:
         state = "success"
         description = "waived: verified revert CI waiver"
     elif reasons:
@@ -872,7 +873,7 @@ def render_report(
     if gate.nightly_failure:
         rows.append("| nightly-failure label | set |")
     if gate.nightly_check_failed:
-        rows.append("| nightly-failure label | read failed (gate failed open) |")
+        rows.append("| nightly-failure label | read failed (gate failed closed) |")
     lines.extend(rows)
     lines.append(">")
     if verdict.reasons:

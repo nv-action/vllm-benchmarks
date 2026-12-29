@@ -18,17 +18,20 @@ from __future__ import annotations
 
 import base64
 import json
+import urllib.error
 from pathlib import Path
 from typing import Any
 
 import pytest
 import recipe_smoke as rs
-import yaml
+
+HEAD = "abcdef1234567890abcdef1234567890abcdef12"
+OLD_HEAD = "1111111111111111111111111111111111111111"
 
 
-def _metadata() -> dict[str, Any]:
+def _metadata(hf_id: str = "Qwen/Qwen3.8-27B") -> dict[str, Any]:
     return {
-        "hf_id": "Qwen/Qwen3.8-27B",
+        "hf_id": hf_id,
         "meta": {
             "hardware": {
                 "h200": "verified",
@@ -49,9 +52,9 @@ def _metadata() -> dict[str, Any]:
     }
 
 
-def _render(**overrides: Any) -> dict[str, Any]:
+def _render(hf_id: str = "Qwen/Qwen3.8-27B", **overrides: Any) -> dict[str, Any]:
     render: dict[str, Any] = {
-        "hf_id": "Qwen/Qwen3.8-27B",
+        "hf_id": hf_id,
         "hardware": "ascend_910b",
         "variant": "ascend_w8a8",
         "deploy_type": "single_node",
@@ -61,6 +64,14 @@ def _render(**overrides: Any) -> dict[str, Any]:
             "variant": "ascend_w8a8",
             "adjusted": [],
             "pd": None,
+        },
+        "source": {
+            "overlays": [
+                {
+                    "source": "vllm-ascend",
+                    "sha": HEAD,
+                }
+            ]
         },
         "argv": [
             "vllm",
@@ -80,28 +91,165 @@ def _render(**overrides: Any) -> dict[str, Any]:
         "env": {
             "HCCL_BUFFSIZE": "512",
             "OMP_PROC_BIND": "false",
+            "LD_LIBRARY_PATH": "/opt/custom:$LD_LIBRARY_PATH",
         },
     }
     render.update(overrides)
     return render
 
 
-def test_parse_command_args_supports_equals_and_space_forms() -> None:
+class FakeGitHub:
+    """Small in-memory GitHub API double for the state comment and request flow."""
+
+    def __init__(self, *, pr_number: int = 42, head_sha: str = HEAD, files: list[dict[str, Any]] | None = None):
+        self.pr_number = pr_number
+        self.pull = {
+            "number": pr_number,
+            "state": "open",
+            "created_at": "2026-01-01T00:00:00Z",
+            "base": {"ref": "main"},
+            "head": {"sha": head_sha},
+            "user": {"login": "alice"},
+        }
+        self.files = (
+            files
+            if files is not None
+            else [{"status": "modified", "filename": "recipes/overlays/Qwen/Qwen3.8-27B.yaml"}]
+        )
+        self.comments: list[dict[str, Any]] = []
+        self.next_comment_id = 500
+        self.labels: set[str] = set()
+        self.calls: list[tuple[str, str]] = []
+
+    def _ok(self, status: int, data: Any = None) -> tuple[int, Any]:
+        return status, data
+
+    def request(self, method: str, path: str, token: str, payload: dict[str, Any] | None = None) -> tuple[int, Any]:
+        self.calls.append((method, path))
+        base = "/repos/o/r"
+        if method == "GET" and path == f"{base}/pulls/{self.pr_number}":
+            return self._ok(200, self.pull)
+        if method == "GET" and path.startswith(f"{base}/pulls/{self.pr_number}/files"):
+            return self._ok(200, self.files)
+        if method == "GET" and path.startswith(f"{base}/issues/{self.pr_number}/comments"):
+            return self._ok(200, list(self.comments))
+        if method == "POST" and path == f"{base}/issues/{self.pr_number}/comments":
+            comment = {
+                "id": self.next_comment_id,
+                "body": payload["body"],
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+            }
+            self.next_comment_id += 1
+            self.comments.append(comment)
+            return self._ok(201, comment)
+        if method == "PATCH" and path.startswith(f"{base}/issues/comments/"):
+            comment_id = int(path.rsplit("/", 1)[1])
+            for comment in self.comments:
+                if comment["id"] == comment_id:
+                    comment["body"] = payload["body"]
+                    return self._ok(200, comment)
+            return self._ok(404, None)
+        if method == "GET" and path.startswith(f"{base}/labels/"):
+            name = path.rsplit("/", 1)[1]
+            return self._ok(200 if name in self.labels else 404, {"name": name} if name in self.labels else None)
+        if method == "POST" and path == f"{base}/labels":
+            self.labels.add(payload["name"])
+            return self._ok(201, payload)
+        if method == "POST" and path == f"{base}/issues/{self.pr_number}/labels":
+            self.labels.update(payload["labels"])
+            return self._ok(200, [])
+        raise AssertionError(f"unexpected GitHub call {method} {path}")
+
+    def json(self, method: str, path: str, token: str, payload: dict[str, Any] | None = None) -> Any:
+        status, data = self.request(method, path, token, payload)
+        if status >= 300:
+            raise rs.RecipeSmokeError(f"GitHub API {method} {path} failed with HTTP {status}.")
+        return data
+
+    def state_meta(self) -> dict[str, Any] | None:
+        for comment in reversed(self.comments):
+            if comment["body"].startswith(rs.STATE_MARKER):
+                return rs.parse_state_comment(comment["body"])
+        return None
+
+
+@pytest.fixture
+def fake_github(monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
+    fake = FakeGitHub()
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setattr(rs, "_gh_request", fake.request)
+    monkeypatch.setattr(rs, "_gh_json", fake.json)
+    monkeypatch.setattr(rs, "nudge_gate", lambda repo, token, pull: None)
+    return fake
+
+
+def _write_state(fake: FakeGitHub, meta: dict[str, Any], visible: str = "state") -> None:
+    fake.comments.append(
+        {
+            "id": 700,
+            "body": rs.state_comment_body(meta, visible),
+            "user": {"login": "github-actions[bot]", "type": "Bot"},
+        }
+    )
+
+
+def _state_meta(
+    *,
+    request_id: str = "comment-7",
+    comment_id: int = 7,
+    head_sha: str = HEAD,
+    state: str = "prepared",
+    scopes: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "repo": "o/r",
+        "pr_number": 42,
+        "updated_at": "2026-01-01T00:00:00Z",
+        "request": {
+            "request_id": request_id,
+            "comment_id": comment_id,
+            "head_sha": head_sha,
+            "state": state,
+            "recipe_id": "Qwen/Qwen3.8-27B",
+            "hardware": "ascend_910b",
+            "variant": "ascend_w8a8",
+            "preview_url": rs.default_preview_url("vllm-ascend", 42),
+            "preview_pr": 42,
+            "preview_commit": head_sha,
+            "preview_digest": "d" * 64,
+        },
+        "scopes": scopes or {},
+    }
+
+
+def _resolve_env(monkeypatch: pytest.MonkeyPatch, args: str = "", *, pr_number: int = 42, head: str = HEAD) -> None:
+    monkeypatch.setenv("PR_NUMBER", str(pr_number))
+    monkeypatch.setenv("HEAD_SHA", head)
+    monkeypatch.setenv("REQUEST_ID", "comment-7")
+    monkeypatch.setenv("COMMENT_ID", "7")
+    monkeypatch.setenv("COMMAND_ARGS", args)
+    monkeypatch.delenv("RECIPES_PREVIEW_SOURCE", raising=False)
+
+
+def test_parse_command_args_supports_equals_space_and_recipe_pr() -> None:
     parsed = rs.parse_command_args(
         "--recipe Qwen/Qwen3.8-27B --hardware=ascend_910b --variant ascend_w8a8 "
-        "--preview-url https://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app"
+        "--recipe-pr 99 --preview-url https://vllm-recipes-git-preview-vllm-ascend-pr-99-inferact-inc.vercel.app"
     )
     assert parsed == {
         "recipe": "Qwen/Qwen3.8-27B",
         "hardware": "ascend_910b",
         "variant": "ascend_w8a8",
-        "preview_url": "https://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app",
+        "preview_url": "https://vllm-recipes-git-preview-vllm-ascend-pr-99-inferact-inc.vercel.app",
+        "recipe_pr": 99,
     }
     assert rs.parse_command_args("") == {
         "recipe": None,
         "hardware": None,
         "variant": None,
         "preview_url": None,
+        "recipe_pr": None,
     }
 
 
@@ -112,6 +260,8 @@ def test_parse_command_args_supports_equals_and_space_forms() -> None:
         ("--recipe", "requires a value"),
         ("--recipe Qwen/A --recipe Qwen/B", "more than once"),
         ("--recipe ../bad", "Invalid Recipe id"),
+        ("--recipe-pr 0", "positive integer"),
+        ("--recipe-pr abc", "positive integer"),
         ("x" * 513, "too long"),
     ],
 )
@@ -120,35 +270,50 @@ def test_parse_command_args_rejects_bad_input(args: str, needle: str) -> None:
         rs.parse_command_args(args)
 
 
-def test_recipe_ids_from_changed_files_handles_overlays_models_and_renames() -> None:
+def test_recipe_ids_from_changed_files_handles_rename_removal_and_templates() -> None:
     files = [
-        "recipes/overlays/Qwen/Qwen3.8-27B.yaml",
-        "recipes/overlays/Qwen/Qwen3.8-27B.yaml",
-        "recipes/models/OpenGVLab/InternVL3_5-38B.yaml",
-        "recipes/overlays/old/DeepSeek-V4-Pro.yml",
-        "recipes/recipe-overlay-template.yaml",
-        "recipes/README.md",
-        "docs/source/tutorials/models/Qwen3.8-27B.md",
+        {
+            "status": "renamed",
+            "filename": "recipes/overlays/Qwen/Qwen3.8-27B.yaml",
+            "previous_filename": "recipes/overlays/Qwen/old.yaml",
+        },
+        {"status": "removed", "filename": "recipes/overlays/Qwen/Removed.yaml"},
+        {"status": "modified", "filename": "recipes/models/OpenGVLab/InternVL3_5-38B.yaml"},
+        {"status": "modified", "filename": "recipes/recipe-overlay-template.yaml"},
+        {"status": "modified", "filename": "recipes/README.md"},
     ]
-    assert rs.recipe_ids_from_files(files) == [
+    assert rs.recipe_ids_from_changed_files(files) == [
         "OpenGVLab/InternVL3_5-38B",
         "Qwen/Qwen3.8-27B",
-        "old/DeepSeek-V4-Pro",
     ]
+    assert (
+        rs.recipe_ids_from_changed_files([{"status": "removed", "filename": "recipes/overlays/Qwen/Removed.yaml"}])
+        == []
+    )
 
 
-def test_preview_url_defaults_to_pr_preview_and_rejects_other_hosts() -> None:
-    default = rs.default_preview_url(42)
-    assert default == "https://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app"
-    assert rs.validate_preview_url(default + "/", 42) == default
-    with pytest.raises(rs.RecipeSmokeError, match="https origin"):
-        rs.validate_preview_url("http://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app", 42)
-    with pytest.raises(rs.RecipeSmokeError, match="Recipe PR preview"):
-        rs.validate_preview_url("https://recipes.vllm.ai", 42)
-    with pytest.raises(rs.RecipeSmokeError, match="points at PR #43"):
-        rs.validate_preview_url(rs.default_preview_url(43), 42)
-    with pytest.raises(rs.RecipeSmokeError, match="without path"):
-        rs.validate_preview_url(default + "/Qwen/Qwen3.8-27B.json", 42)
+def test_fetch_pr_files_detects_incomplete_pagination(monkeypatch: pytest.MonkeyPatch) -> None:
+    batch = [{"status": "modified", "filename": f"recipes/overlays/Qwen/M{i}.yaml"} for i in range(100)]
+    monkeypatch.setattr(rs, "_gh_json", lambda *a, **k: batch)
+    with pytest.raises(rs.RecipeSmokeError, match="incomplete file list"):
+        rs.fetch_pr_files("o/r", 42, "tok")
+
+
+def test_preview_url_validation_rejects_production_other_source_and_redirect_paths() -> None:
+    default = rs.default_preview_url("vllm-ascend", 42)
+    assert rs.validate_preview_url(default + "/", "vllm-ascend") == (default, 42)
+    # A preview for another PR is allowed (for example a recipe PR triggered from a wrapper PR).
+    other_pr = rs.default_preview_url("vllm-ascend", 99)
+    assert rs.validate_preview_url(other_pr, "vllm-ascend") == (other_pr, 99)
+    for url, source, needle in [
+        ("http://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app", "vllm-ascend", "https origin"),
+        ("https://recipes.vllm.ai", "vllm-ascend", "Recipes PR preview"),
+        (default.replace("vllm-ascend", "other-source"), "vllm-ascend", "Recipes PR preview"),
+        (default + "/Qwen/Qwen3.8-27B.json", "vllm-ascend", "without path"),
+        (default.replace("https://", "https://user:pass@"), "vllm-ascend", "without path"),
+    ]:
+        with pytest.raises(rs.RecipeSmokeError, match=needle):
+            rs.validate_preview_url(url, source)
 
 
 def test_select_recipe_selection_prefers_ascend_and_honors_overrides() -> None:
@@ -164,56 +329,43 @@ def test_select_recipe_selection_prefers_ascend_and_honors_overrides() -> None:
         "ascend_910b",
         "default",
     )
-
-
-@pytest.mark.parametrize(
-    ("hardware", "variant", "needle"),
-    [
+    for hardware, variant, needle in [
         ("ascend_950dt", None, "unsupported"),
         ("ascend_910b", "missing_variant", "not offered"),
         ("ascend_910x", None, "does not declare hardware"),
-    ],
-)
-def test_select_recipe_selection_rejects_unsupported_choices(hardware: str, variant: str | None, needle: str) -> None:
-    with pytest.raises(rs.RecipeSmokeError, match=needle):
-        rs.select_recipe_selection(_metadata(), "Qwen/Qwen3.8-27B", hardware, variant)
+    ]:
+        with pytest.raises(rs.RecipeSmokeError, match=needle):
+            rs.select_recipe_selection(_metadata(), "Qwen/Qwen3.8-27B", hardware, variant)
 
 
-def test_validate_render_and_build_sit_config_use_preview_launch_only() -> None:
+def test_validate_render_and_probe_spec_keep_raw_env_for_npu_expansion() -> None:
     render = _render()
-    argv = rs.validate_render(render, "Qwen/Qwen3.8-27B", "ascend_910b", "ascend_w8a8")
-    assert argv[2] == "Eco-Tech/Qwen3.8-27B-w8a8"
-    spec = rs.build_smoke_spec(
-        42,
-        "abc123",
-        "Qwen/Qwen3.8-27B",
-        "ascend_910b",
-        "ascend_w8a8",
-        rs.default_preview_url(42),
-        render,
+    spec = rs.build_probe_spec(
+        repo="o/r",
+        pr_number=42,
+        head_sha=HEAD,
+        request_id="comment-7",
+        comment_id=7,
+        preview_url=rs.default_preview_url("vllm-ascend", 42),
+        preview_pr=42,
+        source="vllm-ascend",
+        preview_commit=HEAD,
+        digest="d" * 64,
+        hf_id="Qwen/Qwen3.8-27B",
+        hardware="ascend_910b",
+        variant="ascend_w8a8",
+        render=render,
     )
     assert spec["required_npus"] == 4
     assert spec["runner"] == "linux-aarch64-a2b3-4"
     assert spec["chip"] == "a2"
-    assert spec["render_url"].startswith(rs.default_preview_url(42) + "/Qwen/Qwen3.8-27B.json?")
-    assert "recipes.vllm.ai" not in spec["render_url"]
-    config = rs.build_sit_config(render, spec)
-    case = config["test_cases"][0]
-    assert case["model"] == "Eco-Tech/Qwen3.8-27B-w8a8"
-    assert case["server_cmd"] == [
-        "--tensor-parallel-size",
-        "2",
-        "--data-parallel-size",
-        "2",
-        "--port",
-        "$SERVER_PORT",
-    ]
-    assert case["envs"]["HCCL_BUFFSIZE"] == "512"
-    assert case["envs"]["SERVER_PORT"] == "DEFAULT_PORT"
-    assert case["test_content"] == ["curl_smoke"]
-    assert case["prompts"] == ["你好"]
-    assert case["api_keyword_args"] == {"max_tokens": 16}
-    assert case["curl_timeout_seconds"] == 120
+    assert spec["model"] == "Eco-Tech/Qwen3.8-27B-w8a8"
+    assert spec["serve_args"][-2:] == ["--port", "$SERVER_PORT"]
+    # Critical: CPU prepare must NOT expand NPU dynamic library paths.
+    assert spec["env"]["LD_LIBRARY_PATH"] == "/opt/custom:$LD_LIBRARY_PATH"
+    assert "HCCL_BUFFSIZE" in spec["env"]
+    assert spec["smoke"] == {"prompt": "你好", "max_tokens": 16, "curl_timeout_seconds": 120}
+    assert all(value is not None for value in (spec["repo"], spec["pr_number"], spec["head_sha"], spec["request_id"]))
 
 
 @pytest.mark.parametrize(
@@ -223,162 +375,439 @@ def test_validate_render_and_build_sit_config_use_preview_launch_only() -> None:
         ({"deploy_type": "pd_cluster", "node_count": 2}, "single_node"),
         ({"node_count": 2}, "node_count"),
         ({"hardware": "ascend_910c"}, "does not match requested"),
+        ({"argv": ["vllm", "serve", "model", "--data-parallel-address", "10.0.0.1"]}, "remote topology"),
+        (
+            {"argv": ["vllm", "serve", "model", "--data-parallel-size", "2", "--data-parallel-size-local", "2"]},
+            "both --data-parallel-size",
+        ),
+        (
+            {"argv": ["vllm", "serve", "model", "--tensor-parallel-size", "2", "--tensor-parallel-size=4"]},
+            "conflicting values",
+        ),
     ],
 )
-def test_validate_render_rejects_non_smoke_shapes(overrides: dict[str, Any], needle: str) -> None:
+def test_validate_render_rejects_non_smoke_or_ambiguous_shapes(overrides: dict[str, Any], needle: str) -> None:
     with pytest.raises(rs.RecipeSmokeError, match=needle):
         rs.validate_render(_render(**overrides), "Qwen/Qwen3.8-27B", "ascend_910b", "ascend_w8a8")
 
 
-def test_runner_for_uses_smallest_adequate_npu_pool() -> None:
+def test_runner_for_uses_known_pools_and_rejects_overflow() -> None:
     assert rs.runner_for("ascend_910c", 2)[0] == "linux-aarch64-a3-800i-2"
     assert rs.runner_for("ascend_910c", 16)[0] == "linux-aarch64-a3-800i-16"
     assert rs.runner_for("ascend_950dt", 1)[0] == "linux-aarch64-a5-fed-2"
+    assert rs.runner_for("ascend_950dt", 4)[0] == "linux-aarch64-a5-8"
     assert rs.runner_for("ascend_950pr_8x", 8)[0] == "linux-aarch64-a5-8"
     with pytest.raises(rs.RecipeSmokeError, match="exceeds the largest"):
         rs.runner_for("ascend_910b", 16)
 
 
-def test_resolve_end_to_end_emits_outputs_from_preview(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    metadata = _metadata()
+def test_extract_preview_commit_and_redirect_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
     render = _render()
-    fetched: list[str] = []
+    assert rs.extract_preview_commit(_metadata(), render, "vllm-ascend") == HEAD
+    render["source"]["overlays"][0]["sha"] = "f" * 40
+    assert rs.extract_preview_commit(_metadata(), render, "vllm-ascend") == "f" * 40
+    assert rs.sha_matches(HEAD[:12], HEAD) and not rs.sha_matches(OLD_HEAD[:12], HEAD)
 
-    def fake_gh(method: str, path: str, token: str, payload: Any = None) -> Any:
-        assert token == "tok"
-        if path.startswith("/repos/o/r/pulls/42/files"):
-            return [{"filename": "recipes/overlays/Qwen/Qwen3.8-27B.yaml"}]
-        if path == "/repos/o/r/pulls/42":
-            return {"state": "open", "base": {"ref": "main"}, "head": {"sha": "abc123def456"}}
-        raise AssertionError(f"unexpected GitHub call {method} {path}")
+    class RedirectingOpener:
+        def open(self, request, timeout=None):
+            raise urllib.error.HTTPError(request.full_url, 302, "Found", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rs.urllib.request, "build_opener", lambda *a, **k: RedirectingOpener())
+    with pytest.raises(rs.RecipeSmokeError, match="redirects are refused"):
+        rs.fetch_json(
+            "https://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app/Qwen/Qwen3.8-27B.json"
+        )
+
+
+def test_register_resolve_and_state_binding_end_to_end(
+    fake_github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert (
+        rs.main(
+            [
+                "register",
+                "--pr-number",
+                "42",
+                "--head-sha",
+                HEAD,
+                "--request-id",
+                "comment-7",
+                "--comment-id",
+                "7",
+                "--actor",
+                "alice",
+            ]
+        )
+        == 0
+    )
+    meta = fake_github.state_meta()
+    assert meta is not None
+    assert meta["request"]["request_id"] == "comment-7"
+    assert meta["request"]["head_sha"] == HEAD
+    assert meta["request"]["state"] == "queued"
+    assert "nightly-failure" in fake_github.labels
+
+    fetched: list[str] = []
 
     def fake_fetch(url: str, timeout: int = 20) -> dict[str, Any]:
         fetched.append(url)
         if url.endswith("/Qwen/Qwen3.8-27B.json"):
-            return metadata
-        if url.startswith("https://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app/"):
-            return render
+            return _metadata()
+        if url.startswith(rs.default_preview_url("vllm-ascend", 42)):
+            return _render()
         raise AssertionError(f"unexpected preview fetch {url}")
 
-    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
-    monkeypatch.setenv("GH_TOKEN", "tok")
-    monkeypatch.setenv("PR_NUMBER", "42")
-    monkeypatch.setenv("COMMAND_ARGS", "")
-    monkeypatch.setattr(rs, "_gh_json", fake_gh)
     monkeypatch.setattr(rs, "fetch_json", fake_fetch)
-    spec_path = tmp_path / "spec.json"
+    _resolve_env(monkeypatch)
     output_path = tmp_path / "github-output.txt"
+    spec_path = tmp_path / "spec.json"
     rc = rs.main(["resolve", "--output", str(spec_path), "--github-output", str(output_path)])
     assert rc == 0
-    spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    assert spec["head_sha"] == "abc123def456"
-    assert spec["runner"] == "linux-aarch64-a2b3-4"
-    assert spec["preview_base_url"] == rs.default_preview_url(42)
-    assert all(url.startswith(rs.default_preview_url(42)) for url in fetched)
     outputs = dict(line.split("=", 1) for line in output_path.read_text(encoding="utf-8").splitlines() if "=" in line)
-    assert json.loads(outputs["spec_json"])["hf_id"] == "Qwen/Qwen3.8-27B"
-    decoded_config = yaml.safe_load(base64.b64decode(outputs["config_b64"]).decode("utf-8"))
-    assert decoded_config["test_cases"][0]["test_content"] == ["curl_smoke"]
-    assert decoded_config["test_cases"][0]["prompts"] == ["你好"]
-    assert outputs["display_name"] == "Qwen/Qwen3.8-27B ascend_910b/ascend_w8a8"
+    spec = json.loads(base64.b64decode(outputs["spec_b64"]))
+    assert spec["repo"] == "o/r"
+    assert spec["pr_number"] == 42
+    assert spec["head_sha"] == HEAD
+    assert spec["request_id"] == "comment-7"
+    assert spec["preview_commit"] == HEAD
+    assert spec["preview_digest"] == outputs["preview_digest"]
+    assert spec["env"]["LD_LIBRARY_PATH"] == "/opt/custom:$LD_LIBRARY_PATH"
+    assert all(url.startswith(rs.default_preview_url("vllm-ascend", 42)) for url in fetched)
+    meta = fake_github.state_meta()
+    assert meta is not None
+    assert meta["request"]["state"] == "prepared"
+    assert meta["request"]["recipe_id"] == "Qwen/Qwen3.8-27B"
+    assert meta["request"]["preview_pr"] == 42
+    assert meta["request"]["preview_commit"] == HEAD
+    assert meta["request"]["preview_digest"] == outputs["preview_digest"]
 
 
-def test_resolve_failure_records_error_output(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
-    monkeypatch.setenv("GH_TOKEN", "tok")
-    monkeypatch.setenv("PR_NUMBER", "42")
-    monkeypatch.setenv("COMMAND_ARGS", "--recipe Qwen/Qwen3.8-27B")
-    monkeypatch.setattr(
-        rs,
-        "_gh_json",
-        lambda method, path, token, payload=None: {
-            "state": "open",
-            "base": {"ref": "main"},
-            "head": {"sha": "abc123"},
-        },
+def test_resolve_supports_recipe_pr_other_than_current_pr(
+    fake_github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rs.main(
+        [
+            "register",
+            "--pr-number",
+            "42",
+            "--head-sha",
+            HEAD,
+            "--request-id",
+            "comment-7",
+            "--comment-id",
+            "7",
+        ]
     )
+    fetched: list[str] = []
+
+    def fake_fetch(url: str, timeout: int = 20) -> dict[str, Any]:
+        fetched.append(url)
+        if url.endswith("/Qwen/Qwen3.8-27B.json"):
+            return _metadata()
+        return _render()
+
+    monkeypatch.setattr(rs, "fetch_json", fake_fetch)
+    _resolve_env(monkeypatch, "--recipe-pr 99")
+    output_path = tmp_path / "github-output.txt"
+    assert rs.main(["resolve", "--github-output", str(output_path)]) == 0
+    outputs = dict(line.split("=", 1) for line in output_path.read_text(encoding="utf-8").splitlines() if "=" in line)
+    assert outputs["preview_pr"] == "99"
+    assert all(url.startswith(rs.default_preview_url("vllm-ascend", 99)) for url in fetched)
+
+
+def test_resolve_rejects_stale_preview_commit_and_official_url(
+    fake_github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rs.main(
+        [
+            "register",
+            "--pr-number",
+            "42",
+            "--head-sha",
+            HEAD,
+            "--request-id",
+            "comment-7",
+            "--comment-id",
+            "7",
+        ]
+    )
+    stale_render = _render(source={"overlays": [{"source": "vllm-ascend", "sha": OLD_HEAD}]})
     monkeypatch.setattr(
         rs,
         "fetch_json",
-        lambda url, timeout=20: (_ for _ in ()).throw(rs.RecipeSmokeError("Recipe preview returned HTTP 404")),
+        lambda url, timeout=20: _metadata() if url.endswith("/Qwen/Qwen3.8-27B.json") else stale_render,
     )
-    output_path = tmp_path / "github-output.txt"
-    rc = rs.main(["resolve", "--github-output", str(output_path)])
-    assert rc == 1
-    assert "error=Recipe preview returned HTTP 404" in output_path.read_text(encoding="utf-8")
-
-
-def test_render_writes_minimal_sit_yaml(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    metadata = _metadata()
-    render = _render()
-    spec = rs.build_smoke_spec(
-        42,
-        "abc123",
-        "Qwen/Qwen3.8-27B",
-        "ascend_910b",
-        "ascend_w8a8",
-        rs.default_preview_url(42),
-        render,
+    _resolve_env(monkeypatch)
+    assert rs.main(["resolve"]) == 1
+    # Official site is rejected before any preview fetch.
+    _resolve_env(monkeypatch, "--preview-url https://recipes.vllm.ai")
+    assert rs.main(["resolve"]) == 1
+    # Missing preview commit is fail-closed (cannot bind preview to PR head).
+    no_source = _render()
+    no_source.pop("source")
+    monkeypatch.setattr(
+        rs,
+        "fetch_json",
+        lambda url, timeout=20: _metadata() if url.endswith("/Qwen/Qwen3.8-27B.json") else no_source,
     )
-    spec_file = tmp_path / "spec.json"
-    spec_file.write_text(json.dumps(spec), encoding="utf-8")
-    output_file = tmp_path / "config.yaml"
-
-    def fake_fetch(url: str, timeout: int = 20) -> dict[str, Any]:
-        assert url == spec["render_url"]
-        return render
-
-    monkeypatch.setattr(rs, "fetch_json", fake_fetch)
-    assert rs.main(["render", "--spec-file", str(spec_file), "--output", str(output_file)]) == 0
-    config = yaml.safe_load(output_file.read_text(encoding="utf-8"))
-    assert config["test_cases"][0]["test_content"] == ["curl_smoke"]
-    assert config["test_cases"][0]["prompts"] == ["你好"]
-    assert metadata["hf_id"] == config["recipe"]["hf_id"]
+    _resolve_env(monkeypatch)
+    assert rs.main(["resolve"]) == 1
+    # Metadata and render disagreeing on the source commit means deployment moved mid-read.
+    moved_meta = _metadata()
+    moved_meta["source"] = {"overlays": [{"source": "vllm-ascend", "sha": OLD_HEAD}]}
+    monkeypatch.setattr(
+        rs,
+        "fetch_json",
+        lambda url, timeout=20: moved_meta if url.endswith("/Qwen/Qwen3.8-27B.json") else _render(),
+    )
+    _resolve_env(monkeypatch)
+    assert rs.main(["resolve"]) == 1
 
 
-def test_report_creates_then_updates_single_comment(monkeypatch: pytest.MonkeyPatch) -> None:
-    comments: list[dict[str, Any]] = []
-    calls: list[tuple[str, str]] = []
+def test_resolve_ignores_removed_recipe_and_requires_recipe_for_multiple(
+    fake_github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rs.main(
+        [
+            "register",
+            "--pr-number",
+            "42",
+            "--head-sha",
+            HEAD,
+            "--request-id",
+            "comment-7",
+            "--comment-id",
+            "7",
+        ]
+    )
+    fake_github.files = [
+        {"status": "removed", "filename": "recipes/overlays/Qwen/Removed.yaml"},
+        {
+            "status": "renamed",
+            "filename": "recipes/overlays/Qwen/Qwen3.8-27B.yaml",
+            "previous_filename": "recipes/overlays/Qwen/Old.yaml",
+        },
+    ]
+    monkeypatch.setattr(
+        rs,
+        "fetch_json",
+        lambda url, timeout=20: _metadata() if url.endswith("/Qwen/Qwen3.8-27B.json") else _render(),
+    )
+    _resolve_env(monkeypatch)
+    assert rs.main(["resolve"]) == 0
+    fake_github.files = [
+        {"status": "modified", "filename": "recipes/overlays/Qwen/Qwen3.8-27B.yaml"},
+        {"status": "modified", "filename": "recipes/overlays/Qwen/Qwen3.5-27B.yaml"},
+    ]
+    _resolve_env(monkeypatch)
+    assert rs.main(["resolve"]) == 1
+    _resolve_env(monkeypatch, "--recipe Qwen/Qwen3.8-27B")
+    assert rs.main(["resolve"]) == 0
 
-    def fake_gh(method: str, path: str, token: str, payload: Any = None) -> Any:
-        calls.append((method, path))
-        if method == "GET" and "/comments?" in path:
-            return list(comments)
-        if method == "POST" and path.endswith("/comments"):
-            comments.append({"id": 1, "body": payload["body"]})
-            return {"id": 1}
-        if method == "PATCH" and "/issues/comments/1" in path:
-            comments[0]["body"] = payload["body"]
-            return {"id": 1}
-        raise AssertionError(f"unexpected GitHub call {method} {path}")
 
-    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
-    monkeypatch.setenv("GH_TOKEN", "tok")
-    monkeypatch.setattr(rs, "_gh_json", fake_gh)
+def test_resolve_rejects_conflicting_preview_url_and_recipe_pr(
+    fake_github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rs.main(
+        [
+            "register",
+            "--pr-number",
+            "42",
+            "--head-sha",
+            HEAD,
+            "--request-id",
+            "comment-7",
+            "--comment-id",
+            "7",
+        ]
+    )
+    _resolve_env(
+        monkeypatch,
+        "--recipe Qwen/Qwen3.8-27B --recipe-pr 99 "
+        "--preview-url https://vllm-recipes-git-preview-vllm-ascend-pr-100-inferact-inc.vercel.app",
+    )
+    assert rs.main(["resolve"]) == 1
+
+
+def test_resolve_rejects_unregistered_manual_dispatch(fake_github: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    _resolve_env(monkeypatch)
+    assert rs.main(["resolve"]) == 1
+
+
+def test_report_failure_success_scope_and_stale_rules(fake_github: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_state(fake_github, _state_meta())
     common = [
         "report",
         "--pr-number",
         "42",
+        "--request-id",
+        "comment-7",
+        "--comment-id",
+        "7",
+        "--head-sha",
+        HEAD,
         "--run-url",
         "https://github.com/o/r/actions/runs/9",
-        "--head-sha",
-        "abc123def456",
-        "--hf-id",
-        "Qwen/Qwen3.8-27B",
-        "--hardware",
-        "ascend_910b",
-        "--variant",
-        "ascend_w8a8",
-        "--preview-url",
-        rs.default_preview_url(42),
     ]
-    assert rs.main([*common, "--result", "failure", "--error", "preview not ready"]) == 0
-    assert len(comments) == 1
-    body = comments[0]["body"]
-    assert body.startswith(rs.RESULT_COMMENT_MARKER)
-    assert "failed" in body and "preview not ready" in body and "nightly-failure" in body
-    assert rs.main([*common, "--result", "success"]) == 0
-    assert len(comments) == 1
-    body = comments[0]["body"]
-    assert "passed" in body and "nightly-failure" in body
-    assert any(method == "PATCH" for method, _ in calls)
+    # cancelled reports must not overwrite the state comment
+    before = fake_github.comments[0]["body"]
+    assert rs.main([*common, "--result", "cancelled"]) == 0
+    assert fake_github.comments[0]["body"] == before
+
+    # A failed scope is recorded and blocks
+    assert (
+        rs.main(
+            [
+                *common,
+                "--result",
+                "failure",
+                "--hf-id",
+                "Qwen/Qwen3.8-27B",
+                "--hardware",
+                "ascend_910b",
+                "--variant",
+                "ascend_w8a8",
+                "--preview-url",
+                rs.default_preview_url("vllm-ascend", 42),
+                "--preview-pr",
+                "42",
+                "--preview-digest",
+                "a" * 64,
+                "--error",
+                "probe failed",
+            ]
+        )
+        == 0
+    )
+    meta = fake_github.state_meta()
+    assert meta["request"]["state"] == "failure"
+    assert meta["scopes"]["Qwen/Qwen3.8-27B|ascend_910b|ascend_w8a8"]["status"] == "failure"
+    assert "nightly-failure" in fake_github.comments[0]["body"]
+
+    # A different Recipe succeeding keeps the first scoped failure sticky.
+    meta["request"]["request_id"] = "comment-8"
+    meta["request"]["comment_id"] = 8
+    meta["request"]["state"] = "prepared"
+    fake_github.comments[0]["body"] = rs.state_comment_body(meta, "state")
+    assert (
+        rs.main(
+            [
+                "report",
+                "--pr-number",
+                "42",
+                "--request-id",
+                "comment-8",
+                "--comment-id",
+                "8",
+                "--head-sha",
+                HEAD,
+                "--result",
+                "success",
+                "--hf-id",
+                "Qwen/Qwen3.5-27B",
+                "--hardware",
+                "ascend_910b",
+                "--variant",
+                "ascend_w8a8",
+                "--preview-url",
+                rs.default_preview_url("vllm-ascend", 42),
+                "--preview-pr",
+                "42",
+                "--preview-digest",
+                "b" * 64,
+            ]
+        )
+        == 0
+    )
+    meta = fake_github.state_meta()
+    assert meta["scopes"]["Qwen/Qwen3.8-27B|ascend_910b|ascend_w8a8"]["status"] == "failure"
+    assert meta["scopes"]["Qwen/Qwen3.5-27B|ascend_910b|ascend_w8a8"]["status"] == "success"
+    assert "Unresolved scoped failures" in fake_github.comments[0]["body"]
+
+    # Stale request id is ignored.
+    before = fake_github.comments[0]["body"]
+    assert (
+        rs.main(
+            [
+                "report",
+                "--pr-number",
+                "42",
+                "--request-id",
+                "comment-7",
+                "--comment-id",
+                "7",
+                "--head-sha",
+                HEAD,
+                "--result",
+                "failure",
+            ]
+        )
+        == 0
+    )
+    assert fake_github.comments[0]["body"] == before
+
+    # PR head advanced during run: mark stale, never pass the new head.
+    fake_github.pull["head"]["sha"] = OLD_HEAD
+    assert (
+        rs.main(
+            [
+                "report",
+                "--pr-number",
+                "42",
+                "--request-id",
+                "comment-8",
+                "--comment-id",
+                "8",
+                "--head-sha",
+                HEAD,
+                "--result",
+                "success",
+                "--hf-id",
+                "Qwen/Qwen3.5-27B",
+                "--hardware",
+                "ascend_910b",
+                "--variant",
+                "ascend_w8a8",
+                "--preview-digest",
+                "b" * 64,
+            ]
+        )
+        == 0
+    )
+    assert fake_github.state_meta()["request"]["state"] == "stale"
+
+
+def test_dispatch_failed_records_blocking_state(fake_github: FakeGitHub) -> None:
+    rs.main(
+        [
+            "register",
+            "--pr-number",
+            "42",
+            "--head-sha",
+            HEAD,
+            "--request-id",
+            "comment-7",
+            "--comment-id",
+            "7",
+        ]
+    )
+    assert (
+        rs.main(
+            [
+                "dispatch-failed",
+                "--pr-number",
+                "42",
+                "--request-id",
+                "comment-7",
+                "--comment-id",
+                "7",
+                "--error",
+                "gh workflow run failed",
+            ]
+        )
+        == 0
+    )
+    meta = fake_github.state_meta()
+    assert meta["request"]["state"] == "dispatch_failed"
+    assert meta["scopes"]["_preflight"]["status"] == "failure"
+    assert "nightly-failure" in fake_github.comments[0]["body"]

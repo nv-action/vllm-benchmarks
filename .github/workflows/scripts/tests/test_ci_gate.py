@@ -433,7 +433,7 @@ class TestNightlyLabel:
 
 
 class TestNightlyLabelRead:
-    """The live labels API reader: verdict file, fail-open, bypass record."""
+    """The live labels API reader: verdict file, fail-closed, bypass record."""
 
     def test_reads_labels_and_writes_verdict_and_bypass_files(self, monkeypatch, tmp_path):
         label_file = tmp_path / "nightly-failure-label.txt"
@@ -455,7 +455,7 @@ class TestNightlyLabelRead:
         assert label_file.read_text() == "true"
         assert bypass_file.read_text() == ""
 
-    def test_persistent_api_error_fails_open_and_records_bypass(self, monkeypatch, tmp_path, capsys):
+    def test_persistent_api_error_fails_closed_and_records_bypass(self, monkeypatch, tmp_path, capsys):
         label_file = tmp_path / "nightly-failure-label.txt"
         bypass_file = tmp_path / "nightly-failure-label-bypass.txt"
         env = {
@@ -471,8 +471,25 @@ class TestNightlyLabelRead:
 
         monkeypatch.setattr(ci_gate.urllib.request, "urlopen", throttled)
         monkeypatch.setattr(ci_gate.time, "sleep", lambda seconds: None)
-        assert ci_gate.check_nightly_label(env) == "false"
-        assert label_file.read_text() == "false"
-        # The gate failed open: the bypass must be visible to the comment bot.
+        assert ci_gate.check_nightly_label(env) == "error"
+        assert label_file.read_text() == "error"
+        # The gate failed closed: the read failure must be visible to the comment bot.
         assert bypass_file.read_text() == "true"
-        assert "::warning::reading PR labels failed" in capsys.readouterr().out
+        assert "reading PR labels failed" in capsys.readouterr().out
+
+    def test_label_read_error_fails_the_gate_closed(self, monkeypatch, tmp_path):
+        code, text = run_gate(monkeypatch, tmp_path, base_env(), nightly="error")
+        assert code == 1
+        assert reasons_in(text) == [ci_gate.NIGHTLY_LABEL_READ_FAILED_REASON]
+
+    def test_verified_waiver_does_not_bypass_a_label_read_error(self, monkeypatch, tmp_path):
+        env = base_env(
+            PRE_COMMIT_RESULT="skipped",
+            SELECT_TESTS_RESULT="skipped",
+            RUN_SELECTED_TESTS_RESULT="skipped",
+            REVERT_VERIFIED_LABEL_EVENT="labeled",
+            BASE_CHECKOUT_OUTCOME="success",
+        )
+        code, text = run_gate(monkeypatch, tmp_path, env, confirm_waiver=True, nightly="error")
+        assert code == 1
+        assert reasons_in(text) == [ci_gate.NIGHTLY_LABEL_READ_FAILED_REASON]

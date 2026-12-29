@@ -56,16 +56,13 @@ permissions:
   pull-requests: write # read the PR's state, creation time, and head SHA
 
 concurrency:
-  # Keyed per workflow + PR (the display title names both), so the platforms
-  # of one /nightly complete concurrently instead of collapsing. That is
-  # safe: every job recomputes the same aggregate from live completed runs,
-  # and every decisive verdict re-runs the same ci-gate job, where a
-  # concurrent re-run answers 409/403 and is treated as done. Serialize the
-  # same workflow's jobs instead of cancelling the older one: only a decisive
-  # job writes the label and nudges the gate, and a newer job whose verdict is
-  # "keep" returns before doing either, so a label write or gate nudge lost to
-  # a cancellation would never be re-issued.
-  group: nightly-result-${{ github.event.workflow_run.display_title }}
+  # Serialize every label writer in the repository (this bot, the /ci recipe
+  # command handler and the Recipe-Smoke report job share the same group).
+  # The aggregator is a read-compute-write of the shared nightly-failure label;
+  # running two computations concurrently can let an older snapshot clear or
+  # overwrite a newer verdict. Jobs are short API calls, so serializing them is
+  # cheap and avoids lost label writes / stale gate nudges.
+  group: ci-gate-label-writes
   cancel-in-progress: false
 
 jobs:
@@ -74,8 +71,7 @@ jobs:
     # and only this repository owns the PR label. The script re-validates all
     # of this; the filter just keeps unrelated completions off the runner.
     if: >-
-      ${{ github.repository == 'vllm-project/vllm-ascend' &&
-        github.event.workflow_run.event == 'workflow_dispatch' &&
+      ${{ github.event.workflow_run.event == 'workflow_dispatch' &&
         contains(github.event.workflow_run.display_title, '(PR)') &&
         !contains(github.event.workflow_run.display_title, '[presmoke]') &&
         !contains(github.event.workflow_run.display_title, '(scheduled)') &&

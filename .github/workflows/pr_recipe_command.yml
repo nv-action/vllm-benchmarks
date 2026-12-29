@@ -21,15 +21,22 @@ name: Handle /ci recipe Command
 #
 # The slash-command router dispatches `recipe-command` for `/ci recipe ...`
 # comments. Recipe Feature Owners decide freely whether to trigger it; there is
-# no automatic trigger and no prerequisite label. The handler only authorizes
-# the commenter and dispatches the trusted `Recipe-Smoke` workflow on main.
-# That workflow validates the PR preview, runs the single-node smoke request on
-# an NPU runner, and the Nightly Result Label bot keeps the existing
-# `nightly-failure` merge-gating label in sync with the run result.
+# no automatic trigger and no prerequisite label.
+#
+# This handler validates the live comment/PR against the canonical
+# github.repository, persists a trusted request record in a bot-authored PR
+# state comment and marks the shared merge gate pending BEFORE dispatching the
+# fixed-image Recipe-Smoke workflow on main. A failed dispatch is recorded as a
+# blocking failure. The Recipe-Smoke workflow never executes PR-tree code or
+# receives unrelated repository secrets.
 
 on:
   repository_dispatch:
     types: [recipe-command]
+
+defaults:
+  run:
+    shell: bash
 
 permissions:
   contents: read
@@ -38,124 +45,162 @@ permissions:
   issues: write
 
 concurrency:
-  group: pr-recipe-command-${{ github.event.client_payload.pull_request.number }}
+  # Shared with bot_nightly_result_label.yaml and the Recipe-Smoke report job:
+  # all read-compute-write operations on the PR state comment and shared
+  # nightly-failure label are serialized.
+  group: ci-gate-label-writes
   cancel-in-progress: false
 
 jobs:
   dispatch:
-    name: Authorize /ci recipe and dispatch smoke
+    name: Validate /ci recipe and dispatch smoke
     runs-on: linux-amd64-cpu-1-hk
     container:
       image: swr.ap-southeast-1.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend/vllm-ascend-ci:lite-tools
     timeout-minutes: 10
-    outputs:
-      authorized: ${{ steps.auth.outputs.authorized }}
-      pr_ok: ${{ steps.gate.outputs.pr_ok }}
     steps:
-      - name: Check user authorization
-        id: auth
-        env:
-          GH_TOKEN: ${{ secrets.PAT_TOKEN }}
-          ACTOR: ${{ github.event.client_payload.github.payload.comment.user.login }}
-          PR_AUTHOR: ${{ github.event.client_payload.pull_request.user.login }}
-          REPO: ${{ github.event.client_payload.github.payload.repository.full_name }}
-        run: |
-          set -euo pipefail
-          if [ -n "$ACTOR" ] && [ "$ACTOR" = "$PR_AUTHOR" ]; then
-            echo "User $ACTOR is the PR author, authorized."
-            echo "authorized=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          ROLE_NAME=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq '.role_name' 2>/dev/null || true)
-          case "$ROLE_NAME" in
-            triage|write|maintain|admin)
-              echo "User $ACTOR has $ROLE_NAME role, authorized."
-              echo "authorized=true" >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo "::error::User $ACTOR is not the PR author and does not have triage+ permission."
-              echo "authorized=false" >> "$GITHUB_OUTPUT"
-              ;;
-          esac
-
-      - name: Post unauthorized comment
-        if: steps.auth.outputs.authorized != 'true'
-        uses: peter-evans/create-or-update-comment@v5
+      - name: Checkout trusted workflow scripts
+        uses: actions/checkout@v7
         with:
-          token: ${{ secrets.PAT_TOKEN }}
-          repository: ${{ github.event.client_payload.github.payload.repository.full_name }}
-          comment-id: ${{ github.event.client_payload.github.payload.comment.id }}
-          body: |
-            ***
-            > [!CAUTION]
-            > **🤖 vLLM Ascend Bot** · `/ci recipe` permission denied
-            > Only the PR author or users with triage+ permission can trigger `/ci recipe`.
-          reactions: confused
+          sparse-checkout: |
+            .github/workflows/scripts/recipe_smoke.py
+            .github/workflows/scripts/recipe_common.py
+            .github/workflows/scripts/nightly_result_label.py
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
 
-      - name: Fail if unauthorized
-        if: steps.auth.outputs.authorized != 'true'
-        run: exit 1
-
-      - name: Validate pull request and comment arguments
+      - name: Verify live comment, PR and authorization
         id: gate
         env:
-          GH_TOKEN: ${{ secrets.PAT_TOKEN }}
-          REPO: ${{ github.event.client_payload.github.payload.repository.full_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CANONICAL_REPO: ${{ github.repository }}
+          PAYLOAD_REPO: ${{ github.event.client_payload.github.payload.repository.full_name }}
           PR_NUMBER: ${{ github.event.client_payload.pull_request.number }}
+          COMMENT_ID: ${{ github.event.client_payload.github.payload.comment.id }}
+          PAYLOAD_ACTOR: ${{ github.event.client_payload.github.payload.comment.user.login }}
           ARGS: ${{ github.event.client_payload.slash_command.args.all }}
         run: |
           set -euo pipefail
-          PR_JSON=$(gh api "repos/$REPO/pulls/$PR_NUMBER")
-          STATE=$(jq -r '.state' <<< "$PR_JSON")
-          BASE_REF=$(jq -r '.base.ref' <<< "$PR_JSON")
-          HEAD_SHA=$(jq -r '.head.sha' <<< "$PR_JSON")
-          REASON=""
-          if [ "$STATE" != "open" ]; then
-            REASON="pull request #$PR_NUMBER is not open (state: $STATE)."
-          elif [ "$BASE_REF" != "main" ]; then
-            REASON="/ci recipe previews are built for PRs targeting \`main\`; this PR targets \`$BASE_REF\`."
-          elif [ "${#ARGS}" -gt 512 ]; then
-            REASON="/ci recipe arguments are too long (max 512 characters)."
+          eligible=false
+          level=CAUTION
+          reason=""
+          HEAD_SHA=""
+          ACTOR=""
+          PR_AUTHOR=""
+
+          if [ -z "$CANONICAL_REPO" ] || [ "$CANONICAL_REPO" != "$PAYLOAD_REPO" ]; then
+            reason="repository mismatch between dispatch payload and this workflow; refusing to act."
+          elif ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || ! [[ "$COMMENT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            reason="invalid PR or comment id in dispatch payload."
+          elif [ -z "$PAYLOAD_ACTOR" ]; then
+            reason="missing comment author in dispatch payload."
+          else
+            COMMENT_JSON=$(gh api "repos/$CANONICAL_REPO/issues/comments/$COMMENT_ID" 2>/dev/null || true)
+            if [ -z "$COMMENT_JSON" ]; then
+              reason="could not read the triggering comment from GitHub."
+            else
+              LIVE_ACTOR=$(jq -r '.user.login // ""' <<< "$COMMENT_JSON")
+              LIVE_TYPE=$(jq -r '.user.type // ""' <<< "$COMMENT_JSON")
+              LIVE_BODY=$(jq -r '.body // ""' <<< "$COMMENT_JSON")
+              FIRST_LINE=$(printf '%s\n' "$LIVE_BODY" | awk 'NF {print; exit}')
+              read -r -a FIRST_WORDS <<< "$FIRST_LINE"
+              if [ "$LIVE_ACTOR" != "$PAYLOAD_ACTOR" ] || [ "$LIVE_TYPE" != "User" ]; then
+                reason="live comment author does not match the dispatch payload or is not a user."
+              elif [ "${FIRST_WORDS[0]:-}" != "/ci" ] || [ "$(echo "${FIRST_WORDS[1]:-}" | tr '[:upper:]' '[:lower:]')" != "recipe" ]; then
+                reason="the triggering comment is not a \`/ci recipe\` command."
+              else
+                ACTOR="$LIVE_ACTOR"
+                PR_JSON=$(gh api "repos/$CANONICAL_REPO/pulls/$PR_NUMBER" 2>/dev/null || true)
+                if [ -z "$PR_JSON" ]; then
+                  reason="PR #$PR_NUMBER is not a pull request or could not be read."
+                else
+                  PR_STATE=$(jq -r '.state // ""' <<< "$PR_JSON")
+                  BASE_REF=$(jq -r '.base.ref // ""' <<< "$PR_JSON")
+                  HEAD_SHA=$(jq -r '.head.sha // ""' <<< "$PR_JSON")
+                  PR_AUTHOR=$(jq -r '.user.login // ""' <<< "$PR_JSON")
+                  if [ "$PR_STATE" != "open" ]; then
+                    reason="pull request #$PR_NUMBER is not open (state: $PR_STATE)."
+                  elif [ "$BASE_REF" != "main" ]; then
+                    reason="/ci recipe previews are built for PRs targeting \`main\`; this PR targets \`$BASE_REF\`."
+                  elif ! [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+                    reason="pull request #$PR_NUMBER has no valid head SHA."
+                  elif [ "${#ARGS}" -gt 512 ]; then
+                    reason="/ci recipe arguments are too long (max 512 characters)."
+                  else
+                    AUTHORIZED=false
+                    if [ "$ACTOR" = "$PR_AUTHOR" ]; then
+                      AUTHORIZED=true
+                    else
+                      ROLE_NAME=$(gh api "repos/$CANONICAL_REPO/collaborators/$ACTOR/permission" --jq '.role_name' 2>/dev/null || true)
+                      case "$ROLE_NAME" in
+                        triage|write|maintain|admin) AUTHORIZED=true ;;
+                      esac
+                    fi
+                    if [ "$AUTHORIZED" = "true" ]; then
+                      eligible=true
+                    else
+                      reason="only the PR author or users with triage+ permission can trigger \`/ci recipe\`."
+                    fi
+                  fi
+                fi
+              fi
+            fi
           fi
-          if [ -n "$REASON" ]; then
-            {
-              echo "pr_ok=false"
-              echo "reason=$REASON"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+
+          REQUEST_ID="comment-$COMMENT_ID"
           {
-            echo "pr_ok=true"
-            echo "head_sha=$HEAD_SHA"
+            echo "eligible=$eligible"
+            echo "reason=$reason"
+            echo "level=$level"
             echo "pr_number=$PR_NUMBER"
+            echo "head_sha=$HEAD_SHA"
+            echo "actor=$ACTOR"
+            echo "pr_author=$PR_AUTHOR"
+            echo "comment_id=$COMMENT_ID"
+            echo "request_id=$REQUEST_ID"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Post blocked comment
-        if: steps.auth.outputs.authorized == 'true' && steps.gate.outputs.pr_ok != 'true'
+      - name: Post rejected comment
+        if: steps.gate.outputs.eligible != 'true'
         uses: peter-evans/create-or-update-comment@v5
         with:
-          token: ${{ secrets.PAT_TOKEN }}
-          repository: ${{ github.event.client_payload.github.payload.repository.full_name }}
-          comment-id: ${{ github.event.client_payload.github.payload.comment.id }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          comment-id: ${{ steps.gate.outputs.comment_id }}
           body: |
             ***
-            > [!WARNING]
+            > [!CAUTION]
             > **🤖 vLLM Ascend Bot** · `/ci recipe` blocked
             > ${{ steps.gate.outputs.reason }}
           reactions: confused
 
-      - name: Fail if pull request is not eligible
-        if: steps.auth.outputs.authorized == 'true' && steps.gate.outputs.pr_ok != 'true'
+      - name: Fail when trigger is not eligible
+        if: steps.gate.outputs.eligible != 'true'
         run: exit 1
+
+      - name: Register /ci recipe request and mark gate pending
+        id: register
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 .github/workflows/scripts/recipe_smoke.py register \
+            --pr-number "${{ steps.gate.outputs.pr_number }}" \
+            --head-sha "${{ steps.gate.outputs.head_sha }}" \
+            --request-id "${{ steps.gate.outputs.request_id }}" \
+            --comment-id "${{ steps.gate.outputs.comment_id }}" \
+            --actor "${{ steps.gate.outputs.actor }}"
 
       - name: Dispatch Recipe-Smoke workflow
         id: dispatch
-        if: steps.auth.outputs.authorized == 'true' && steps.gate.outputs.pr_ok == 'true'
         env:
           GH_TOKEN: ${{ secrets.PAT_TOKEN }}
-          REPO: ${{ github.event.client_payload.github.payload.repository.full_name }}
+          REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
           HEAD_SHA: ${{ steps.gate.outputs.head_sha }}
+          REQUEST_ID: ${{ steps.gate.outputs.request_id }}
+          COMMENT_ID: ${{ steps.gate.outputs.comment_id }}
           ARGS: ${{ github.event.client_payload.slash_command.args.all }}
         run: |
           set -euo pipefail
@@ -168,37 +213,62 @@ jobs:
             --ref main \
             -f pr_number="$PR_NUMBER" \
             -f head_sha="$HEAD_SHA" \
+            -f request_id="$REQUEST_ID" \
+            -f comment_id="$COMMENT_ID" \
             "${ARGS_OPTION[@]}"
 
       - name: Post accepted comment
         if: steps.dispatch.outcome == 'success'
         uses: peter-evans/create-or-update-comment@v5
         with:
-          token: ${{ secrets.PAT_TOKEN }}
-          repository: ${{ github.event.client_payload.github.payload.repository.full_name }}
-          comment-id: ${{ github.event.client_payload.github.payload.comment.id }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          comment-id: ${{ steps.gate.outputs.comment_id }}
           body: |
             ***
             > [!NOTE]
             > **🤖 vLLM Ascend Bot** · `/ci recipe` accepted
-            > Lightweight Recipe preview smoke queued for PR #${{ steps.gate.outputs.pr_number }} commit `${{ steps.gate.outputs.head_sha }}`.
-            > It renders the PR preview Recipe, starts a single-node service, and sends one `curl` "你好" chat request. Results are posted on this PR; once triggered, a failed run blocks merging through `nightly-failure` / `ci-gate`.
+            > Queued request `${{ steps.gate.outputs.request_id }}` for PR #${{ steps.gate.outputs.pr_number }} commit `${{ steps.gate.outputs.head_sha }}`.
+            > The merge gate is pending until the fixed-image Recipe-Smoke probe finishes; results and preview/commit identity are posted in the bot state comment on this PR.
           reactions: rocket
 
+      - name: Record dispatch failure
+        if: failure() && steps.dispatch.outcome == 'failure'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 .github/workflows/scripts/recipe_smoke.py dispatch-failed \
+            --pr-number "${{ steps.gate.outputs.pr_number }}" \
+            --request-id "${{ steps.gate.outputs.request_id }}" \
+            --comment-id "${{ steps.gate.outputs.comment_id }}" \
+            --error "Recipe-Smoke workflow dispatch failed"
+
       - name: Post dispatch failure comment
-        if: steps.dispatch.outcome == 'failure'
+        if: failure() && steps.dispatch.outcome == 'failure'
         uses: peter-evans/create-or-update-comment@v5
         with:
-          token: ${{ secrets.PAT_TOKEN }}
-          repository: ${{ github.event.client_payload.github.payload.repository.full_name }}
-          comment-id: ${{ github.event.client_payload.github.payload.comment.id }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          comment-id: ${{ steps.gate.outputs.comment_id }}
           body: |
             ***
             > [!CAUTION]
             > **🤖 vLLM Ascend Bot** · `/ci recipe` dispatch failed
-            > The `Recipe-Smoke` workflow could not be dispatched. Please retry `/ci recipe` or ask a maintainer to check the workflow logs.
+            > Request `${{ steps.gate.outputs.request_id }}` was registered and the merge gate remains blocked. Please retry `/ci recipe`.
           reactions: confused
 
-      - name: Fail if dispatch failed
-        if: steps.dispatch.outcome == 'failure'
-        run: exit 1
+      - name: Post registration failure comment
+        if: failure() && steps.register.outcome == 'failure'
+        uses: peter-evans/create-or-update-comment@v5
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          comment-id: ${{ steps.gate.outputs.comment_id }}
+          body: |
+            ***
+            > [!CAUTION]
+            > **🤖 vLLM Ascend Bot** · `/ci recipe` registration failed
+            > The request could not be registered (for example the PR head moved); re-comment `/ci recipe` on the current head.
+          reactions: confused

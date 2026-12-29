@@ -93,10 +93,15 @@ Notes:
   `request_id`, exactly like the `/ci nightly` command does.
 - `/ci weekly` runs are not part of this gate.
 - `/ci recipe` runs are part of the same aggregate: the `Recipe-Smoke` workflow
-  sets `nightly-failure` when its newest run fails or is cancelled, and a later
-  passing `/ci recipe` clears it only when the newest nightly and Recipe runs
-  all succeed. A Recipe PR that never triggers `/ci recipe` has no
-  `Recipe-Smoke` run and is not blocked. See
+  registers a trusted request `{repository, PR, head SHA, request id}` before
+  dispatch, marks `nightly-failure` pending, and clears it only when the
+  request's current head and Recipe scope succeed and the newest nightly runs
+  all succeed. Scoped failures stay sticky until the same scope passes; stale
+  SHA/request results and superseded/cancelled runs never clear or pass a
+  newer commit. A failed preflight or dispatch blocks. A Recipe PR that never
+  triggers `/ci recipe` has no request state and is not blocked. A failed live
+  `nightly-failure` label read now fails the gate closed instead of assuming
+  the label is clear. See
   [`/ci recipe`](../../community/slash-commands.md#ci-recipe).
 - A run cancelled by the scheduled drain (a scheduled run force-cancelling
   in-flight PR runs before its tests start; see

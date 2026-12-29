@@ -22,8 +22,10 @@ they are not wired into any CI lane.
 | `codeowner_gate.py` | CODEOWNERS coverage + approval checks inside the gate job. |
 | `refresh_ci_gate.py` | Re-runs the gate job in place; used by `bot_ci_gate_refresh.yaml`. |
 | `coverage_comment.py` | Posts the coverage recommendation comment; used by `_selected_tests.yaml`. |
-| `nightly_result_label.py` | Applies/removes the `nightly-failure` label from nightly and `/ci recipe` Recipe-Smoke results; used by `bot_nightly_result_label.yaml`. |
-| `recipe_smoke.py` | Resolves the `/ci recipe` PR preview render, emits the minimal SIT smoke config, and posts the PR result comment; used by `recipe_smoke.yaml`. |
+| `nightly_result_label.py` | Applies/removes the `nightly-failure` label from nightly and `/ci recipe` Recipe-Smoke results, binding Recipe verdicts to the registered request, head SHA and scoped failures; used by `bot_nightly_result_label.yaml`. |
+| `recipe_smoke.py` | Registers `/ci recipe` requests, validates the PR preview render, emits the compact NPU probe spec, and updates the bot-authored request/result state comment; used by `pr_recipe_command.yml` and `recipe_smoke.yaml`. |
+| `recipe_smoke_probe.py` | Trusted NPU-side probe: starts one `vllm serve`, waits for HTTP 200 `/health`, sends exactly one `curl` `你好` request, writes evidence, and verifies it fails closed; used by `recipe_smoke.yaml`. |
+| `recipe_common.py` | Stdlib-only Recipe URL / launch / env-expansion helpers shared by `recipe_smoke.py` and `recipe_smoke_probe.py`. |
 | `command_router.py` | Parses PR/issue slash commands (including `/ci recipe`) and dispatches `repository_dispatch` events; used by `slash_command_dispatch.yml`. |
 | `ai_review.py` | AI code review agent runner; used by `ai_review.yml`. |
 

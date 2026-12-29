@@ -72,6 +72,11 @@ NIGHTLY_FAILURE_REASON = (
     " re-evaluated, once the latest non-presmoke nightly and /ci recipe runs succeed;"
     " /ci nightly --presmoke runs neither set nor clear it."
 )
+NIGHTLY_LABEL_READ_FAILED_REASON = (
+    "The 'nightly-failure' label could not be read from GitHub, so ci-gate fails closed "
+    "instead of assuming the gate is clear. Retry the gate evaluation (for example comment "
+    "'/ci run' or wait for the next CI event) once the GitHub API is reachable."
+)
 
 
 def add_reason(reasons: list[str], reason: str) -> None:
@@ -94,10 +99,10 @@ def check_nightly_label(env: Mapping[str, str]) -> str:
     call and the job's completion. That residual window is reconciled by
     the comment bot once the run finishes (it re-runs this job when the
     nightly block is the only failure left and the label is gone). Fails
-    open on API errors: a transient outage must not block every PR, and
-    the next gate run re-reads the label. The verdict travels through
-    NIGHTLY_LABEL_FILE so python's stdout stays free for ::warning::
-    annotations - a bypassed label check must at least be visible.
+    closed on API errors: an unverifiable label must not let the gate go
+    green; persistent failures return ``"error"`` and the caller adds a
+    blocking reason. The verdict travels through NIGHTLY_LABEL_FILE so
+    python's stdout stays free for ::warning:: annotations.
     """
     repo = env["GITHUB_REPOSITORY"]
     pr = env["PR_NUMBER"]
@@ -110,7 +115,7 @@ def check_nightly_label(env: Mapping[str, str]) -> str:
             "Accept": "application/vnd.github+json",
         },
     )
-    verdict = "false"
+    verdict = "error"
     bypassed = False
     for attempt in (1, 2):
         try:
@@ -123,7 +128,7 @@ def check_nightly_label(env: Mapping[str, str]) -> str:
             # carries x-ratelimit-remaining: 0 and most secondary limits
             # carry Retry-After, but neither header is guaranteed on a
             # secondary-limit 403, so every 403/429 is retried once: a
-            # genuine scope or permission error is permanent and fails open
+            # genuine scope or permission error is permanent and fails closed
             # after that single extra attempt. 5xx are transient. Failing
             # open on a throttle would let a set label pass the gate.
             if (500 <= error.code < 600 or error.code in (403, 429)) and attempt == 1:
@@ -137,21 +142,20 @@ def check_nightly_label(env: Mapping[str, str]) -> str:
                     delay = min(int(retry_after), 60) if retry_after.isdigit() else 60
                 time.sleep(delay)
                 continue
-            print(f"::warning::reading PR labels failed with HTTP {error.code}; assuming no nightly-failure label.")
+            print(f"::warning::reading PR labels failed with HTTP {error.code}; failing closed.")
             bypassed = True
             break
-        except Exception as error:  # noqa: BLE001 - fail open, keep the gate running
+        except Exception as error:  # noqa: BLE001 - fail closed, keep the gate running
             # Timeouts and connection resets are also transient.
             if attempt == 1:
                 time.sleep(2)
                 continue
-            print(f"::warning::could not read PR labels ({error}); assuming no nightly-failure label.")
+            print(f"::warning::could not read PR labels ({error}); failing closed.")
             bypassed = True
             break
     with open(out, "w") as handle:
         handle.write(verdict)
-    # Record the bypass so the comment bot can warn on the PR: the gate
-    # failed open, and only the run log would show it otherwise.
+    # Record the read failure so the comment bot can surface it on the PR.
     bypass_file = env.get("NIGHTLY_LABEL_BYPASS_FILE", "")
     if bypass_file:
         with open(bypass_file, "w") as handle:
@@ -186,9 +190,10 @@ def handle_waiver(
         return None
     base_checkout_outcome = env.get("BASE_CHECKOUT_OUTCOME", "")
     if base_checkout_outcome == "success" and confirm_waiver(waiver_script):
-        # The nightly-failure check ran before this exit: the label records
-        # a failed /nightly run on this PR, which the waiver does not erase.
-        if has_nightly_failure == "true":
+        # The nightly/recipe label check ran before this exit: a failure or a
+        # label read error is already in the reasons list and the waiver does
+        # not erase it.
+        if reasons:
             write_failure_file(str(failure_file), reasons)
             print(f"=== CI Gate: FAILED ({len(reasons)} problem(s)) ===")
             return 1
@@ -463,6 +468,8 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
     has_nightly_failure = check_nightly_label(env)
     if has_nightly_failure == "true":
         add_reason(reasons, NIGHTLY_FAILURE_REASON)
+    elif has_nightly_failure == "error":
+        add_reason(reasons, NIGHTLY_LABEL_READ_FAILED_REASON)
 
     waiver_exit = handle_waiver(env, reasons, args.waiver_script, failure_file, has_nightly_failure)
     if waiver_exit is not None:

@@ -171,7 +171,7 @@ This triggers `workflow_dispatch` on the `schedule_nightly_test_*.yaml` workflow
 
 ### /ci recipe
 
-Run a lightweight, opt-in pre-merge availability gate for a Recipe PR. It uses the **PR preview** render (not the published recipes.vllm.ai site), starts a single-node service with the preview's `vllm serve` command and environment, and sends one basic `curl` chat-completion request with the prompt `你好`. The run passes when the request returns HTTP 200 and the response text is non-empty; no performance, accuracy, or benchmark workload runs.
+Run a lightweight, opt-in pre-merge availability gate for a Recipe PR. It uses the **PR preview** render (not the published recipes.vllm.ai site), starts a single-node service from the fixed trusted Nightly image with the preview's `vllm serve` command and environment, and sends one basic `curl` chat-completion request with the prompt `你好`. The run passes when the request returns HTTP 200 and the response text is non-empty; no performance, accuracy, or benchmark workload runs.
 
 **Trigger:** `/ci recipe` is a sufficient but not required condition. Whether to trigger is entirely up to the Recipe Feature Owner (FO); nothing runs automatically, and an untriggered Recipe PR is **never blocked** by this gate. Post a new PR comment:
 
@@ -180,9 +180,10 @@ Run a lightweight, opt-in pre-merge availability gate for a Recipe PR. It uses t
 | `/ci recipe` | Smoke-test the single Recipe changed by this PR (`recipes/overlays/**/*.yaml` or `recipes/models/**/*.yaml`). |
 | `/ci recipe --recipe <hf_id>` | Choose the Recipe explicitly, for example `--recipe Qwen/Qwen3.8-27B`. Required when the PR changes more than one Recipe. |
 | `/ci recipe --recipe <hf_id> --hardware <hw> --variant <variant>` | Override the preview metadata's default Ascend hardware / variant, for example `--hardware ascend_910b --variant ascend_w8a8`. |
-| `/ci recipe --preview-url <url>` | Point at an explicit PR preview origin. It must be `https://vllm-recipes-git-preview-vllm-ascend-pr-<PR>-inferact-inc.vercel.app` for the same PR; the published `recipes.vllm.ai` origin is rejected. |
+| `/ci recipe --recipe-pr <PR>` | Use the Recipes Preview built for another PR, for example when a wrapper PR tests a Recipe PR's preview. The preview PR does not have to equal the current PR. |
+| `/ci recipe --preview-url <url>` | Point at an explicit PR preview origin. It must be `https://vllm-recipes-git-preview-<source>-pr-<PR>-inferact-inc.vercel.app` for the configured preview source (`RECIPES_PREVIEW_SOURCE`, default `vllm-ascend`); the published `recipes.vllm.ai` origin is rejected. |
 
-**Preview source:** without `--preview-url`, the handler derives the preview site from the PR number (`https://vllm-recipes-git-preview-vllm-ascend-pr-<PR>-inferact-inc.vercel.app`), resolves the changed Recipe id, fetches the preview's `<hf_id>.json` metadata, picks an Ascend hardware/variant (or uses `--hardware`/`--variant`), and then fetches the preview render JSON. The preview deployment is built asynchronously by the Recipes Preview workflow (see `recipes/README.md`); if it is missing or not ready yet, the triggered run fails with a preview HTTP error and can be retried with `/ci recipe` after the preview finishes.
+**Preview source:** without `--preview-url`/`--recipe-pr`, the handler derives the preview site from the current PR number; `--recipe-pr` derives it from the named Recipe PR. It resolves the changed Recipe id (renamed files use the new path, removed files are ignored), fetches the preview's `<hf_id>.json` metadata, picks an Ascend hardware/variant (or uses `--hardware`/`--variant`), and then fetches the preview render JSON. Preview redirects are refused; `selection.adjusted` fallbacks, non-`single_node` topologies and ambiguous device-parallel flags are rejected. The preview response must expose its rendered source commit SHA (from the preview lock / renderer source) and that SHA must match the registered PR head; a missing or mismatched preview commit fails closed as not-ready/stale. The preview deployment is built asynchronously by the Recipes Preview workflow (see `recipes/README.md`); if it is missing or not ready yet, the triggered run fails with a preview HTTP error and can be retried with `/ci recipe` after the preview finishes.
 
 **Examples:**
 
@@ -192,11 +193,14 @@ Run a lightweight, opt-in pre-merge availability gate for a Recipe PR. It uses t
 
 # Explicitly choose a Recipe and override the preview's default hardware/variant
 /ci recipe --recipe Qwen/Qwen3.8-27B --hardware ascend_910b --variant ascend_w8a8
+
+# Smoke a Recipe PR preview from another (wrapper) PR
+/ci recipe --recipe-pr 1234 --recipe Qwen/Qwen3.8-27B
 ```
 
 **Scope:** `/ci recipe` covers single-node Recipes (`deploy_type: single_node`). Multi-node and PD Recipes are rejected with a pointer to `/ci nightly <case>`.
 
-**Merge blocking:** once triggered, `/ci recipe` follows the same merge-gating convention as `/ci nightly`. The `Recipe-Smoke` workflow's newest non-superseded run is aggregated into the `nightly-failure` label: `failure`, `cancelled`, `timed_out`, or `startup_failure` sets the label and `ci-gate` blocks merging; a later passing `/ci recipe` clears it only when every newest triggered nightly and Recipe run succeeds. The label persists across pushes until a later run passes, and an untriggered PR has no `Recipe-Smoke` run and no block. Fix the Recipe or preview and comment `/ci recipe` again to retry.
+**Merge blocking:** once triggered, `/ci recipe` follows the same merge-gating convention as `/ci nightly`, but with request/commit/scope binding. The trusted handler registers `{repository, PR, head SHA, request id}` in a bot-authored PR state comment, marks the `nightly-failure` label pending (fail-closed) and requests a `ci-gate` re-evaluation before dispatching `Recipe-Smoke`. A run passes only when the trusted fixed-image probe starts the service, sends exactly one `curl` request, verifies HTTP 200 + non-empty text, and the always-run evidence check succeeds. `failure`, `cancelled`, `timed_out`, `startup_failure` or a failed preflight/dispatch leaves the label set and `ci-gate` blocked. A later `/ci recipe` request for the same PR head clears the label only when its scope and every latest triggered nightly/recipe run succeed; failures of one Recipe/hardware/variant scope stay sticky until that same scope succeeds. Results from an older request id, an old head SHA, or a superseded/cancelled run never clear the current gate or mark the new commit as passed. An untriggered PR has no request state and is never blocked. For a pass to become green, wait for the `ci-gate` check to finish updating (the result comment shows the request/preview/commit identity).
 
 **Permission:** the PR author, or users with triage+ permission on the repository.
 

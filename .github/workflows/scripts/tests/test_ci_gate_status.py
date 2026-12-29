@@ -792,9 +792,10 @@ class TestReport:
             nightly_check_failed=True,
         )
         verdict = cgs.build_verdict(gate)
-        assert verdict.state == "success"
+        assert verdict.state == "failure"
+        assert verdict.reasons == [cgs.NIGHTLY_LABEL_READ_FAILED_REASON]
         report = cgs.render_report(verdict, gate, "u")
-        assert "read failed (gate failed open)" in report
+        assert "read failed (gate failed closed)" in report
 
     def test_waived_and_self_owned_files_are_rendered_in_report(self):
         gate = cgs.GateInput(

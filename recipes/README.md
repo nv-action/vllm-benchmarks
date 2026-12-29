@@ -129,8 +129,9 @@ Once enabled, the `Recipes Preview` workflow sends events to
 
 The workflow's `recipes-preview` environment provides a **View deployment**
 link to
-`https://vllm-recipes-git-preview-vllm-ascend-pr-<PR number>-inferact-inc.vercel.app`.
-The renderer uses `preview/vllm-ascend-pr-<PR number>` as the preview branch.
+`https://vllm-recipes-git-preview-<source>-pr-<PR number>-inferact-inc.vercel.app`,
+where `<source>` is `vars.RECIPES_PREVIEW_SOURCE` and defaults to `vllm-ascend`.
+The renderer uses `preview/<source>-pr-<PR number>` as the preview branch.
 The link can appear before the deployment is ready; allow a few minutes for
 the build and check the preview banner for the rendered commit. A successful
 dispatch only confirms that the event was accepted, not that a build passed.
@@ -139,11 +140,15 @@ not advertise a preview URL.
 
 Recipe Feature Owners can optionally validate the preview before merging by
 commenting `/ci recipe` on the PR. The lightweight gate renders the PR preview
-Recipe, starts its single-node service, and sends one basic `curl` `你好`
-inference request; once triggered, a failing run blocks merging through the
-existing `nightly-failure` / `ci-gate` convention, while an untriggered PR is
-not blocked. Wait for the preview deployment to finish before triggering it,
-and see [`/ci recipe`](../docs/source/community/slash-commands.md#ci-recipe)
+Recipe, starts its single-node service from the fixed trusted nightly image
+(never PR-tree test code), and sends one basic `curl` `你好` inference request;
+once triggered, the handler registers the request and keeps the gate pending
+until a passing probe for the current head/scope clears it. Failures block
+merging through the existing `nightly-failure` / `ci-gate` convention, while
+an untriggered PR is not blocked. Wait for the preview deployment to finish
+before triggering it; use `--recipe-pr <PR>` (or `--preview-url`) when testing
+a preview built for another PR. See
+[`/ci recipe`](../docs/source/community/slash-commands.md#ci-recipe)
 for the optional arguments and current single-node scope.
 
 ### Administrator setup and activation
@@ -168,7 +173,8 @@ receiver ignores `source` and would interpret an Ascend PR number as a vLLM PR.
    from creating, updating, or deleting non-preview branches and tags; it
    must not be a bypass actor. See the
    [existing rollout](https://github.com/vllm-project/recipes/pull/1169).
-4. In `vllm-project/vllm-ascend`, create the `recipes-preview` environment.
+4. In the deployment repository (for example `vllm-project/vllm-ascend` or
+   `nv-action/vllm-benchmarks`), create the `recipes-preview` environment.
    Restrict its deployment branches to `main` only, then add the environment
    variable `RECIPES_APP_ID` and environment secret `RECIPES_APP_PRIVATE_KEY`.
    The workflow mints a short-lived installation token scoped to `recipes`.
@@ -176,6 +182,9 @@ receiver ignores `source` and would interpret an Ascend PR number as a vLLM PR.
 5. Set `RECIPES_PREVIEW_ENABLED=true` as a **repository Actions variable**
    (not an environment variable, since the job condition is evaluated before
    entering the environment). Only enable it after the receiver is ready.
+   Optionally set `RECIPES_PREVIEW_SOURCE` (default `vllm-ascend`) if the
+   deployment repository uses a different renderer source id; both the preview
+   dispatch/comment workflows and `/ci recipe` use the same variable.
 6. Use a real overlay PR to verify the `recipe` label, initial preview,
    updated commit after a push, close cleanup, and rebuild after reopening.
    Verify that merging the PR updates the production source lock. A workflow
