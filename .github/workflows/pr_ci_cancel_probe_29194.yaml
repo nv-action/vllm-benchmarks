@@ -1,0 +1,106 @@
+# Temporary scheduler probe for a draft PR against ci-29194-split-base.
+# Separate event names, concurrency groups and workflow paths isolate the probe.
+name: PR CI split cancellation probe
+run-name: >-
+  ${{ format('{0} · PR #{1}',
+             github.event_name == 'pull_request' && 'Cancel stale PR CI' || '/ci cancel',
+             github.event.pull_request.number || github.event.client_payload.pull_request.number) }}
+
+on:
+  pull_request:
+    types: [synchronize]
+    branches: [ci-29194-split-base]
+  repository_dispatch:
+    types: [pr-ci-cancel-29194-split]
+
+# A push cancels pr_test.yaml through its workflow group, even with every job
+# skipped. Manual requests must stay outside that group until authorized.
+concurrency:
+  group: >-
+    ${{ github.event_name == 'pull_request'
+        && format('pr-ci-split-probe-{0}', github.event.pull_request.number)
+        || format('pr-cancel-split-probe-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash -el {0}
+
+permissions: {}
+
+jobs:
+  cancel:
+    if: github.event_name == 'repository_dispatch'
+    name: Force-cancel CI runs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Check user authorization
+        id: auth
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.event.client_payload.github.payload.comment.user.login }}
+          PR_AUTHOR: ${{ github.event.client_payload.pull_request.user.login }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+          import sys
+          import urllib.request
+
+          actor = os.environ["ACTOR"]
+          if actor == os.environ["PR_AUTHOR"]:
+              print(f"User {actor} is the PR author, authorized.", file=sys.stderr)
+              print("authorized=true")
+              raise SystemExit(0)
+          repo = os.environ["REPO"]
+          token = os.environ["GITHUB_TOKEN"]
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/collaborators/{actor}/permission",
+              headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  data = json.loads(resp.read().decode("utf-8"))
+          except Exception as exc:
+              print(f"::error::Failed to query permission for {actor}: {exc}", file=sys.stderr)
+              print("authorized=false")
+              raise SystemExit(0)
+          role = data.get("role_name") or ""
+          legacy = data.get("permission") or ""
+          if role in ("triage", "write", "maintain", "admin") or legacy in ("write", "admin"):
+              print("authorized=true")
+          else:
+              print(f"::error::User {actor} is not the PR author and does not have triage+ permission.", file=sys.stderr)
+              print("authorized=false")
+          PY
+
+
+      - name: Verify the simulated non-author request was rejected
+        if: github.event.client_payload.expect_denied == true
+        env:
+          AUTHORIZED: ${{ steps.auth.outputs.authorized }}
+        run: test "$AUTHORIZED" = false
+
+      - name: Verify the simulated author request was accepted
+        if: github.event.client_payload.expect_denied != true
+        env:
+          AUTHORIZED: ${{ steps.auth.outputs.authorized }}
+        run: test "$AUTHORIZED" = true
+
+      - name: Force-cancel only the specified test probe for this PR
+        if: steps.auth.outputs.authorized == 'true' && github.event.client_payload.expect_denied != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_RUN: ${{ github.event.client_payload.target_run }}
+          PR_NUMBER: ${{ github.event.client_payload.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_RUN" =~ ^[0-9]+$ ]]
+          metadata=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TARGET_RUN")
+          test "$(jq -r .path <<< "$metadata")" = .github/workflows/pr_ci_test_probe_29194.yaml
+          [[ "$(jq -r .display_title <<< "$metadata")" == *"· PR #$PR_NUMBER" ]]
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$TARGET_RUN/force-cancel"

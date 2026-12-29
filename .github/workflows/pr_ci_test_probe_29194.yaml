@@ -1,0 +1,44 @@
+# Temporary scheduler probe for a draft PR against ci-29194-split-base.
+# Separate event names, concurrency groups and workflow paths isolate the probe.
+name: PR CI split test probe
+
+run-name: >-
+  ${{ format('PR CI · {0} · PR #{1}',
+             github.event_name == 'pull_request' && 'basic' ||
+             contains(github.event.client_payload.pull_request.labels.*.name, 'main2main') && 'main2main' ||
+             contains(github.event.client_payload.pull_request.labels.*.name, 'ready-precise') && 'e2e' ||
+             'basic',
+             github.event.pull_request.number || github.event.client_payload.pull_request.number) }}
+
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+    branches:
+      - ci-29194-split-base
+  repository_dispatch:
+    types: [pr-ci-test-29194-split]
+
+defaults:
+  run:
+    shell: bash -el {0}
+
+concurrency:
+  # Only pr_cancel_command.yml preempts this group when the PR head changes.
+  group: pr-ci-split-probe-${{ github.event.pull_request.number || github.event.client_payload.pull_request.number }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  test:
+    name: Hold a simulated suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Wait for cancellation
+        if: github.event.client_payload.finish != true
+        run: sleep 300
+      - name: Finish a new request
+        run: echo "Test request completed"
