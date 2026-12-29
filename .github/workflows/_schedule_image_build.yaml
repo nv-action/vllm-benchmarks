@@ -63,6 +63,12 @@ on:
         HW_TOKEN:
             description: 'Huawei Cloud SWR token for pushing temp tag digests'
             required: false
+        OBS_ACCESS_KEY_ID:
+            description: 'Huawei Cloud OBS access key id for uploading image tarball'
+            required: false
+        OBS_SECRET_ACCESS_KEY:
+            description: 'Huawei Cloud OBS secret access key for uploading image tarball'
+            required: false
 
 env:
   QUAY_REPO: quay.io/ascend/vllm-ascend
@@ -294,6 +300,55 @@ jobs:
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
         fi
         echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+    # Upload the built image as a tarball to OBS (monitor/ascend/vllm-ascend/zhongxin),
+    # mirroring the MindIE-SD pipeline's `obs-upload` usage. The self-hosted k8s
+    # runner has no docker daemon (buildkitd only), so re-run buildx with a cache
+    # hit to export the image as a docker-loadable tarball instead of docker save.
+    # The OBS upload is best-effort (continue-on-error), same as the ccache upload
+    # in the reference pipeline: a failure here must not fail the whole job.
+    - name: Export and upload image tarball to OBS
+      if: ${{ inputs.should_push }}
+      continue-on-error: true
+      env:
+        OBS_ACCESS_KEY: ${{ secrets.OBS_ACCESS_KEY_ID }}
+        OBS_SECRET_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
+        OBS_BUCKET: mindie-pr
+        OBS_ENDPOINT: https://obs.cn-north-4.myhuaweicloud.com
+        OBS_OBJECT_PREFIX: monitor/ascend/vllm-ascend/zhongxin
+        OBS_TARBALL: ${{ runner.temp }}/vllm-ascend-${{ matrix.tag }}-${{ github.run_id }}.tar
+      run: |
+        set -euo pipefail
+        echo "Exporting image tarball to ${OBS_TARBALL}"
+        docker buildx build --builder buildkitd --progress plain \
+          --file ${{ inputs.dockerfile || 'Dockerfile' }} \
+          --platform ${{ matrix.arch }} \
+          --build-arg PIP_INDEX_URL=https://pypi.org/simple \
+          --build-arg COMPILE_CUSTOM_KERNELS=${{ steps.cache-csrc.outputs.cache-hit == 'true' && '0' || '1' }} \
+          --build-arg VLLM_COMMIT=${{ inputs.vllm_commit }} \
+          --cache-from type=registry,ref=${{ env.CACHE_REPO }}:${{ steps.cache-tag.outputs.value }} \
+          --output type=docker,dest="${OBS_TARBALL}" \
+          --provenance=false \
+          .
+        gzip -f "${OBS_TARBALL}"
+        pip install esdk-obs-python --quiet
+        python3 - <<'EOF'
+        import os
+        from obs import ObsClient
+
+        tarball = os.environ['OBS_TARBALL'] + '.gz'
+        object_key = f"{os.environ['OBS_OBJECT_PREFIX']}/{os.path.basename(tarball)}"
+        client = ObsClient(
+            access_key_id=os.environ['OBS_ACCESS_KEY'],
+            secret_access_key=os.environ['OBS_SECRET_KEY'],
+            server=os.environ['OBS_ENDPOINT']
+        )
+        resp = client.putFile(os.environ['OBS_BUCKET'], object_key, tarball)
+        if resp.status < 300:
+            print(f'Uploaded: s3://{os.environ["OBS_BUCKET"]}/{object_key}')
+        else:
+            raise RuntimeError(f'Failed to upload {object_key}: {resp.errorMessage}')
+        EOF
 
     # Some registries clean up untagged digests on a regular basis; add a
     # temporary tag to the pushed digest to prevent it from being removed
