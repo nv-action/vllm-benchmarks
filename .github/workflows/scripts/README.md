@@ -10,7 +10,7 @@ they are not wired into any CI lane.
 
 | File | Purpose |
 | --- | --- |
-| `ci_gate.py` | Gate verdict: aggregates every check into the required `ci-gate` result and the failure comment reasons. Includes the revert-waiver re-verification, the `non_ut_src` label axis, and the live `nightly-failure` label read. |
+| `ci_gate.py` | Gate verdict: aggregates every check into the required `ci-gate` result and the failure comment reasons. Includes the revert-waiver re-verification, the `non_ut_src` label axis, and the live `nightly-failure` / `recipe-failure` label reads. |
 | `selection_mode.py` | Decides the select-tests mode: all / smoke / recommended / none. |
 | `select_tests.py` | Collects, skips, routes and partitions tests into runner groups (`test_groups`). |
 | `coverage.py` | Validates the coverage config (`estimated_times` entries, CPU-UT exclusions). |
@@ -22,7 +22,7 @@ they are not wired into any CI lane.
 | `codeowner_gate.py` | CODEOWNERS coverage + approval checks inside the gate job. |
 | `refresh_ci_gate.py` | Re-runs the gate job in place; used by `bot_ci_gate_refresh.yaml`. |
 | `coverage_comment.py` | Posts the coverage recommendation comment; used by `_selected_tests.yaml`. |
-| `nightly_result_label.py` | Applies/removes the `nightly-failure` label from nightly and `/ci recipe` Recipe-Smoke results, binding Recipe verdicts to the registered request, head SHA and scoped failures; used by `bot_nightly_result_label.yaml`. |
+| `nightly_result_label.py` | Applies/removes `nightly-failure` from Nightly results and the independent `recipe-failure` from `/ci recipe` Recipe-Smoke results, binding Recipe verdicts to the registered request, head SHA and scoped failures; used by `bot_nightly_result_label.yaml`. |
 | `recipe_smoke.py` | Registers `/ci recipe` requests, validates the PR preview render, emits the compact NPU probe spec, and updates the bot-authored request/result state comment; used by `pr_recipe_command.yml` and `recipe_smoke.yaml`. |
 | `recipe_smoke_probe.py` | Trusted NPU-side probe: starts one `vllm serve`, waits for HTTP 200 `/health`, sends exactly one `curl` `你好` request, writes evidence, and verifies it fails closed; used by `recipe_smoke.yaml`. |
 | `recipe_common.py` | Stdlib-only Recipe URL / launch / env-expansion helpers shared by `recipe_smoke.py` and `recipe_smoke_probe.py`. |

@@ -24,6 +24,8 @@ OLD_HEAD = "1111111111111111111111111111111111111111"
 
 def test_recipe_smoke_runs_join_the_nightly_failure_aggregate() -> None:
     assert ("recipe_smoke.yaml", "Recipe-Smoke") in nrl.WORKFLOWS
+    assert nrl.RECIPE_WORKFLOW == ("recipe_smoke.yaml", "Recipe-Smoke")
+    assert ("recipe_smoke.yaml", "Recipe-Smoke") not in nrl.NIGHTLY_WORKFLOWS
     assert nrl.parse_pr_number(f"Recipe-Smoke (PR) 42 sha={HEAD} req=comment-7") == 42
     assert nrl.parse_pr_number("Nightly-A2 (PR) 42 [presmoke]") == 42
     assert nrl.parse_pr_number("Recipe-Smoke (scheduled)") is None
@@ -176,11 +178,11 @@ def test_main_recipe_failure_blocks_and_nudges_gate(monkeypatch) -> None:
     monkeypatch.setattr(nrl, "github", fake_github)
     monkeypatch.setattr(nrl, "fetch_recipe_state", lambda repo, token, pr: _recipe_state("failure"))
     monkeypatch.setattr(nrl, "workflow_runs", fake_workflow_runs)
-    monkeypatch.setattr(nrl, "add_label", lambda repo, token, pr: calls["added"].append(pr))
-    monkeypatch.setattr(nrl, "remove_label", lambda repo, token, pr: None)
+    monkeypatch.setattr(nrl, "add_label", lambda repo, token, pr, label: calls["added"].append((pr, label)))
+    monkeypatch.setattr(nrl, "remove_label", lambda repo, token, pr, label: None)
     monkeypatch.setattr(nrl, "nudge_gate", lambda repo, token, pull: calls["nudged"].append(pull["number"]))
     assert nrl.main() == 0
-    assert calls == {"added": [42], "nudged": [42]}
+    assert calls == {"added": [(42, "recipe-failure")], "nudged": [42]}
 
 
 def test_main_recipe_success_clears_label_and_nudges_gate(monkeypatch) -> None:
@@ -200,7 +202,7 @@ def test_main_recipe_success_clears_label_and_nudges_gate(monkeypatch) -> None:
                 {},
             )
         if path.startswith("/repos/o/r/issues/42/labels"):
-            return 200, [{"name": "nightly-failure"}], {}
+            return 200, [{"name": "nightly-failure"}, {"name": "recipe-failure"}], {}
         raise AssertionError(f"unexpected github call {path}")
 
     def fake_workflow_runs(repo, token, workflow_file, created_before):
@@ -214,8 +216,161 @@ def test_main_recipe_success_clears_label_and_nudges_gate(monkeypatch) -> None:
     monkeypatch.setattr(nrl, "github", fake_github)
     monkeypatch.setattr(nrl, "fetch_recipe_state", lambda repo, token, pr: _recipe_state("success"))
     monkeypatch.setattr(nrl, "workflow_runs", fake_workflow_runs)
-    monkeypatch.setattr(nrl, "add_label", lambda repo, token, pr: None)
-    monkeypatch.setattr(nrl, "remove_label", lambda repo, token, pr: calls["removed"].append(pr))
+    monkeypatch.setattr(nrl, "add_label", lambda repo, token, pr, label: None)
+    monkeypatch.setattr(nrl, "remove_label", lambda repo, token, pr, label: calls["removed"].append((pr, label)))
     monkeypatch.setattr(nrl, "nudge_gate", lambda repo, token, pull: calls["nudged"].append(pull["number"]))
     assert nrl.main() == 0
-    assert calls == {"removed": [42], "nudged": [42]}
+    assert calls == {"removed": [(42, "recipe-failure")], "nudged": [42]}
+
+
+def test_recipe_failure_preserves_existing_nightly_label(monkeypatch) -> None:
+    calls: dict[str, list] = {"added": [], "removed": []}
+
+    def fake_github(path, token, method="GET", payload=None):
+        if path == "/repos/o/r/pulls/42":
+            return (
+                200,
+                {
+                    "number": 42,
+                    "state": "open",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "head": {"sha": HEAD},
+                    "base": {"ref": "main"},
+                },
+                {},
+            )
+        if path.startswith("/repos/o/r/issues/42/labels"):
+            return 200, [{"name": "nightly-failure"}], {}
+        raise AssertionError(f"unexpected github call {path}")
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("DISPLAY_TITLE", f"Recipe-Smoke (PR) 42 sha={HEAD} req=comment-7")
+    monkeypatch.setattr(nrl, "github", fake_github)
+    monkeypatch.setattr(nrl, "fetch_recipe_state", lambda repo, token, pr: _recipe_state("failure"))
+    monkeypatch.setattr(nrl, "workflow_runs", lambda *a: ([_run(conclusion="failure")], False))
+    monkeypatch.setattr(nrl, "add_label", lambda repo, token, pr, label: calls["added"].append((pr, label)))
+    monkeypatch.setattr(nrl, "remove_label", lambda repo, token, pr, label: calls["removed"].append((pr, label)))
+    monkeypatch.setattr(nrl, "nudge_gate", lambda *a: None)
+    assert nrl.main() == 0
+    assert calls == {"added": [(42, "recipe-failure")], "removed": []}
+
+
+def test_nightly_success_only_clears_nightly_failure(monkeypatch) -> None:
+    calls: dict[str, list] = {"added": [], "removed": [], "nudged": []}
+    nightly_run = {
+        "display_title": "Nightly-A2 (PR) 42",
+        "conclusion": "success",
+        "status": "completed",
+        "created_at": "2026-01-02T00:00:00Z",
+        "id": 50,
+    }
+
+    def fake_github(path, token, method="GET", payload=None):
+        if path == "/repos/o/r/pulls/42":
+            return (
+                200,
+                {
+                    "number": 42,
+                    "state": "open",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "head": {"sha": HEAD},
+                    "base": {"ref": "main"},
+                },
+                {},
+            )
+        if path.startswith("/repos/o/r/issues/42/labels"):
+            return 200, [{"name": "nightly-failure"}, {"name": "recipe-failure"}], {}
+        raise AssertionError(f"unexpected github call {path}")
+
+    def fake_workflow_runs(repo, token, workflow_file, created_before):
+        if workflow_file == "schedule_nightly_test_a2.yaml":
+            return ([nightly_run], False)
+        return ([], False)
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("DISPLAY_TITLE", "Nightly-A2 (PR) 42")
+    monkeypatch.setattr(nrl, "github", fake_github)
+    monkeypatch.setattr(
+        nrl,
+        "fetch_recipe_state",
+        lambda *a: (_ for _ in ()).throw(AssertionError("nightly event must not read Recipe state")),
+    )
+    monkeypatch.setattr(nrl, "workflow_runs", fake_workflow_runs)
+    monkeypatch.setattr(nrl, "add_label", lambda repo, token, pr, label: calls["added"].append((pr, label)))
+    monkeypatch.setattr(nrl, "remove_label", lambda repo, token, pr, label: calls["removed"].append((pr, label)))
+    monkeypatch.setattr(nrl, "nudge_gate", lambda repo, token, pull: calls["nudged"].append(pull["number"]))
+    assert nrl.main() == 0
+    assert calls == {"added": [], "removed": [(42, "nightly-failure")], "nudged": [42]}
+
+
+def test_nightly_failure_adds_nightly_label_not_recipe_label(monkeypatch) -> None:
+    calls: dict[str, list] = {"added": [], "removed": []}
+    nightly_run = {
+        "display_title": "Nightly-A3 (PR) 42",
+        "conclusion": "failure",
+        "status": "completed",
+        "created_at": "2026-01-02T00:00:00Z",
+        "id": 51,
+    }
+
+    def fake_github(path, token, method="GET", payload=None):
+        if path == "/repos/o/r/pulls/42":
+            return (
+                200,
+                {
+                    "number": 42,
+                    "state": "open",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "head": {"sha": HEAD},
+                    "base": {"ref": "main"},
+                },
+                {},
+            )
+        if path.startswith("/repos/o/r/issues/42/labels"):
+            return 200, [], {}
+        raise AssertionError(f"unexpected github call {path}")
+
+    def fake_workflow_runs(repo, token, workflow_file, created_before):
+        if workflow_file == "schedule_nightly_test_a3.yaml":
+            return ([nightly_run], False)
+        return ([], False)
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("DISPLAY_TITLE", "Nightly-A3 (PR) 42")
+    monkeypatch.setattr(nrl, "github", fake_github)
+    monkeypatch.setattr(nrl, "workflow_runs", fake_workflow_runs)
+    monkeypatch.setattr(nrl, "add_label", lambda repo, token, pr, label: calls["added"].append((pr, label)))
+    monkeypatch.setattr(nrl, "remove_label", lambda repo, token, pr, label: calls["removed"].append((pr, label)))
+    monkeypatch.setattr(nrl, "nudge_gate", lambda repo, token, pull: None)
+    assert nrl.main() == 0
+    assert calls == {"added": [(42, "nightly-failure")], "removed": []}
+
+
+def test_ensure_label_handles_recipe_failure_idempotently(monkeypatch) -> None:
+    calls: list[tuple[str, str, dict | None]] = []
+
+    def existing(path, token, method="GET", payload=None):
+        calls.append((method, path, payload))
+        return 200, {"name": "recipe-failure"}, {}
+
+    monkeypatch.setattr(nrl, "github", existing)
+    nrl.ensure_label("o/r", "tok", nrl.RECIPE_LABEL)
+    assert calls == [("GET", "/repos/o/r/labels/recipe-failure", None)]
+
+    calls.clear()
+
+    def missing_then_exists(path, token, method="GET", payload=None):
+        calls.append((method, path, payload))
+        if method == "GET":
+            return 404, None, {}
+        return 422, None, {}
+
+    monkeypatch.setattr(nrl, "github", missing_then_exists)
+    nrl.ensure_label("o/r", "tok", nrl.RECIPE_LABEL)
+    assert calls[0] == ("GET", "/repos/o/r/labels/recipe-failure", None)
+    assert calls[1][0] == "POST" and calls[1][1] == "/repos/o/r/labels"
+    assert calls[1][2]["name"] == "recipe-failure"
+    assert "/ci recipe" in calls[1][2]["description"]

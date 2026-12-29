@@ -63,20 +63,28 @@ from pathlib import Path
 RUN_SELECTED_TESTS_TIMEOUT_NOTE = "'cancelled' means a job timed out or was cancelled"
 
 NIGHTLY_FAILURE_REASON = (
-    "The 'nightly-failure' label is set: a /ci nightly or /ci recipe run triggered on this PR failed"
-    " (or was cancelled / timed out / failed to start). Fix the failure, then retry /ci recipe"
-    " for a Recipe smoke run, or retry with '/ci nightly <test names>' or '/ci nightly all'"
-    " ('/ci nightly all --a3-560t' for A3-560T; a bare '/ci nightly' never dispatches). If you"
-    " pushed a new commit, also comment '/ci run': pushing alone does not start E2E, so no ci-gate"
-    " check exists for the new head. The label is removed automatically, and this gate"
-    " re-evaluated, once the latest non-presmoke nightly and /ci recipe runs succeed;"
-    " /ci nightly --presmoke runs neither set nor clear it."
+    "The 'nightly-failure' label is set: a /ci nightly run triggered on this PR failed"
+    " (or was cancelled / timed out / failed to start). Fix the failure, then retry with"
+    " '/ci nightly <test names>' or '/ci nightly all' ('/ci nightly all --a3-560t' for"
+    " A3-560T; a bare '/ci nightly' never dispatches). If you pushed a new commit, also"
+    " comment '/ci run': pushing alone does not start E2E, so no ci-gate check exists"
+    " for the new head. The label is removed automatically, and this gate re-evaluated,"
+    " once the latest non-presmoke nightly runs succeed; /ci nightly --presmoke runs"
+    " neither set nor clear it."
+)
+RECIPE_FAILURE_REASON = (
+    "The 'recipe-failure' label is set: a /ci recipe run triggered on this PR failed, is pending"
+    " verification, or was cancelled / timed out / failed to start. Fix the Recipe or preview,"
+    " then retry with '/ci recipe' (add --recipe/--hardware/--variant/--recipe-pr if needed)."
+    " The 'recipe-failure' label is removed automatically, and this gate re-evaluated, once the"
+    " current Recipe request succeeds; 'nightly-failure' is tracked independently."
 )
 NIGHTLY_LABEL_READ_FAILED_REASON = (
-    "The 'nightly-failure' label could not be read from GitHub, so ci-gate fails closed "
+    "The 'nightly-failure' / 'recipe-failure' labels could not be read from GitHub, so ci-gate fails closed "
     "instead of assuming the gate is clear. Retry the gate evaluation (for example comment "
     "'/ci run' or wait for the next CI event) once the GitHub API is reachable."
 )
+FAILURE_LABEL_READ_FAILED_REASON = NIGHTLY_LABEL_READ_FAILED_REASON
 
 
 def add_reason(reasons: list[str], reason: str) -> None:
@@ -85,24 +93,21 @@ def add_reason(reasons: list[str], reason: str) -> None:
     print(f"::error::{reason}")
 
 
-def check_nightly_label(env: Mapping[str, str]) -> str:
-    """Read the PR's labels live and report whether nightly-failure is set.
+def check_failure_labels(env: Mapping[str, str]) -> dict[str, str]:
+    """Read the PR's labels live and report nightly-failure/recipe-failure state.
 
-    The nightly-failure label is applied/removed AFTER this job first ran
-    (by the nightly-result bot), and this job is often re-run in place
+    The labels are applied/removed AFTER this job first ran (by the
+    nightly-result bot), and this job is often re-run in place
     (refresh_ci_gate.py, /ignore-owner, the nightly-result bot) with the
     original event payload. The payload's label snapshot is therefore
     stale, so the live labels are queried instead. The read runs BEFORE
     the waiver exit - a verified revert waiver must not bypass a failed
-    /nightly - and everything between it and the verdict is local string
-    comparison, so the stale-red window stays the moments between this API
-    call and the job's completion. That residual window is reconciled by
-    the comment bot once the run finishes (it re-runs this job when the
-    nightly block is the only failure left and the label is gone). Fails
-    closed on API errors: an unverifiable label must not let the gate go
-    green; persistent failures return ``"error"`` and the caller adds a
-    blocking reason. The verdict travels through NIGHTLY_LABEL_FILE so
-    python's stdout stays free for ::warning:: annotations.
+    /ci nightly or /ci recipe - and everything between it and the verdict
+    is local string comparison. Persistent API failures return ``"error"``
+    for every label and the caller adds a blocking reason (fail closed).
+    The nightly verdict is still written to NIGHTLY_LABEL_FILE for
+    backwards compatibility; the recipe verdict is written to
+    RECIPE_LABEL_FILE when provided.
     """
     repo = env["GITHUB_REPOSITORY"]
     pr = env["PR_NUMBER"]
@@ -115,13 +120,14 @@ def check_nightly_label(env: Mapping[str, str]) -> str:
             "Accept": "application/vnd.github+json",
         },
     )
-    verdict = "error"
+    labels = ("nightly-failure", "recipe-failure")
+    verdicts = {label: "error" for label in labels}
     bypassed = False
     for attempt in (1, 2):
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 names = {label["name"] for label in json.load(response)}
-            verdict = "true" if "nightly-failure" in names else "false"
+            verdicts = {label: "true" if label in names else "false" for label in labels}
             break
         except urllib.error.HTTPError as error:
             # GitHub reports throttling as 403 or 429. A primary limit
@@ -154,13 +160,22 @@ def check_nightly_label(env: Mapping[str, str]) -> str:
             bypassed = True
             break
     with open(out, "w") as handle:
-        handle.write(verdict)
+        handle.write(verdicts["nightly-failure"])
+    recipe_out = env.get("RECIPE_LABEL_FILE", "")
+    if recipe_out:
+        with open(recipe_out, "w") as handle:
+            handle.write(verdicts["recipe-failure"])
     # Record the read failure so the comment bot can surface it on the PR.
     bypass_file = env.get("NIGHTLY_LABEL_BYPASS_FILE", "")
     if bypass_file:
         with open(bypass_file, "w") as handle:
             handle.write("true" if bypassed else "")
-    return verdict
+    return verdicts
+
+
+def check_nightly_label(env: Mapping[str, str]) -> str:
+    """Backwards-compatible nightly label verdict helper."""
+    return check_failure_labels(env)["nightly-failure"]
 
 
 def confirm_waiver(waiver_script: str) -> bool:
@@ -174,16 +189,16 @@ def handle_waiver(
     reasons: list[str],
     waiver_script: str,
     failure_file: Path,
-    has_nightly_failure: str,
+    label_verdicts: Mapping[str, str],
 ) -> int | None:
     """Return the exit code for a waiver run, or None for a regular run.
 
     This branch is self-contained, like the bash it replaces: a verified
     waiver exits green immediately; an unverifiable one reports exactly one
     reason and exits - neither falls through to the regular verdict logic.
-    A verified waiver does not erase a failed /nightly: the nightly check
-    ran before this branch, so its reason is already in the list, and the
-    branch fails with it instead of exiting green.
+    A verified waiver does not erase a failed /nightly or /ci recipe: the
+    label check ran before this branch, so its reason is already in the
+    list, and the branch fails with it instead of exiting green.
     """
     verified_label_event = env.get("REVERT_VERIFIED_LABEL_EVENT", "")
     if not verified_label_event:
@@ -203,7 +218,7 @@ def handle_waiver(
     return 1
 
 
-def print_summary(env: Mapping[str, str], has_nightly_failure: str) -> None:
+def print_summary(env: Mapping[str, str], label_verdicts: Mapping[str, str]) -> None:
     """Echo every input the verdict was built from, for the run log."""
     selection_result = env.get("SELECT_TESTS_RESULT", "")
     print("=== CI Gate Summary ===")
@@ -219,7 +234,8 @@ def print_summary(env: Mapping[str, str], has_nightly_failure: str) -> None:
     print(f"select-tests: {selection_result} (source: {env.get('SELECTION_SOURCE') or 'unknown'})")
     print(f"has_tests: {'true' if env.get('HAS_TESTS') == 'true' else 'false'}")
     print(f"labels: main2main={env.get('HAS_MAIN2MAIN', '')} ready-precise={env.get('HAS_READY_PRECISE', '')}")
-    print(f"nightly-failure label: {has_nightly_failure}")
+    print(f"nightly-failure label: {label_verdicts.get('nightly-failure', '')}")
+    print(f"recipe-failure label: {label_verdicts.get('recipe-failure', '')}")
     matched_modules = env.get("MATCHED_MODULES", "")
     if selection_result == "success" and matched_modules.strip():
         print(f"matched_modules: {matched_modules}")
@@ -461,23 +477,25 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
     failure_file.unlink(missing_ok=True)
     reasons: list[str] = []
 
-    # The nightly-failure check runs before the waiver exit so a verified
-    # revert waiver cannot bypass it, and unconditionally ahead of the
-    # regular checks: it must fail the gate even when lint or UT already
-    # failed, so the reader sees the nightly block too.
-    has_nightly_failure = check_nightly_label(env)
-    if has_nightly_failure == "true":
+    # The failure-label check (nightly-failure / recipe-failure) runs before
+    # the waiver exit so a verified revert waiver cannot bypass it, and
+    # unconditionally ahead of the regular checks: it must fail the gate
+    # even when lint or UT already failed, so the reader sees both blocks.
+    label_verdicts = check_failure_labels(env)
+    if label_verdicts.get("nightly-failure") == "true":
         add_reason(reasons, NIGHTLY_FAILURE_REASON)
-    elif has_nightly_failure == "error":
+    if label_verdicts.get("recipe-failure") == "true":
+        add_reason(reasons, RECIPE_FAILURE_REASON)
+    if "error" in label_verdicts.values():
         add_reason(reasons, NIGHTLY_LABEL_READ_FAILED_REASON)
 
-    waiver_exit = handle_waiver(env, reasons, args.waiver_script, failure_file, has_nightly_failure)
+    waiver_exit = handle_waiver(env, reasons, args.waiver_script, failure_file, label_verdicts)
     if waiver_exit is not None:
         if reasons:
             write_failure_file(args.failure_file, reasons)
         return waiver_exit
 
-    print_summary(env, has_nightly_failure)
+    print_summary(env, label_verdicts)
     # extend, not reassign: the nightly reason added above must survive into
     # the failure file, like the bash REASONS array it replaces.
     reasons.extend(collect_reasons(env))

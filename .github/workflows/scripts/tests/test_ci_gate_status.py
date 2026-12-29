@@ -145,6 +145,32 @@ class TestVerdicts:
         assert verdict.state == "failure"
         assert verdict.reasons[0] == cgs.NIGHTLY_FAILURE_REASON
 
+    def test_recipe_failure_blocks_a_green_run(self):
+        gate = cgs.GateInput(
+            labels={"ready-precise"},
+            suites=green({}, ["ci-basic", "ci-e2e"]),
+            context_facts=source_facts(),
+            recipe_failure=True,
+        )
+        verdict = cgs.build_verdict(gate)
+        assert verdict.state == "failure"
+        assert verdict.reasons == [cgs.RECIPE_FAILURE_REASON]
+
+    def test_both_failure_labels_block_and_report_both(self):
+        gate = cgs.GateInput(
+            labels=set(),
+            suites=green({}, ["ci-basic", "ci-e2e"]),
+            context_facts=source_facts(),
+            nightly_failure=True,
+            recipe_failure=True,
+        )
+        verdict = cgs.build_verdict(gate)
+        assert verdict.state == "failure"
+        assert verdict.reasons == [cgs.NIGHTLY_FAILURE_REASON, cgs.RECIPE_FAILURE_REASON]
+        report = cgs.render_report(verdict, gate, "u")
+        assert "| nightly-failure label | set |" in report
+        assert "| recipe-failure label | set |" in report
+
     def test_main2main_green_passes_without_precise(self):
         gate = cgs.GateInput(
             labels={"main2main"}, suites=green({}, ["ci-basic", "ci-e2e-main2main"]), context_facts=source_facts()
@@ -167,6 +193,11 @@ class TestWaiverVerdicts:
         verdict = cgs.build_verdict(self.waiver_gate(nightly_failure=True))
         assert verdict.state == "failure"
         assert verdict.reasons[0] == cgs.NIGHTLY_FAILURE_REASON
+
+    def test_waiver_does_not_bypass_a_failed_recipe(self):
+        verdict = cgs.build_verdict(self.waiver_gate(recipe_failure=True))
+        assert verdict.state == "failure"
+        assert verdict.reasons[0] == cgs.RECIPE_FAILURE_REASON
 
     def test_verified_waiver_skips_the_codeowners_gate(self):
         # Even when ci-basic is green, a verified waiver must not leak CODEOWNERS
@@ -568,7 +599,7 @@ class TestSuiteResultsAttachment:
             "read_pr_path_facts",
             lambda r, n, t: {"non_ut_src": "true", "ci_pipeline_logic": "false"},
         )
-        monkeypatch.setattr(cgs, "read_nightly_label", lambda r, n, t: (False, False))
+        monkeypatch.setattr(cgs, "read_failure_labels", lambda r, n, t: (False, False, False))
         monkeypatch.setattr(cgs, "verify_waiver", lambda p, u, t: (False, "the skip_ci label is not on the PR."))
         monkeypatch.setattr(cgs, "run_codeowners_checks", lambda n: (True, [], []))
         monkeypatch.setattr(cgs, "write_status", lambda r, s, v, u, t, summary="", comment_url="": written.append(v))
@@ -797,6 +828,19 @@ class TestReport:
         report = cgs.render_report(verdict, gate, "u")
         assert "read failed (gate failed closed)" in report
 
+    def test_failed_recipe_label_read_is_fail_closed_and_surfaced(self):
+        gate = cgs.GateInput(
+            labels=set(),
+            suites=green({}, ["ci-basic"]),
+            context_facts=source_facts(non_ut_src="false", src="false"),
+            nightly_check_failed=True,
+        )
+        verdict = cgs.build_verdict(gate)
+        assert verdict.state == "failure"
+        assert verdict.reasons == [cgs.NIGHTLY_LABEL_READ_FAILED_REASON]
+        report = cgs.render_report(verdict, gate, "u")
+        assert "nightly-failure / recipe-failure labels | read failed (gate failed closed)" in report
+
     def test_waived_and_self_owned_files_are_rendered_in_report(self):
         gate = cgs.GateInput(
             labels=set(),
@@ -841,6 +885,29 @@ class TestCodeownerNoticeReaders:
         monkeypatch.setenv("SELF_OWNED_OUT", str(tmp_path / "missing_self.txt"))
         monkeypatch.setenv("IGNORED_OUT", str(tmp_path / "missing_ignored.txt"))
         assert cgs.read_codeowner_notices() == ([], [])
+
+
+class TestFailureLabelReader:
+    def test_reads_nightly_and_recipe_labels_independently(self, monkeypatch):
+        monkeypatch.setattr(
+            cgs,
+            "gh_request",
+            lambda url, token: [
+                {"name": "nightly-failure"},
+                {"name": "recipe-failure"},
+            ],
+        )
+        assert cgs.read_failure_labels("o/r", 42, "tok") == (True, True, False)
+        monkeypatch.setattr(cgs, "gh_request", lambda url, token: [{"name": "recipe-failure"}])
+        assert cgs.read_failure_labels("o/r", 42, "tok") == (False, True, False)
+
+    def test_read_failure_returns_failed_flag_for_both_labels(self, monkeypatch):
+        def boom(url, token):
+            raise RuntimeError("api down")
+
+        monkeypatch.setattr(cgs, "gh_request", boom)
+        monkeypatch.setattr(cgs, "with_retry", lambda fn, **kwargs: fn())
+        assert cgs.read_failure_labels("o/r", 42, "tok") == (False, False, True)
 
     def test_run_codeowners_checks_reads_approval_failures_out_env(self, monkeypatch, tmp_path):
         failures_file = tmp_path / "custom_failures.txt"
@@ -1138,7 +1205,7 @@ class TestWriteStatusCheckRun:
             "read_pr_path_facts",
             lambda r, n, t: {"non_ut_src": "true", "ci_pipeline_logic": "false"},
         )
-        monkeypatch.setattr(cgs, "read_nightly_label", lambda r, n, t: (False, False))
+        monkeypatch.setattr(cgs, "read_failure_labels", lambda r, n, t: (False, False, False))
         monkeypatch.setattr(cgs, "verify_waiver", lambda p, u, t: (False, "no skip_ci"))
         monkeypatch.setattr(cgs, "run_codeowners_checks", lambda n: (True, [], []))
         monkeypatch.setattr(cgs, "read_codeowner_notices", lambda: ([], []))

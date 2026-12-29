@@ -144,8 +144,9 @@ Recipe, starts its single-node service from the fixed trusted nightly image
 (never PR-tree test code), and sends one basic `curl` `你好` inference request;
 once triggered, the handler registers the request and keeps the gate pending
 until a passing probe for the current head/scope clears it. Failures block
-merging through the existing `nightly-failure` / `ci-gate` convention, while
-an untriggered PR is not blocked. Wait for the preview deployment to finish
+merging through the independent `recipe-failure` / `ci-gate` convention
+(`nightly-failure` remains maintained by Nightly and blocks independently),
+while an untriggered PR is not blocked. Wait for the preview deployment to finish
 before triggering it; use `--recipe-pr <PR>` (or `--preview-url`) when testing
 a preview built for another PR. See
 [`/ci recipe`](../docs/source/community/slash-commands.md#ci-recipe)
@@ -162,6 +163,12 @@ receiver ignores `source` and would interpret an Ascend PR number as a vLLM PR.
    `vllm-project/vllm-ascend`. The existing PR labeler can apply labels but
    does not have the `issues: write` permission needed to create them. It
    runs independently of the preview activation variable.
+   Also ensure the `recipe-failure` (and existing `nightly-failure`) merge
+   gate labels are available: the result-label bot tries to create
+   `recipe-failure` automatically on first use (`issues: write`), tolerating an
+   already-existing label; if labels are managed by repository policy, an admin
+   can pre-create `recipe-failure` with color `d73a4a` and the description from
+   `docs/source/community/slash-commands.md#ci-recipe`.
 2. In `vllm-project/recipes`, finish the Ascend source registration and
    compatible source-lock cutover described below. Extend the dispatch
    receiver to validate and route `source: vllm-ascend`, include the source

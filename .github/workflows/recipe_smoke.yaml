@@ -30,7 +30,7 @@ name: Recipe-Smoke
 #          missing config, skipped job or missing evidence cannot stay green.
 #
 # The Nightly Result Label bot watches this workflow's completion and
-# maintains the shared nightly-failure label (read live by ci-gate), using
+# maintains the independent recipe-failure label (read live by ci-gate), using
 # the state comment's request/scope/head binding.
 
 run-name: Recipe-Smoke (PR) ${{ inputs.pr_number }} sha=${{ inputs.head_sha }} req=${{ inputs.request_id }}

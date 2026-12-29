@@ -25,7 +25,7 @@ name: Handle /ci recipe Command
 #
 # This handler validates the live comment/PR against the canonical
 # github.repository, persists a trusted request record in a bot-authored PR
-# state comment and marks the shared merge gate pending BEFORE dispatching the
+# state comment and marks the recipe-failure merge gate pending BEFORE dispatching the
 # fixed-image Recipe-Smoke workflow on main. A failed dispatch is recorded as a
 # blocking failure. The Recipe-Smoke workflow never executes PR-tree code or
 # receives unrelated repository secrets.
@@ -46,8 +46,8 @@ permissions:
 
 concurrency:
   # Shared with bot_nightly_result_label.yaml and the Recipe-Smoke report job:
-  # all read-compute-write operations on the PR state comment and shared
-  # nightly-failure label are serialized.
+  # all read-compute-write operations on the PR state comment and failure
+  # labels (nightly-failure / recipe-failure) are serialized.
   group: ci-gate-label-writes
   cancel-in-progress: false
 

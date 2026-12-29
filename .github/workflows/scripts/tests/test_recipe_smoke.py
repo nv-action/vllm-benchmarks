@@ -545,7 +545,7 @@ def test_register_resolve_and_state_binding_end_to_end(
     assert meta["request"]["request_id"] == "comment-7"
     assert meta["request"]["head_sha"] == HEAD
     assert meta["request"]["state"] == "queued"
-    assert "nightly-failure" in fake_github.labels
+    assert "recipe-failure" in fake_github.labels
     assert fake_github.nudged == [42]
 
     fetched: list[str] = []
@@ -581,6 +581,35 @@ def test_register_resolve_and_state_binding_end_to_end(
     assert meta["request"]["preview_pr"] == 42
     assert meta["request"]["preview_commit"] == HEAD
     assert meta["request"]["preview_digest"] == outputs["preview_digest"]
+
+
+def test_recipe_failure_label_creation_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def fake_request(method: str, path: str, token: str, payload: dict[str, Any] | None = None):
+        calls.append((method, path, payload))
+        if method == "GET":
+            return 404, None
+        return 422, {"message": "already_exists"}
+
+    monkeypatch.setattr(rs, "_gh_request", fake_request)
+    rs.ensure_label("o/r", "tok", rs.RECIPE_LABEL)
+    assert calls[0][0] == "GET"
+    assert calls[0][1] == "/repos/o/r/labels/recipe-failure"
+    create = calls[1]
+    assert create[0] == "POST" and create[1] == "/repos/o/r/labels"
+    assert create[2]["name"] == "recipe-failure"
+    assert "/ci recipe" in create[2]["description"]
+
+    existing_calls: list[tuple[str, str]] = []
+
+    def fake_existing(method: str, path: str, token: str, payload: dict[str, Any] | None = None):
+        existing_calls.append((method, path))
+        return 200, {"name": "recipe-failure"}
+
+    monkeypatch.setattr(rs, "_gh_request", fake_existing)
+    rs.ensure_label("o/r", "tok", rs.RECIPE_LABEL)
+    assert existing_calls == [("GET", "/repos/o/r/labels/recipe-failure")]
 
 
 def test_resolve_supports_recipe_pr_other_than_current_pr(
@@ -810,7 +839,7 @@ def test_report_failure_success_scope_and_stale_rules(fake_github: FakeGitHub, m
     meta = fake_github.state_meta()
     assert meta["request"]["state"] == "failure"
     assert meta["scopes"]["Qwen/Qwen3.8-27B|ascend_910b|ascend_w8a8"]["status"] == "failure"
-    assert "nightly-failure" in fake_github.comments[0]["body"]
+    assert "recipe-failure" in fake_github.comments[0]["body"]
 
     # A different Recipe succeeding keeps the first scoped failure sticky.
     meta["request"]["request_id"] = "comment-8"
@@ -938,5 +967,5 @@ def test_dispatch_failed_records_blocking_state(fake_github: FakeGitHub) -> None
     meta = fake_github.state_meta()
     assert meta["request"]["state"] == "dispatch_failed"
     assert meta["scopes"]["_preflight"]["status"] == "failure"
-    assert "nightly-failure" in fake_github.comments[0]["body"]
+    assert "recipe-failure" in fake_github.comments[0]["body"]
     assert fake_github.nudged == [42, 42]

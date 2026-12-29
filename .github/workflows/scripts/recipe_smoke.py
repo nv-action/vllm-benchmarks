@@ -61,6 +61,11 @@ STATE_META_PREFIX = "<!-- recipe-smoke-meta:"
 STATE_META_SUFFIX = " -->"
 BOT_LOGIN = "github-actions[bot]"
 RESULT_COMMENT_MARKER = STATE_MARKER  # kept for docs/tests continuity
+RECIPE_LABEL = "recipe-failure"
+RECIPE_LABEL_COLOR = "d73a4a"
+RECIPE_LABEL_DESCRIPTION = (
+    "A PR-triggered /ci recipe run failed, is pending verification, or was cancelled, timed out, or failed to start."
+)
 
 RENDER_TIMEOUT_SECONDS = 20
 MAX_JSON_BYTES = 2_000_000
@@ -873,7 +878,7 @@ def upsert_state_comment(
     return existing_id
 
 
-def ensure_label(repo: str, token: str, label: str = "nightly-failure") -> None:
+def ensure_label(repo: str, token: str, label: str = RECIPE_LABEL) -> None:
     status, _ = _gh_request("GET", f"/repos/{repo}/labels/{urllib.parse.quote(label)}", token)
     if status == 200:
         return
@@ -885,24 +890,27 @@ def ensure_label(repo: str, token: str, label: str = "nightly-failure") -> None:
         token,
         {
             "name": label,
-            "color": "d73a4a",
-            "description": "A PR-triggered /nightly or /ci recipe run failed or is pending verification.",
+            "color": RECIPE_LABEL_COLOR,
+            "description": RECIPE_LABEL_DESCRIPTION,
         },
     )
     if status not in (201, 422):
-        raise RecipeSmokeError(f"creating label {label!r} returned HTTP {status}")
+        raise RecipeSmokeError(
+            f"creating label {label!r} returned HTTP {status}; a repository admin must "
+            f"pre-create the {label!r} label or allow the job token to manage labels"
+        )
 
 
 def add_blocking_label(repo: str, pr_number: int, token: str) -> None:
-    ensure_label(repo, token)
+    ensure_label(repo, token, RECIPE_LABEL)
     status, _ = _gh_request(
         "POST",
         f"/repos/{repo}/issues/{pr_number}/labels",
         token,
-        {"labels": ["nightly-failure"]},
+        {"labels": [RECIPE_LABEL]},
     )
     if status not in (200, 201):
-        raise RecipeSmokeError(f"adding label 'nightly-failure' returned HTTP {status}")
+        raise RecipeSmokeError(f"adding label {RECIPE_LABEL!r} returned HTTP {status}")
 
 
 def nudge_gate(repo: str, token: str, pull: dict[str, Any]) -> None:
@@ -1052,7 +1060,7 @@ def cmd_mark_dispatch_failed(args: argparse.Namespace) -> int:
             f"- Request: `{request_id}` (trigger comment `{comment_id}`)",
             f"- Failure: {error}",
             "",
-            "The pending `nightly-failure` gate remains set until a later `/ci recipe` run passes.",
+            f"The pending `{RECIPE_LABEL}` gate remains set until a later `/ci recipe` run passes.",
         ],
     )
     upsert_state_comment(repo, pr_number, token, meta, visible, existing["comment_id"] if existing else None)
@@ -1185,7 +1193,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             f"- Preview: {preview_url} (PR #{preview_pr}, commit `{preview_commit or 'not exposed'}`)",
             f"- Preview digest: `{digest[:16]}`",
             "",
-            "The pending `nightly-failure` gate stays set until the NPU smoke probe succeeds.",
+            f"The pending `{RECIPE_LABEL}` gate stays set until the NPU smoke probe succeeds.",
         ],
     )
     upsert_state_comment(repo, pr_number, token, meta, visible, existing_id)
@@ -1348,8 +1356,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         lines += [
             "",
             "The lightweight preview smoke request succeeded with HTTP 200 and non-empty text. "
-            "The shared `nightly-failure` label is cleared by the aggregator only when this request's "
-            "scope and every latest triggered nightly/recipe run succeed (and no scoped failure remains).",
+            f"The `{RECIPE_LABEL}` label is cleared by the aggregator only when this request's scope "
+            "succeeds and no scoped failure remains; `nightly-failure` is maintained independently.",
         ]
         if failed_scopes:
             lines.append(f"- Unresolved scoped failures remain: {', '.join(f'`{item}`' for item in failed_scopes)}")
@@ -1358,7 +1366,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         lines += [
             f"- Failure: {error or 'unknown'}",
             "",
-            "This `/ci recipe` request failed, so the `nightly-failure` label keeps the PR blocked until "
+            f"This `/ci recipe` request failed, so the `{RECIPE_LABEL}` label keeps the PR blocked until "
             "a later `/ci recipe` request for the same commit succeeds. Comment `/ci recipe` again to retry.",
         ]
         if failed_scopes:

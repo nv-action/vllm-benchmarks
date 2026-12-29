@@ -24,7 +24,7 @@ name: CI Gate Status
 # `Any source`). It runs ci_gate_status.py, which aggregates the live
 # per-suite commit statuses (ci-basic / ci-e2e / ci-e2e-main2main),
 # the packaged suite failure reasons, the CODEOWNERS verdicts, the revert
-# waiver and the nightly-failure label, then updates `ci-gate` and keeps
+# waiver and the nightly-failure / recipe-failure labels, then updates `ci-gate` and keeps
 # the gate report comment updated in place.
 #
 # Triggers:
