@@ -1,0 +1,55 @@
+name: Runner priority probe
+run-name: priority / ${{ inputs.batch_id }} / ${{ inputs.role }} / p${{ inputs.priority }} / npu${{ inputs.npu_count }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      batch_id:
+        description: Experiment identifier shared by the runs in one round
+        required: true
+        type: string
+      role:
+        description: Hold a slot or test queue order
+        type: choice
+        options: [probe, blocker]
+        default: probe
+      priority:
+        description: Use default to omit the prior label entirely
+        type: choice
+        options: [default, '1', '2', '3', '4', '5', '6', '7', '8', '9', '10']
+        default: default
+      npu_count:
+        description: NPU count (keep identical within a round)
+        type: choice
+        options: ['2', '4', '8', '16']
+        default: '8'
+      duration:
+        description: Seconds to hold the runner after assignment
+        type: choice
+        options: ['10', '15', '30', '60', '120', '300', '600']
+        default: '30'
+
+permissions: {}
+
+jobs:
+  observe:
+    name: ${{ inputs.batch_id }} / ${{ inputs.role }} / p${{ inputs.priority }} / npu${{ inputs.npu_count }}
+    runs-on: >-
+      ${{ fromJSON(inputs.priority == 'default'
+          && format('["linux-aarch64-a3-800t-{0}"]', inputs.npu_count)
+          || format('["linux-aarch64-a3-800t-{0}","prior={1}"]', inputs.npu_count, inputs.priority)) }}
+    timeout-minutes: 11
+    steps:
+      - name: Record assignment and hold the slot
+        shell: bash
+        env:
+          BATCH: ${{ inputs.batch_id }}
+          ROLE: ${{ inputs.role }}
+          PRIORITY: ${{ inputs.priority }}
+          NPU_COUNT: ${{ inputs.npu_count }}
+          HOLD_SECONDS: ${{ inputs.duration }}
+        run: |
+          printf 'start=%s run=%s attempt=%s runner=%s\n' "$(date -u +%FT%TZ)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_NAME"
+          printf 'batch=%s role=%s priority=%s npu=%s hold=%ss\n' "$BATCH" "$ROLE" "$PRIORITY" "$NPU_COUNT" "$HOLD_SECONDS"
+          sleep "$HOLD_SECONDS"
+          printf 'end=%s\n' "$(date -u +%FT%TZ)"
