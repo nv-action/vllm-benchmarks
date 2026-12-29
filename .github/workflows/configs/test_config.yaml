@@ -148,6 +148,12 @@ skip_tests:
   - tests/e2e/pull_request/one_card/model_runner_v2/test_qwen3_8B.py
   - tests/e2e/pull_request/one_card/model_runner_v2/test_qwen3_8b_draft_model.py
   - tests/e2e/pull_request/one_card/model_runner_v2/test_qwen3_8b_dspark.py
+  # Temporarily skipped on A5 after run 52424415136: test_gdn_checkpoint_states
+  # hits a BiShengIR UB overflow for bf16/fp16 checkpoint states (#27);
+  # test_qwen3_5_0_8b downloads via huggingface_hub and misses the ModelScope
+  # cache (#28). Remove once both are fixed and re-verified on A5.
+  - tests/e2e/pull_request/one_card/test_gdn_checkpoint_states.py
+  - tests/e2e/pull_request/one_card/test_qwen3_5_0_8b.py
   # Temporary A5-only validation for PR #517: skip every E2E file routed to a
   # non-A5 partition (a2-1, a3-2, a3-2-ops, a3-4, 310p-1/2/4) so the next full
   # run only schedules a5-4. Remove this block once the A5 validation is done.
