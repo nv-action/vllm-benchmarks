@@ -1,0 +1,601 @@
+# Isolated GitHub scheduler test. Use a draft PR against ci-probe-pr1-base.
+# Keep PR CI's nine job conditions, SHA and label guards, and verdict logic.
+# Use pr-ci-probe-run, pr-ci-probe-<PR> and probe/* statuses to isolate the test.
+# No checkout, NPU work, production gate dispatch or repository secrets.
+# Set client_payload.hold to npu to wait for a push, or fail_npu to true to test failure.
+name: PR CI concurrency probe
+run-name: |-
+  ${{ format('PR CI · {0} · PR #{1}',
+             github.event.action == 'synchronize' && 'synchronize' ||
+             github.event_name == 'pull_request' && 'basic' ||
+             contains(github.event.client_payload.pull_request.labels.*.name, 'main2main') && 'main2main' ||
+             contains(github.event.client_payload.pull_request.labels.*.name, 'ready-precise') && 'e2e' ||
+             'basic',
+             github.event.pull_request.number || github.event.client_payload.pull_request.number) }}
+'on':
+  pull_request:
+    types:
+    - opened
+    - reopened
+    - synchronize
+    branches:
+    - ci-probe-pr1-base
+  repository_dispatch:
+    types:
+    - pr-ci-probe-run
+concurrency:
+  group: pr-ci-probe-${{ github.event.pull_request.number || github.event.client_payload.pull_request.number }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+permissions: {}
+jobs:
+  prepare:
+    if: github.event.action != 'synchronize'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+    - name: Resolve mode, auth, guards, and pending statuses
+      id: resolve
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        CHECK_TOKEN: ${{ github.token }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_NUMBER_EV: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA_EV: ${{ github.event.pull_request.head.sha }}
+        PR_HEAD_REPO_EV: ${{ github.event.pull_request.head.repo.full_name }}
+        PR_BASE_REF_EV: ${{ github.base_ref }}
+        PR_BASE_SHA_EV: ${{ github.event.pull_request.base.sha }}
+        PR_TITLE_EV: ${{ github.event.pull_request.title }}
+        PAYLOAD_PR: ${{ github.event.client_payload.pull_request.number }}
+        PAYLOAD_HEAD_SHA: ${{ github.event.client_payload.pull_request.head.sha }}
+        PAYLOAD_COMMENT: ${{ github.event.client_payload.github.payload.comment.id }}
+        PAYLOAD_ACTOR: ${{ github.event.client_payload.github.payload.comment.user.login }}
+      run: |
+        python3 - <<'PY'
+        import json
+        import os
+        import urllib.error
+        import urllib.request
+        from typing import Any
+
+        API_ROOT = "https://api.github.com"
+
+        API_VERSION = "2022-11-28"
+
+        ALLOWED_ROLES = frozenset({"triage", "write", "maintain", "admin"})
+
+        SUITE_MODES = {"probe/ci-basic": "basic", "probe/ci-e2e": "e2e", "probe/ci-e2e-main2main": "main2main"}
+
+        def gh_request(
+            url: str,
+            token: str,
+            body: dict[str, Any] | None = None,
+            method: str | None = None,
+        ) -> tuple[int, Any]:
+            """Execute one GitHub REST API request and return (status_code, parsed_json)."""
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            headers = {
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": API_VERSION,
+            }
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    raw = resp.read().decode("utf-8").strip()
+                    return resp.status, (json.loads(raw) if raw else None)
+            except urllib.error.HTTPError as exc:
+                raw = exc.read().decode("utf-8", errors="replace").strip()
+                try:
+                    parsed = json.loads(raw) if raw else None
+                except ValueError:
+                    parsed = raw
+                return exc.code, parsed
+
+        def extract_run_id(target_url: str) -> int | None:
+            """Extract the workflow run ID from a GitHub Actions target_url."""
+            marker = "/actions/runs/"
+            if marker not in target_url:
+                return None
+            tail = target_url.rsplit(marker, 1)[-1].split("/", 1)[0].split("?", 1)[0]
+            return int(tail) if tail.isdigit() else None
+
+        def is_base_branch_covered(base_ref: str) -> bool:
+            """Whether pr_test.yaml covers this target branch."""
+            return base_ref == "ci-probe-pr1-base"
+
+        def latest_suite_statuses(statuses: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
+            """Return {context: (state, target_url)} for the newest status per suite."""
+            latest: dict[str, tuple[str, str]] = {}
+            for item in statuses:
+                ctx = item.get("context", "")
+                if ctx in SUITE_MODES and ctx not in latest:
+                    latest[ctx] = (item.get("state", ""), item.get("target_url") or "")
+            return latest
+
+        def resolve_suites(labels: set[str], statuses: dict[str, tuple[str, str]], busy: bool) -> tuple[str, list[str]]:
+            """Return the /ci run decision and missing suites in execution order."""
+            if busy:
+                return "busy", []
+
+            required = ["probe/ci-basic"]
+            if "main2main" in labels:
+                required.append("probe/ci-e2e-main2main")
+            elif "ready-precise" in labels:
+                required.append("probe/ci-e2e")
+
+            missing = []
+            for context in required:
+                state = statuses.get(context, ("", ""))[0]
+                if state in ("failure", "error"):
+                    return "already_failed", []
+                if state != "success":
+                    # A cancelled run may have left a stale pending status.
+                    missing.append(context)
+            return ("idle" if missing else "already_passed"), missing
+
+        def is_run_in_flight(repo: str, run_id: int | None, current_run_id: int, token: str) -> bool:
+            """Return True if run_id refers to another workflow run that is still active."""
+            if run_id is None or run_id == current_run_id:
+                return False
+            code, data = gh_request(f"{API_ROOT}/repos/{repo}/actions/runs/{run_id}", token)
+            if code != 200 or not isinstance(data, dict):
+                return False
+            return data.get("status") != "completed"
+
+        def write_pending_status(repo: str, sha: str, context: str, target_url: str, token: str) -> None:
+            # Written by the prepare job of the run that is about to execute the
+            # suite, so "running" (not "queued") is the honest display for the whole
+            # window until publish-suite-status posts the final state.
+            code, _ = gh_request(
+                f"{API_ROOT}/repos/{repo}/statuses/{sha}",
+                token,
+                {
+                    "state": "pending",
+                    "context": context,
+                    "description": "suite running",
+                    "target_url": target_url,
+                },
+                method="POST",
+            )
+            print(f"{context} -> pending (HTTP {code})")
+            if code != 201:
+                raise RuntimeError(f"Failed to write pending status for {context} (HTTP {code})")
+
+        def emit_outputs(outputs: dict[str, str], output_path: str) -> None:
+            with open(output_path, "a", encoding="utf-8") as handle:
+                for key, value in outputs.items():
+                    clean = str(value).replace("\r", " ").replace("\n", " ")
+                    handle.write(f"{key}={clean}\n")
+
+        def is_actor_authorized(actor: str, pr_author: str, role_name: str) -> tuple[bool, str]:
+            """Allow the PR author (including first-time contributors) or triage+ users."""
+            if actor == pr_author or role_name in ALLOWED_ROLES:
+                return True, ""
+            return (
+                False,
+                "only the PR author or users with triage+ permission can trigger `/ci run`",
+            )
+
+        def cmd_resolve(output_path: str) -> int:
+            """Resolve the scope and mark each selected suite as running on this commit."""
+            env = os.environ
+            repo = env["GITHUB_REPOSITORY"]
+            if env["EVENT_NAME"] == "pull_request":
+                emit_outputs(
+                    {
+                        "mode": "basic",
+                        "proceed": "true",
+                        "pr_number": env["PR_NUMBER_EV"],
+                        "head_sha": env["PR_HEAD_SHA_EV"],
+                        "head_repo": env.get("PR_HEAD_REPO_EV") or repo,
+                        "base_ref": env["PR_BASE_REF_EV"],
+                        "base_sha": env["PR_BASE_SHA_EV"],
+                        "pr_title": env.get("PR_TITLE_EV", ""),
+                        "comment_id": "",
+                        "basic_missing": "true",
+                    },
+                    output_path,
+                )
+                return 0
+
+            token = env["GITHUB_TOKEN"]
+            pr_number = int(env["PAYLOAD_PR"])
+            actor = env["PAYLOAD_ACTOR"]
+            base_out = {"comment_id": env["PAYLOAD_COMMENT"]}
+
+            def refuse(state: str, reason: str) -> int:
+                base_out.update({"proceed": "false", "refuse_state": state, "refuse_reason": reason})
+                print("Decision:", base_out.get("guard"), base_out.get("refuse_reason"))
+                emit_outputs(base_out, output_path)
+                return 0
+
+            code, pr = gh_request(f"{API_ROOT}/repos/{repo}/pulls/{pr_number}", token)
+            if code != 200 or not isinstance(pr, dict):
+                print(f"::error::Failed to fetch PR #{pr_number} (HTTP {code}).")
+                return 1
+
+            pr_author = (pr.get("user") or {}).get("login") or ""
+            role = ""
+            if actor != pr_author:
+                pcode, pdata = gh_request(f"{API_ROOT}/repos/{repo}/collaborators/{actor}/permission", token)
+                data = pdata if pcode == 200 and isinstance(pdata, dict) else {}
+                role = data.get("role_name") or ""
+                if data.get("permission") in ("write", "admin") and role not in ALLOWED_ROLES:
+                    role = "write"
+            ok, auth_reason = is_actor_authorized(actor, pr_author, role)
+            if not ok:
+                print(f"::error::User {actor} denied /ci run ({auth_reason}).")
+                return refuse("unauthorized", auth_reason)
+
+            state = pr.get("state", "")
+            merged = bool(pr.get("merged", False))
+            head_sha = (pr.get("head") or {}).get("sha", "")
+            head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name") or repo
+            base_ref = (pr.get("base") or {}).get("ref", "")
+            base_sha = (pr.get("base") or {}).get("sha", "")
+            pr_title = pr.get("title") or ""
+            labels = {lbl.get("name", "") for lbl in pr.get("labels", [])}
+
+            if merged:
+                return refuse("refused", "this pull request has already been merged")
+            if state != "open":
+                return refuse("refused", f"this pull request is no longer open (state: {state})")
+            if not is_base_branch_covered(base_ref):
+                return refuse(
+                    "refused",
+                    f"its base branch ({base_ref}) is not covered by the PR CI workflow, "
+                    "use the dedicated probe base branch",
+                )
+
+            # A request can sit in the PR concurrency group while a newer commit is pushed.
+            if head_sha != env["PAYLOAD_HEAD_SHA"]:
+                return refuse("refused", "the PR head changed after this request. Comment `/ci run` on the new commit")
+
+            base_out.update(
+                {
+                    "pr_number": str(pr_number),
+                    "head_sha": head_sha,
+                    "head_repo": head_repo,
+                    "base_ref": base_ref,
+                    "base_sha": base_sha,
+                    "pr_title": pr_title,
+                }
+            )
+
+            # Combined Status API returns the single latest status per context (never
+            # truncated by >100 historical status entries).
+            scode, sdata = gh_request(f"{API_ROOT}/repos/{repo}/commits/{head_sha}/status?per_page=100", token)
+            if scode != 200 or not isinstance(sdata, dict):
+                print(f"::error::Failed to fetch combined commit status for {head_sha} (HTTP {scode}).")
+                return 1
+            suites = latest_suite_statuses(sdata.get("statuses") or [])
+            run_id = int(env["GITHUB_RUN_ID"])
+            gh_app_token = env["CHECK_TOKEN"]
+            # One dispatch can own both pending statuses. Check each run only once.
+            pending_ids = {extract_run_id(url) for state, url in suites.values() if state == "pending"}
+            busy = any(is_run_in_flight(repo, rid, run_id, gh_app_token) for rid in pending_ids)
+            guard, missing = resolve_suites(labels, suites, busy)
+            base_out["guard"] = guard
+            if not missing:
+                base_out["proceed"] = "false"
+                print("Decision:", base_out.get("guard"), base_out.get("refuse_reason"))
+                emit_outputs(base_out, output_path)
+                return 0
+
+            target_url = f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs/{run_id}"
+            for context in missing:
+                write_pending_status(repo, head_sha, context, target_url, gh_app_token)
+
+            # The last missing suite determines selection. Basic checks can run alongside it.
+            base_out.update(
+                {
+                    "mode": SUITE_MODES[missing[-1]],
+                    "basic_missing": str("probe/ci-basic" in missing).lower(),
+                    "proceed": "true",
+                    "accepted": "true",
+                }
+            )
+            emit_outputs(base_out, output_path)
+            return 0
+
+        raise SystemExit(cmd_resolve(os.environ["GITHUB_OUTPUT"]))
+        PY
+    - name: Log decision
+      env:
+        MODE: ${{ steps.resolve.outputs.mode }}
+        GUARD: ${{ steps.resolve.outputs.guard }}
+        PROCEED: ${{ steps.resolve.outputs.proceed }}
+        BASIC_MISSING: ${{ steps.resolve.outputs.basic_missing }}
+        REFUSAL: ${{ steps.resolve.outputs.refuse_reason }}
+      run: echo "mode=$MODE guard=$GUARD proceed=$PROCEED basic_missing=$BASIC_MISSING refusal=$REFUSAL"
+    permissions:
+      actions: read
+      pull-requests: read
+      statuses: write
+      contents: read
+    outputs:
+      mode: ${{ steps.resolve.outputs.mode }}
+      proceed: ${{ steps.resolve.outputs.proceed }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      basic_missing: ${{ steps.resolve.outputs.basic_missing }}
+      has_codeql: ${{ steps.resolve.outputs.proceed }}
+  pre-commit:
+    needs:
+    - prepare
+    if: needs.prepare.outputs.proceed == 'true' && needs.prepare.outputs.basic_missing == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+    - name: Simulate pre-commit
+      run: if [ "$HOLD" = "true" ]; then sleep 100; else echo "Lint passed"; fi
+      env:
+        HOLD: ${{ github.event_name == 'pull_request' || github.event.client_payload.hold == 'basic' }}
+  codeql:
+    needs:
+    - prepare
+    if: needs.prepare.outputs.proceed == 'true' && needs.prepare.outputs.basic_missing == 'true' && needs.prepare.outputs.has_codeql == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+    - name: Simulate codeql
+      run: 'echo ''Probe job: codeql'''
+  select-tests:
+    needs:
+    - prepare
+    - pre-commit
+    if: |-
+      ${{
+        !cancelled() &&
+        needs.prepare.result == 'success' &&
+        needs.prepare.outputs.proceed == 'true' &&
+        (needs.prepare.outputs.basic_missing == 'false' || needs.pre-commit.result == 'success')
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+    - name: Simulate select-tests
+      run: |
+        echo "has_tests=true" >> "$GITHUB_OUTPUT"
+        echo "has_ut=true" >> "$GITHUB_OUTPUT"
+        if [ "$MODE" = "main2main" ]; then
+          echo "source=all" >> "$GITHUB_OUTPUT"
+        else
+          echo "source=recommended" >> "$GITHUB_OUTPUT"
+        fi
+      id: pick
+      env:
+        MODE: ${{ needs.prepare.outputs.mode }}
+    outputs:
+      has_tests: ${{ steps.pick.outputs.has_tests }}
+      has_ut: ${{ steps.pick.outputs.has_ut }}
+      source: ${{ steps.pick.outputs.source }}
+      coverage_config_errors: ''
+  unit-test:
+    needs:
+    - prepare
+    - select-tests
+    if: |-
+      ${{
+        !cancelled() &&
+        needs.select-tests.result == 'success' &&
+        needs.select-tests.outputs.has_ut == 'true' &&
+        (needs.prepare.outputs.basic_missing == 'true' || needs.prepare.outputs.mode == 'main2main')
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+    - name: Simulate unit-test
+      run: 'echo ''Probe job: unit-test'''
+  prepare-csrc-cache:
+    needs:
+    - prepare
+    - select-tests
+    if: |-
+      ${{
+        !cancelled() &&
+        needs.select-tests.result == 'success' &&
+        needs.select-tests.outputs.has_tests == 'true' &&
+        needs.prepare.outputs.mode != 'basic'
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+    - name: Simulate prepare-csrc-cache
+      run: 'echo ''Probe job: prepare-csrc-cache'''
+  end-to-end-test:
+    needs:
+    - prepare
+    - select-tests
+    - unit-test
+    - prepare-csrc-cache
+    if: |-
+      ${{
+        !cancelled() &&
+        needs.prepare-csrc-cache.result == 'success' &&
+        (needs.select-tests.outputs.has_ut != 'true' || needs.unit-test.result == 'success' ||
+         (needs.prepare.outputs.mode == 'e2e' && needs.prepare.outputs.basic_missing == 'false'))
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+    - name: Simulate end-to-end-test
+      run: |
+        if [ "$HOLD" = "npu" ]; then sleep 100; fi
+        if [ "$FAIL" = "true" ]; then echo "Intentional failure to check independent verdicts"; exit 1; fi
+      env:
+        HOLD: ${{ github.event.client_payload.hold }}
+        FAIL: ${{ github.event.client_payload.fail_npu }}
+  end-to-end-test-upstream:
+    needs:
+    - prepare
+    - select-tests
+    - unit-test
+    - prepare-csrc-cache
+    if: |-
+      ${{
+        !cancelled() &&
+        needs.prepare.outputs.mode == 'e2e' &&
+        needs.prepare-csrc-cache.result == 'success' &&
+        (needs.select-tests.outputs.has_ut != 'true' || needs.unit-test.result == 'success' ||
+         needs.prepare.outputs.basic_missing == 'false')
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+    - name: Simulate end-to-end-test-upstream
+      run: |
+        if [ "$HOLD" = "npu" ]; then sleep 100; fi
+      env:
+        HOLD: ${{ github.event.client_payload.hold }}
+        FAIL: ${{ github.event.client_payload.fail_npu }}
+  publish-suite-status:
+    needs:
+    - prepare
+    - pre-commit
+    - select-tests
+    - unit-test
+    - end-to-end-test
+    - end-to-end-test-upstream
+    if: ${{ !cancelled() && needs.prepare.outputs.proceed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+    - name: Compute suite verdict
+      id: verdict
+      env:
+        MODE: ${{ needs.prepare.outputs.mode }}
+        PREPARE_RESULT: ${{ needs.prepare.result }}
+        BASIC_MISSING: ${{ needs.prepare.outputs.basic_missing }}
+        PRE_COMMIT_RESULT: ${{ needs.pre-commit.result }}
+        SELECT_RESULT: ${{ needs.select-tests.result }}
+        SELECTION_SOURCE: ${{ needs.select-tests.outputs.source }}
+        UNIT_TEST_RESULT: ${{ needs.unit-test.result }}
+        HAS_UT: ${{ needs.select-tests.outputs.has_ut }}
+        HAS_TESTS: ${{ needs.select-tests.outputs.has_tests }}
+        E2E_RESULT: ${{ needs.end-to-end-test.result }}
+        UPSTREAM_RESULT: ${{ needs.end-to-end-test-upstream.result }}
+        COVERAGE_CONFIG_ERRORS: ${{ needs.select-tests.outputs.coverage_config_errors }}
+      run: |
+        python3 - <<'PY'
+        import json
+        import os
+
+        def env(name):
+            return os.environ.get(name, "")
+
+        mode = env("MODE")
+        basic_missing = env("BASIC_MISSING") == "true"
+        problems = []
+        short = []
+
+        def check_job(name, result):
+            if result != "success":
+                problems.append(f"the '{name}' job ended as '{result}' - open that job above for the actual error")
+                short.append(f"{name} job {result}")
+
+        # Report the first failed prerequisite, not the jobs skipped because of it.
+        check_job("prepare", env("PREPARE_RESULT"))
+        if basic_missing and not problems:
+            check_job("pre-commit", env("PRE_COMMIT_RESULT"))
+        if not problems:
+            check_job("select-tests", env("SELECT_RESULT"))
+        if env("COVERAGE_CONFIG_ERRORS"):
+            first_line = env("COVERAGE_CONFIG_ERRORS").splitlines()[0]
+            problems.append(first_line)
+            short.append(first_line)
+        if not problems and (basic_missing or mode == "main2main"):
+            if env("HAS_UT") == "true":
+                check_job("unit-test", env("UNIT_TEST_RESULT"))
+            elif env("SELECTION_SOURCE") == "smoke":
+                problems.append("The CI pipeline smoke selection produced no unit tests.")
+                short.append("smoke selection produced no unit tests")
+
+        # Snapshot ci-basic before judging NPU results. The full selection
+        # covers CPU UT too, so both statuses can share this run.
+        outputs = {}
+        passed = "lint, selection and CPU UT passed"
+        if basic_missing and mode != "basic":
+            outputs["basic_state"] = "failure" if problems else "success"
+            outputs["basic_description"] = "; ".join(short)[:120] if problems else passed
+
+        if mode == "main2main":
+            context = "probe/ci-e2e-main2main"
+            passed = "dual-vLLM suite passed"
+            if not problems:
+                if env("HAS_TESTS") != "true":
+                    problems.append("The full main2main selection produced no E2E tests.")
+                else:
+                    check_job("end-to-end-test", env("E2E_RESULT"))
+        elif mode == "e2e":
+            context = "probe/ci-e2e"
+            passed = "precise NPU E2E passed"
+            if not problems:
+                if env("HAS_TESTS") == "true":
+                    check_job("end-to-end-test", env("E2E_RESULT"))
+                    check_job("end-to-end-test-upstream", env("UPSTREAM_RESULT"))
+                elif env("SELECTION_SOURCE") == "smoke":
+                    problems.append("The CI pipeline smoke selection produced no NPU E2E tests.")
+                else:
+                    passed = "no NPU E2E required for this PR"
+        else:
+            context = "probe/ci-basic"
+
+        outputs.update({
+            "status_context": context,
+            "state": "failure" if problems else "success",
+            "reason": "; ".join(problems)[:3500],
+            "description": "; ".join(short or problems)[:120] if problems else passed,
+        })
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            for key, value in outputs.items():
+                output.write(f"{key}={value}\n")
+        print(json.dumps(outputs, indent=2))
+        PY
+    - name: Publish statuses for /ci run
+      id: publish
+      if: ${{ !cancelled() && github.event_name == 'repository_dispatch' && steps.verdict.outcome == 'success' }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SHA: ${{ needs.prepare.outputs.head_sha }}
+        BASIC_STATE: ${{ steps.verdict.outputs.basic_state }}
+        BASIC_DESCRIPTION: ${{ steps.verdict.outputs.basic_description }}
+        STATUS_CONTEXT: ${{ steps.verdict.outputs.status_context }}
+        STATE: ${{ steps.verdict.outputs.state }}
+        DESCRIPTION: ${{ steps.verdict.outputs.description }}
+      run: |
+        python3 - <<'PY'
+        import json
+        import os
+        import urllib.request
+
+        repo = os.environ["GITHUB_REPOSITORY"]
+        url = f"{os.environ['GITHUB_API_URL']}/repos/{repo}/statuses/{os.environ['SHA']}"
+        run_url = f"{os.environ['GITHUB_SERVER_URL']}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+
+        def publish(context, state, description):
+            payload = {"context": context, "state": state, "description": description, "target_url": run_url}
+            request = urllib.request.Request(url, data=json.dumps(payload).encode(), headers={
+                "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                "Content-Type": "application/json",
+            })
+            with urllib.request.urlopen(request, timeout=30) as response:
+                print(f"{context} -> {state} (HTTP {response.status})")
+
+        if os.environ["BASIC_STATE"]:
+            publish("probe/ci-basic", os.environ["BASIC_STATE"], os.environ["BASIC_DESCRIPTION"])
+        publish(os.environ["STATUS_CONTEXT"], os.environ["STATE"], os.environ["DESCRIPTION"])
+        PY
+    - name: Fail job when the suite failed
+      if: ${{ !cancelled() && steps.verdict.outputs.state == 'failure' }}
+      env:
+        CONTEXT: ${{ steps.verdict.outputs.status_context }}
+        REASON: ${{ steps.verdict.outputs.reason }}
+      run: |
+        echo "::error::$CONTEXT failed: $REASON"
+        echo "::error::'Publish suite status' only announces the suite result; the job named above holds the actual error."
+        exit 1
+    permissions:
+      statuses: write
