@@ -1,2 +1,3 @@
 Isolated push event fixture.
 Ordinary push by repository maintainer.
+Native GitHub squash auto-merge check (bot).
