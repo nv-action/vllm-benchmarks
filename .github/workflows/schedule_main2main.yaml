@@ -15,11 +15,16 @@
 #
 
 name: Main2Main
-run-name: Tag validation v0.35.0 to v0.36.0 (no publication)
+run-name: ${{ inputs.control && 'PR 26556 control' || 'Tag validation' }} v0.35.0 to v0.36.0 (no publication)
 
 on:
   workflow_dispatch:
     inputs:
+      control:
+        description: 'Run the exact merged PR 26556 patch without AI or publication'
+        required: false
+        default: false
+        type: boolean
       flow_sha:
         description: 'Full commit SHA of the reviewed feature/tag-upgrade branch'
         required: true
@@ -59,10 +64,10 @@ jobs:
         shell: bash -el {0}
     env:
       FLOW_SHA: ${{ inputs.flow_sha }}
-      # This is the complete reviewed Git tree, including the pending local changes.
+      # Pin the entire reviewed Flow tree for both modes.
       FLOW_TREE: 6c8d40939d6ad8dba1cda6f2eddfa33b9bd37577
-      PLUGIN_SHA: e09efc7b2b99a5199f7d7390d9d8f469297cfeaf
-      MAIN_PIN: cd32c411e0366decdf6bfd28e821072977a9b4e2
+      PLUGIN_SHA: ${{ inputs.control && '0e25eaf160e568aadf3de187e25d9b78f2ccbab9' || 'e09efc7b2b99a5199f7d7390d9d8f469297cfeaf' }}
+      MAIN_PIN: ${{ inputs.control && 'a2bf3a188a584643c9e5ef558afa33badbae3959' || 'cd32c411e0366decdf6bfd28e821072977a9b4e2' }}
       OLD_TAG: v0.35.0
       OLD_SHA: 4cc0dd4cb95e7cbe783e2532778520cfda95b914
       TARGET_TAG: v0.36.0
@@ -104,6 +109,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Checkout validation helpers from this workflow commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: tag-ci-driver
+          sparse-checkout: .github/workflows/scripts
+
       - name: Install dependencies
         run: |
           apt-get update -y
@@ -115,7 +128,9 @@ jobs:
           update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-15 20
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global --add safe.directory "$GITHUB_WORKSPACE/vllm-upstream"
-          pip install uv pytest pyyaml
+          pip install uv pytest pyyaml regex
+          echo "tag-ci-driver/" >> .git/info/exclude
+          cp tag-ci-driver/.github/workflows/scripts/tag_{diagnostics,control}.py "${MAIN2MAIN_WORKSPACE%/*}/"
 
       - name: Verify all sources before installation
         run: |
@@ -358,6 +373,8 @@ jobs:
             flow/main2main_flow/tests/test_release_only.py -k test_release_build_
 
       - name: Validate Tag upgrade without publishing
+        id: adapt
+        if: ${{ !inputs.control }}
         env:
           RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES: 'true'
           DEEPSEEK_API_KEY: ${{ secrets.AI_REVIEW_KEY }}
@@ -387,12 +404,30 @@ jobs:
               os.dup2(log.fileno(), 1)
               os.dup2(log.fileno(), 2)
 
-          # Keep exceptions, command arguments and model output private. Only
-          # emit fixed categories and line numbers in the reviewed Flow source.
+          # Keep raw output private. Save exception frames separately from agent transcripts.
           try:
               from main2main_flow.cli import kickoff
               kickoff()
           except BaseException as exc:
+              import subprocess
+              with open("flow-exception.log", "w") as errors:
+                  cause = exc
+                  for _ in range(6):
+                      if cause is None:
+                          break
+                      print("Traceback (most recent call last):", file=errors)
+                      for frame in traceback.extract_tb(cause.__traceback__):
+                          print(f'File "{frame.filename}", line {frame.lineno}, in {frame.name}', file=errors)
+                      if isinstance(cause, subprocess.SubprocessError):
+                          # Never serialize command arguments, which can include model prompts.
+                          print(f"{type(cause).__name__}: exit={getattr(cause, 'returncode', 'unknown')}", file=errors)
+                          err = getattr(cause, "stderr", None)
+                          if err:
+                              print(err.decode(errors="replace") if isinstance(err, bytes) else err, file=errors)
+                      else:
+                          detail = str(cause).replace(os.environ["DEEPSEEK_API_KEY"], "***")
+                          print(f"{type(cause).__name__}: {detail.replace(os.environ['AI_REVIEW_API'], '***')}", file=errors)
+                      cause = cause.__cause__ or cause.__context__
               modules = ("flow.py", "detect_commits.py", "commit_ref.py", "release_review.py",
                          "opencode_adapter.py", "utils.py", "plan_steps.py", "e2e_recurrence.py")
               kinds = ("ValueError", "RuntimeError", "CalledProcessError", "TimeoutExpired",
@@ -443,7 +478,8 @@ jobs:
           PY
 
       - name: Require complete validation evidence
-        if: ${{ !cancelled() && steps.sources_ready.outcome == 'success' }}
+        id: evidence
+        if: ${{ !cancelled() && !inputs.control && steps.sources_ready.outcome == 'success' }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$PLUGIN_SHA"
@@ -526,7 +562,96 @@ jobs:
           # Check the patch against the original plugin without modifying its checkout.
           export GIT_INDEX_FILE="${MAIN2MAIN_WORKSPACE%/*}/patch.index"
           git read-tree "$PLUGIN_SHA"
-          git apply --cached "$MAIN2MAIN_WORKSPACE/final_target.patch" 2>/dev/null
+          git apply --cached "$MAIN2MAIN_WORKSPACE/final_target.patch" 2> "${MAIN2MAIN_WORKSPACE%/*}/patch-check.log"
           git diff --cached --quiet "$PLUGIN_SHA" -- .github/vllm-main-verified.commit
           test "$(git show :.github/vllm-release-tag.commit)" = "$TARGET_TAG"
           echo "Patch applies and both pins match." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Prepare and verify the exact PR 26556 patch
+        id: control_ready
+        if: ${{ inputs.control }}
+        run: |
+          set -euo pipefail
+          cd "${MAIN2MAIN_WORKSPACE%/*}"
+          export PATH="$HOME/.opencode/bin:/opt/nodejs/bin:$PATH"
+          python3 -u tag_control.py prepare > control-prepare.log 2>&1
+
+      - name: Control - static checks and dual-version CPU UT
+        id: control_static
+        if: ${{ inputs.control && steps.control_ready.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cd "${MAIN2MAIN_WORKSPACE%/*}"
+          export PATH="$HOME/.opencode/bin:/opt/nodejs/bin:$PATH"
+          python3 -u tag_control.py static > control-static.log 2>&1
+
+      - name: Save control CPU diagnostics before hardware testing
+        if: ${{ !cancelled() && inputs.control && steps.control_ready.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          root="${MAIN2MAIN_WORKSPACE%/*}"
+          python3 "$root/tag_diagnostics.py" "$root" "$GITHUB_WORKSPACE/tag-cpu-diagnostics"
+
+      - name: Upload control CPU checkpoint
+        if: ${{ !cancelled() && inputs.control && steps.control_ready.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: tag-cpu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tag-cpu-diagnostics/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Control - main E2E (48 selectors)
+        id: control_main
+        if: ${{ !cancelled() && inputs.control && steps.control_ready.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cd "${MAIN2MAIN_WORKSPACE%/*}"
+          export PATH="$HOME/.opencode/bin:/opt/nodejs/bin:$PATH"
+          python3 -u tag_control.py main > control-main.log 2>&1
+
+      - name: Control - v0.36.0 smoke (8 selectors)
+        id: control_release
+        if: ${{ !cancelled() && inputs.control && steps.control_ready.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cd "${MAIN2MAIN_WORKSPACE%/*}"
+          export PATH="$HOME/.opencode/bin:/opt/nodejs/bin:$PATH"
+          python3 -u tag_control.py release > control-release.log 2>&1
+
+      - name: Collect sanitized Tag diagnostics, including failures
+        if: ${{ always() }}
+        env:
+          MODE: ${{ inputs.control && 'control-26556' || 'adapt' }}
+          STATUS: ${{ job.status }}
+          FLOW_RESULT: ${{ steps.adapt.outcome }}
+          EVIDENCE_RESULT: ${{ steps.evidence.outcome }}
+          PATCH_RESULT: ${{ steps.control_ready.outcome }}
+          CPU_RESULT: ${{ steps.control_static.outcome }}
+          MAIN_RESULT: ${{ steps.control_main.outcome }}
+          TAG_RESULT: ${{ steps.control_release.outcome }}
+        run: |
+          set -euo pipefail
+          root="${MAIN2MAIN_WORKSPACE%/*}"
+          out="$GITHUB_WORKSPACE/tag-diagnostics-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 "$out"
+          {
+            echo "Tag validation $MODE, run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT, $STATUS"
+            echo "Workflow $GITHUB_SHA, plugin $PLUGIN_SHA, main $MAIN_PIN, tag $TARGET_TAG ($TARGET_SHA)"
+            if [[ "$FLOW_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "Flow $FLOW_SHA"; fi
+            echo "Adaptation $FLOW_RESULT, evidence $EVIDENCE_RESULT"
+            echo "Control patch $PATCH_RESULT, CPU $CPU_RESULT, main $MAIN_RESULT, tag $TAG_RESULT"
+            echo "See the failed Actions step for checkout, build, or installation errors."
+          } | tee "$out/status.txt" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f "$root/tag_diagnostics.py" ]]; then
+            python3 "$root/tag_diagnostics.py" "$root" "$out"
+          fi
+
+      - name: Upload sanitized Tag diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: tag-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tag-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: error
+          retention-days: 7
