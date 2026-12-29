@@ -14,10 +14,10 @@ on:
         options: [probe, blocker]
         default: probe
       priority:
-        description: Use default to omit the prior label entirely
+        description: Explicit queue priority from 1 (lowest) to 10 (highest)
+        required: true
         type: choice
-        options: [default, '1', '2', '3', '4', '5', '6', '7', '8', '9', '10']
-        default: default
+        options: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']
       npu_count:
         description: NPU count (keep identical within a round)
         type: choice
@@ -34,10 +34,7 @@ permissions: {}
 jobs:
   observe:
     name: ${{ inputs.batch_id }} / ${{ inputs.role }} / p${{ inputs.priority }} / npu${{ inputs.npu_count }}
-    runs-on: >-
-      ${{ fromJSON(inputs.priority == 'default'
-          && format('["linux-aarch64-a3-800t-{0}"]', inputs.npu_count)
-          || format('["linux-aarch64-a3-800t-{0}","prior={1}"]', inputs.npu_count, inputs.priority)) }}
+    runs-on: ["linux-aarch64-a3-800t-${{ inputs.npu_count }}", "prior=${{ inputs.priority }}"]
     # ARC requests the NPUs on the job container pod, not the runner pod.
     container:
       image: swr.cn-north-12.myhuaweicloud.com/atlas_inference/cann:9.3.0_20261217171500-a3-ubuntu22.04-py3.12
