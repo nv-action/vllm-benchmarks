@@ -25,10 +25,11 @@ ENV_REFERENCE_KEYS = {"LD_PRELOAD", "LD_LIBRARY_PATH"}
 ENV_REFERENCE_PATTERN = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 
 
-def recipe_url(recipe: dict[str, Any]) -> str:
+def recipe_url(recipe: dict[str, Any], site: str = RECIPE_SITE) -> str:
+    base = site.rstrip("/")
     model = quote(recipe["hf_id"], safe="/")
     if recipe.get("deploy_type") == "pd_cluster":
-        return f"{RECIPE_SITE}/{model}/presets/{quote(recipe['preset'], safe='')}.json"
+        return f"{base}/{model}/presets/{quote(recipe['preset'], safe='')}.json"
     query = urlencode(
         {
             "hardware": recipe["hardware"],
@@ -37,7 +38,7 @@ def recipe_url(recipe: dict[str, Any]) -> str:
             "nodes": recipe.get("nodes", 1),
         }
     )
-    return f"{RECIPE_SITE}/{model}.json?{query}"
+    return f"{base}/{model}.json?{query}"
 
 
 def select_recipe_point(recipe_config: dict[str, Any], render: dict[str, Any]) -> dict[str, Any]:

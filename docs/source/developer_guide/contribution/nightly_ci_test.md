@@ -92,6 +92,12 @@ Notes:
   `workflow_dispatch` is tracked only when it is given a PR number as
   `request_id`, exactly like the `/ci nightly` command does.
 - `/ci weekly` runs are not part of this gate.
+- `/ci recipe` runs are part of the same aggregate: the `Recipe-Smoke` workflow
+  sets `nightly-failure` when its newest run fails or is cancelled, and a later
+  passing `/ci recipe` clears it only when the newest nightly and Recipe runs
+  all succeed. A Recipe PR that never triggers `/ci recipe` has no
+  `Recipe-Smoke` run and is not blocked. See
+  [`/ci recipe`](../../community/slash-commands.md#ci-recipe).
 - A run cancelled by the scheduled drain (a scheduled run force-cancelling
   in-flight PR runs before its tests start; see
   [Scheduled runs and the PR-run drain](#scheduled-runs-and-the-pr-run-drain))

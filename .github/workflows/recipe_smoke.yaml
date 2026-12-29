@@ -1,0 +1,178 @@
+#
+# Copyright (c) 2026 vLLM Ascend contributors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# This file is a part of the vllm-ascend project.
+#
+
+name: Recipe-Smoke
+
+# Lightweight pre-merge Recipe gate dispatched by /ci recipe.
+#
+# prepare: CPU-only validation of the PR preview renderer response and runner
+#          selection (no NPU is held when the preview is not ready).
+# smoke:   reuse the single-node Nightly runner path to install the PR head,
+#          render one minimal SIT config from the preview Recipe, start the
+#          service and run one curl "你好" request.
+# report:  create or update one PR result comment.
+#
+# The Nightly Result Label bot watches this workflow's completion and applies
+# or clears the existing `nightly-failure` label, which `ci-gate` reads live.
+
+run-name: Recipe-Smoke (PR) ${{ inputs.pr_number }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number that triggered /ci recipe
+        required: true
+        type: string
+      head_sha:
+        description: PR head SHA captured by the command handler
+        required: true
+        type: string
+      command_args:
+        description: Optional arguments after /ci recipe
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: recipe-smoke-pr-${{ inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: Resolve preview Recipe
+    runs-on: linux-amd64-cpu-1-hk
+    timeout-minutes: 10
+    outputs:
+      config_b64: ${{ steps.resolve.outputs.config_b64 }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      hf_id: ${{ steps.resolve.outputs.hf_id }}
+      hardware: ${{ steps.resolve.outputs.hardware }}
+      variant: ${{ steps.resolve.outputs.variant }}
+      preview_url: ${{ steps.resolve.outputs.preview_url }}
+      runner: ${{ steps.resolve.outputs.runner }}
+      chip: ${{ steps.resolve.outputs.chip }}
+      soc_version: ${{ steps.resolve.outputs.soc_version }}
+      display_name: ${{ steps.resolve.outputs.display_name }}
+      error: ${{ steps.resolve.outputs.error }}
+    steps:
+      - name: Checkout trusted workflow scripts
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/workflows/scripts/recipe_smoke.py
+            .github/workflows/scripts/nightly_recipe.py
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Resolve PR preview and smoke plan
+        id: resolve
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.PAT_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          COMMAND_ARGS: ${{ inputs.command_args }}
+        run: |
+          python3 .github/workflows/scripts/recipe_smoke.py resolve \
+            --output "$RUNNER_TEMP/recipe-smoke-spec.json" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Fail when preview resolution failed
+        if: steps.resolve.outcome != 'success'
+        run: |
+          echo "::error::/ci recipe preview resolution failed; see the resolve step log above."
+          exit 1
+
+  smoke:
+    name: Run Recipe smoke
+    needs: prepare
+    if: needs.prepare.result == 'success' && needs.prepare.outputs.config_b64 != ''
+    uses: ./.github/workflows/_e2e_nightly_single_node.yaml
+    with:
+      runner: ${{ needs.prepare.outputs.runner }}
+      soc_version: ${{ needs.prepare.outputs.soc_version }}
+      image: swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend:nightly-ci-main-${{ needs.prepare.outputs.chip }}
+      tests: ''
+      config_file_path: ''
+      config_base_path: ''
+      run_on_recipe: false
+      recipe_smoke_config_b64: ${{ needs.prepare.outputs.config_b64 }}
+      name: recipe-smoke-${{ needs.prepare.outputs.display_name }}
+      should_run: true
+      vllm_ascend_branch: main
+      request_id: recipe-pr-${{ inputs.pr_number }}
+      vllm_ascend_ref: ${{ needs.prepare.outputs.head_sha }}
+      vllm_ref: ''
+      testcase_timeout: '60'
+    secrets:
+      PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
+      HW_OBS_PROFILE_AK: ${{ secrets.HW_OBS_PROFILE_AK }}
+      HW_OBS_PROFILE_SK: ${{ secrets.HW_OBS_PROFILE_SK }}
+      OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_ID }}
+      OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
+      OPENLIBING_SECRET: ${{ secrets.OPENLIBING_SECRET }}
+
+  report:
+    name: Report Recipe smoke result
+    needs: [prepare, smoke]
+    if: always()
+    runs-on: linux-amd64-cpu-1-hk
+    timeout-minutes: 5
+    steps:
+      - name: Checkout trusted workflow scripts
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/workflows/scripts/recipe_smoke.py
+            .github/workflows/scripts/nightly_recipe.py
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Post or update result comment
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.PAT_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ needs.smoke.result == 'success' && 'success' || 'failure' }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          HF_ID: ${{ needs.prepare.outputs.hf_id }}
+          HARDWARE: ${{ needs.prepare.outputs.hardware }}
+          VARIANT: ${{ needs.prepare.outputs.variant }}
+          PREVIEW_URL: ${{ needs.prepare.outputs.preview_url }}
+          PREPARE_ERROR: ${{ needs.prepare.outputs.error }}
+        run: |
+          python3 .github/workflows/scripts/recipe_smoke.py report \
+            --pr-number "$PR_NUMBER" \
+            --run-url "$RUN_URL" \
+            --result "$RESULT" \
+            --head-sha "$HEAD_SHA" \
+            --hf-id "$HF_ID" \
+            --hardware "$HARDWARE" \
+            --variant "$VARIANT" \
+            --preview-url "$PREVIEW_URL" \
+            --error "$PREPARE_ERROR"

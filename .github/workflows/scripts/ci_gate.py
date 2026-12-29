@@ -63,14 +63,14 @@ from pathlib import Path
 RUN_SELECTED_TESTS_TIMEOUT_NOTE = "'cancelled' means a job timed out or was cancelled"
 
 NIGHTLY_FAILURE_REASON = (
-    "The 'nightly-failure' label is set: a /ci nightly run triggered on this PR failed"
-    " (or was cancelled / timed out / failed to start). Fix the failure, then retry"
-    " with '/ci nightly <test names>' or '/ci nightly all' ('/ci nightly all --a3-560t' for"
-    " A3-560T; a bare '/ci nightly' never dispatches). If you pushed a new commit, also"
-    " comment '/ci run': pushing alone does not start E2E, so no ci-gate check exists"
-    " for the new head. The label is removed automatically, and this gate re-evaluated,"
-    " once the latest non-presmoke nightly runs succeed; /ci nightly --presmoke runs"
-    " neither set nor clear it."
+    "The 'nightly-failure' label is set: a /ci nightly or /ci recipe run triggered on this PR failed"
+    " (or was cancelled / timed out / failed to start). Fix the failure, then retry /ci recipe"
+    " for a Recipe smoke run, or retry with '/ci nightly <test names>' or '/ci nightly all'"
+    " ('/ci nightly all --a3-560t' for A3-560T; a bare '/ci nightly' never dispatches). If you"
+    " pushed a new commit, also comment '/ci run': pushing alone does not start E2E, so no ci-gate"
+    " check exists for the new head. The label is removed automatically, and this gate"
+    " re-evaluated, once the latest non-presmoke nightly and /ci recipe runs succeed;"
+    " /ci nightly --presmoke runs neither set nor clear it."
 )
 
 

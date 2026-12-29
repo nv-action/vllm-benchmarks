@@ -137,6 +137,15 @@ dispatch only confirms that the event was accepted, not that a build passed.
 Push runs link to [recipes.vllm.ai](https://recipes.vllm.ai); close events do
 not advertise a preview URL.
 
+Recipe Feature Owners can optionally validate the preview before merging by
+commenting `/ci recipe` on the PR. The lightweight gate renders the PR preview
+Recipe, starts its single-node service, and sends one basic `curl` `你好`
+inference request; once triggered, a failing run blocks merging through the
+existing `nightly-failure` / `ci-gate` convention, while an untriggered PR is
+not blocked. Wait for the preview deployment to finish before triggering it,
+and see [`/ci recipe`](../docs/source/community/slash-commands.md#ci-recipe)
+for the optional arguments and current single-node scope.
+
 ### Administrator setup and activation
 
 This workflow follows [vLLM PR #63259](https://github.com/vllm-project/vllm/pull/63259).

@@ -22,7 +22,9 @@ they are not wired into any CI lane.
 | `codeowner_gate.py` | CODEOWNERS coverage + approval checks inside the gate job. |
 | `refresh_ci_gate.py` | Re-runs the gate job in place; used by `bot_ci_gate_refresh.yaml`. |
 | `coverage_comment.py` | Posts the coverage recommendation comment; used by `_selected_tests.yaml`. |
-| `nightly_result_label.py` | Applies/removes the `nightly-failure` label; used by `bot_nightly_result_label.yaml`. |
+| `nightly_result_label.py` | Applies/removes the `nightly-failure` label from nightly and `/ci recipe` Recipe-Smoke results; used by `bot_nightly_result_label.yaml`. |
+| `recipe_smoke.py` | Resolves the `/ci recipe` PR preview render, emits the minimal SIT smoke config, and posts the PR result comment; used by `recipe_smoke.yaml`. |
+| `command_router.py` | Parses PR/issue slash commands (including `/ci recipe`) and dispatches `repository_dispatch` events; used by `slash_command_dispatch.yml`. |
 | `ai_review.py` | AI code review agent runner; used by `ai_review.yml`. |
 
 ## PR triage

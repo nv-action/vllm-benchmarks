@@ -13,14 +13,15 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Maintain the ``nightly-failure`` merge-gating label from nightly results.
+"""Maintain the ``nightly-failure`` merge-gating label from nightly and Recipe
+smoke results.
 
 Run by the ``Nightly Result Label`` bot (``bot_nightly_result_label.yaml``, a
-``workflow_run`` trigger on the five PR-dispatchable nightly workflows, which
-always executes in the base-repository context with a writable token). A
-PR-triggered ``/nightly`` run is a pre-merge validation: once one has been
-requested on a PR, a non-presmoke run that did not pass blocks merging until a
-later one passes.
+``workflow_run`` trigger on the five PR-dispatchable nightly workflows and the
+``Recipe-Smoke`` workflow, which always executes in the base-repository
+context with a writable token). A PR-triggered ``/nightly`` or ``/ci recipe``
+run is a pre-merge validation: once one has been requested on a PR, a
+non-presmoke run that did not pass blocks merging until a later one passes.
 
 The label is read live by the ``ci-gate`` job in ``pr_test.yaml`` (the event
 payload's label snapshot is stale after an in-place job re-run), so this
@@ -80,7 +81,7 @@ API_ROOT = "https://api.github.com"
 
 LABEL = "nightly-failure"
 LABEL_COLOR = "d73a4a"
-LABEL_DESCRIPTION = "A PR-triggered /nightly run failed, was cancelled, timed out, or failed to start."
+LABEL_DESCRIPTION = "A PR-triggered /nightly or /ci recipe run failed, was cancelled, timed out, or failed to start."
 
 FAILURE_CONCLUSIONS = frozenset({"failure", "cancelled", "timed_out", "startup_failure"})
 IN_FLIGHT_STATUSES = frozenset({"queued", "requested", "waiting", "in_progress", "pending"})
@@ -93,9 +94,10 @@ WORKFLOWS = (
     ("schedule_nightly_test_a3_560t.yaml", "Nightly-A3-560T"),
     ("schedule_nightly_test_a5.yaml", "Nightly-A5"),
     ("schedule_nightly_test_310p.yaml", "Nightly-310P"),
+    ("recipe_smoke.yaml", "Recipe-Smoke"),
 )
 
-PR_TITLE_RE = re.compile(r"^Nightly-[A-Za-z0-9-]+ \(PR\) (\d+)(?: \[presmoke\])?$")
+PR_TITLE_RE = re.compile(r"^(?:Nightly-[A-Za-z0-9-]+|Recipe-Smoke) \(PR\) (\d+)(?: \[presmoke\])?$")
 PRESMOKE_MARKER = "[presmoke]"
 IGNORED_E2E_PREFIX = "E2E (ignored label): "
 E2E_WORKFLOW_PATH = ".github/workflows/pr_test.yaml"
@@ -156,7 +158,7 @@ def github(path: str, token: str, method: str = "GET", payload=None):
 
 
 def parse_pr_number(title: str) -> int | None:
-    """The PR number in a ``Nightly-* (PR) <n>`` display title, else None."""
+    """The PR number in a ``Nightly-* (PR) <n>`` or ``Recipe-Smoke (PR) <n>`` title, else None."""
     match = PR_TITLE_RE.match(title or "")
     return int(match.group(1)) if match else None
 

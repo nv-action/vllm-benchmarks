@@ -1,0 +1,204 @@
+#
+# Copyright (c) 2026 vLLM Ascend contributors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# This file is a part of the vllm-ascend project.
+#
+
+name: Handle /ci recipe Command
+
+# Lightweight, opt-in pre-merge Recipe smoke gate.
+#
+# The slash-command router dispatches `recipe-command` for `/ci recipe ...`
+# comments. Recipe Feature Owners decide freely whether to trigger it; there is
+# no automatic trigger and no prerequisite label. The handler only authorizes
+# the commenter and dispatches the trusted `Recipe-Smoke` workflow on main.
+# That workflow validates the PR preview, runs the single-node smoke request on
+# an NPU runner, and the Nightly Result Label bot keeps the existing
+# `nightly-failure` merge-gating label in sync with the run result.
+
+on:
+  repository_dispatch:
+    types: [recipe-command]
+
+permissions:
+  contents: read
+  actions: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: pr-recipe-command-${{ github.event.client_payload.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    name: Authorize /ci recipe and dispatch smoke
+    runs-on: linux-amd64-cpu-1-hk
+    container:
+      image: swr.ap-southeast-1.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend/vllm-ascend-ci:lite-tools
+    timeout-minutes: 10
+    outputs:
+      authorized: ${{ steps.auth.outputs.authorized }}
+      pr_ok: ${{ steps.gate.outputs.pr_ok }}
+    steps:
+      - name: Check user authorization
+        id: auth
+        env:
+          GH_TOKEN: ${{ secrets.PAT_TOKEN }}
+          ACTOR: ${{ github.event.client_payload.github.payload.comment.user.login }}
+          PR_AUTHOR: ${{ github.event.client_payload.pull_request.user.login }}
+          REPO: ${{ github.event.client_payload.github.payload.repository.full_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ACTOR" ] && [ "$ACTOR" = "$PR_AUTHOR" ]; then
+            echo "User $ACTOR is the PR author, authorized."
+            echo "authorized=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ROLE_NAME=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq '.role_name' 2>/dev/null || true)
+          case "$ROLE_NAME" in
+            triage|write|maintain|admin)
+              echo "User $ACTOR has $ROLE_NAME role, authorized."
+              echo "authorized=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::User $ACTOR is not the PR author and does not have triage+ permission."
+              echo "authorized=false" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
+      - name: Post unauthorized comment
+        if: steps.auth.outputs.authorized != 'true'
+        uses: peter-evans/create-or-update-comment@v5
+        with:
+          token: ${{ secrets.PAT_TOKEN }}
+          repository: ${{ github.event.client_payload.github.payload.repository.full_name }}
+          comment-id: ${{ github.event.client_payload.github.payload.comment.id }}
+          body: |
+            ***
+            > [!CAUTION]
+            > **🤖 vLLM Ascend Bot** · `/ci recipe` permission denied
+            > Only the PR author or users with triage+ permission can trigger `/ci recipe`.
+          reactions: confused
+
+      - name: Fail if unauthorized
+        if: steps.auth.outputs.authorized != 'true'
+        run: exit 1
+
+      - name: Validate pull request and comment arguments
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.PAT_TOKEN }}
+          REPO: ${{ github.event.client_payload.github.payload.repository.full_name }}
+          PR_NUMBER: ${{ github.event.client_payload.pull_request.number }}
+          ARGS: ${{ github.event.client_payload.slash_command.args.all }}
+        run: |
+          set -euo pipefail
+          PR_JSON=$(gh api "repos/$REPO/pulls/$PR_NUMBER")
+          STATE=$(jq -r '.state' <<< "$PR_JSON")
+          BASE_REF=$(jq -r '.base.ref' <<< "$PR_JSON")
+          HEAD_SHA=$(jq -r '.head.sha' <<< "$PR_JSON")
+          REASON=""
+          if [ "$STATE" != "open" ]; then
+            REASON="pull request #$PR_NUMBER is not open (state: $STATE)."
+          elif [ "$BASE_REF" != "main" ]; then
+            REASON="/ci recipe previews are built for PRs targeting \`main\`; this PR targets \`$BASE_REF\`."
+          elif [ "${#ARGS}" -gt 512 ]; then
+            REASON="/ci recipe arguments are too long (max 512 characters)."
+          fi
+          if [ -n "$REASON" ]; then
+            {
+              echo "pr_ok=false"
+              echo "reason=$REASON"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "pr_ok=true"
+            echo "head_sha=$HEAD_SHA"
+            echo "pr_number=$PR_NUMBER"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Post blocked comment
+        if: steps.auth.outputs.authorized == 'true' && steps.gate.outputs.pr_ok != 'true'
+        uses: peter-evans/create-or-update-comment@v5
+        with:
+          token: ${{ secrets.PAT_TOKEN }}
+          repository: ${{ github.event.client_payload.github.payload.repository.full_name }}
+          comment-id: ${{ github.event.client_payload.github.payload.comment.id }}
+          body: |
+            ***
+            > [!WARNING]
+            > **🤖 vLLM Ascend Bot** · `/ci recipe` blocked
+            > ${{ steps.gate.outputs.reason }}
+          reactions: confused
+
+      - name: Fail if pull request is not eligible
+        if: steps.auth.outputs.authorized == 'true' && steps.gate.outputs.pr_ok != 'true'
+        run: exit 1
+
+      - name: Dispatch Recipe-Smoke workflow
+        id: dispatch
+        if: steps.auth.outputs.authorized == 'true' && steps.gate.outputs.pr_ok == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.PAT_TOKEN }}
+          REPO: ${{ github.event.client_payload.github.payload.repository.full_name }}
+          PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.gate.outputs.head_sha }}
+          ARGS: ${{ github.event.client_payload.slash_command.args.all }}
+        run: |
+          set -euo pipefail
+          ARGS_OPTION=()
+          if [ -n "$ARGS" ]; then
+            ARGS_OPTION=(-f command_args="$ARGS")
+          fi
+          gh workflow run recipe_smoke.yaml \
+            --repo "$REPO" \
+            --ref main \
+            -f pr_number="$PR_NUMBER" \
+            -f head_sha="$HEAD_SHA" \
+            "${ARGS_OPTION[@]}"
+
+      - name: Post accepted comment
+        if: steps.dispatch.outcome == 'success'
+        uses: peter-evans/create-or-update-comment@v5
+        with:
+          token: ${{ secrets.PAT_TOKEN }}
+          repository: ${{ github.event.client_payload.github.payload.repository.full_name }}
+          comment-id: ${{ github.event.client_payload.github.payload.comment.id }}
+          body: |
+            ***
+            > [!NOTE]
+            > **🤖 vLLM Ascend Bot** · `/ci recipe` accepted
+            > Lightweight Recipe preview smoke queued for PR #${{ steps.gate.outputs.pr_number }} commit `${{ steps.gate.outputs.head_sha }}`.
+            > It renders the PR preview Recipe, starts a single-node service, and sends one `curl` "你好" chat request. Results are posted on this PR; once triggered, a failed run blocks merging through `nightly-failure` / `ci-gate`.
+          reactions: rocket
+
+      - name: Post dispatch failure comment
+        if: steps.dispatch.outcome == 'failure'
+        uses: peter-evans/create-or-update-comment@v5
+        with:
+          token: ${{ secrets.PAT_TOKEN }}
+          repository: ${{ github.event.client_payload.github.payload.repository.full_name }}
+          comment-id: ${{ github.event.client_payload.github.payload.comment.id }}
+          body: |
+            ***
+            > [!CAUTION]
+            > **🤖 vLLM Ascend Bot** · `/ci recipe` dispatch failed
+            > The `Recipe-Smoke` workflow could not be dispatched. Please retry `/ci recipe` or ask a maintainer to check the workflow logs.
+          reactions: confused
+
+      - name: Fail if dispatch failed
+        if: steps.dispatch.outcome == 'failure'
+        run: exit 1

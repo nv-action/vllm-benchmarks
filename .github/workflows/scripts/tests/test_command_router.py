@@ -73,6 +73,13 @@ def _make_pr(labels: list[str], number: int = 42) -> dict[str, Any]:
             False,
         ),
         ("/ci nightly --module ops", "nightly-command", "--module ops", False),
+        ("/ci recipe", "recipe-command", "", False),
+        (
+            "/ci recipe --recipe Qwen/Qwen3.8-27B --hardware ascend_910b --variant ascend_w8a8",
+            "recipe-command",
+            "--recipe Qwen/Qwen3.8-27B --hardware ascend_910b --variant ascend_w8a8",
+            False,
+        ),
         ("/ci weekly --soc a3", "weekly-command", "--soc a3", False),
         ("/ci presmoke --os ubuntu", "presmoke-command", "--os ubuntu", False),
         ("/ci download", "download-command", "", False),
@@ -174,6 +181,9 @@ def test_parse_domain_syntax_errors(body: str) -> None:
         ("/review clean", [], False),
         ("/review stop", [], False),
         ("/review stop", ["ai-review"], True),
+        # /ci recipe is opt-in only: no prerequisite label, FO chooses freely.
+        ("/ci recipe", [], True),
+        ("/ci recipe --recipe Qwen/Qwen3.8-27B", [], True),
         ("/ai-review", [], False),
         ("/ai-review-clean", [], False),
         # /ci skip grants the waiver and needs the label; /ci skip revoke

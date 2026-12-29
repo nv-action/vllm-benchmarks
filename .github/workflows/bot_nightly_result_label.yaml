@@ -18,9 +18,11 @@
 name: Nightly Result Label
 
 # Maintains the nightly-failure merge-gating label from PR-triggered /nightly
-# results. A /nightly comment dispatches one or more of the five Nightly-*
-# workflows through workflow_dispatch; a non-presmoke run that did not pass
-# must block the PR until a later one passes.
+# and /ci recipe results. A /nightly comment dispatches one or more of the five
+# Nightly-* workflows, and /ci recipe dispatches Recipe-Smoke, all through
+# workflow_dispatch; a non-presmoke run that did not pass must block the PR
+# until a later one passes. An untriggered Recipe PR has no Recipe-Smoke run,
+# so the aggregate ignores it and never blocks it.
 #
 # Why a separate workflow_run bot: the Nightly-* runs are tied to the PR only
 # through their display title, and the write token that can change a PR label
@@ -43,6 +45,7 @@ on:
       - "Nightly-A3-560T"
       - "Nightly-A5"
       - "Nightly-310P"
+      - "Recipe-Smoke"
     types:
       - completed
 

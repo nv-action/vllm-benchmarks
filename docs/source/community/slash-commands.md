@@ -34,6 +34,8 @@ Tests are run against both the community vLLM version and the latest release.
 Trigger specific nightly test cases on A2 and A3. Supports only PR comments. Test case names correspond to the `test_config.name` entries defined in `.github/workflows/configs/nightly_config.yaml`.
 
 > **Merge blocking:** a PR-triggered `/ci nightly` run is a pre-merge validation. When the **newest** non-presmoke run of a triggered workflow concludes `failure`, `cancelled`, `timed_out`, or `startup_failure`, it sets the `nightly-failure` label, and `ci-gate` blocks merging until the latest run of every triggered workflow succeeds. A run superseded by a newer run of the same workflow, and a newest run cancelled by the scheduled drain, carry no verdict and do not set the label. `/ci nightly --presmoke` runs do not affect the label, and `/ci weekly` is not part of this gate. See [Merge Blocking](../developer_guide/contribution/nightly_ci_test.md#merge-blocking).
+>
+> `/ci recipe` runs share the same `nightly-failure` label and aggregate; see [`/ci recipe`](#ci-recipe).
 
 **Usage:**
 
@@ -166,6 +168,37 @@ continues to use the requested node mapping.
 This triggers `workflow_dispatch` on the `schedule_nightly_test_*.yaml` workflows that carry the selected test cases.
 
 > **Note**: These `schedule_*` workflows do not declare a GitHub Actions `schedule:` (cron) trigger; they are dispatched externally via `workflow_dispatch`. See [The schedule_ prefix](../developer_guide/contribution/ci.md#the-schedule_-prefix).
+
+### /ci recipe
+
+Run a lightweight, opt-in pre-merge availability gate for a Recipe PR. It uses the **PR preview** render (not the published recipes.vllm.ai site), starts a single-node service with the preview's `vllm serve` command and environment, and sends one basic `curl` chat-completion request with the prompt `你好`. The run passes when the request returns HTTP 200 and the response text is non-empty; no performance, accuracy, or benchmark workload runs.
+
+**Trigger:** `/ci recipe` is a sufficient but not required condition. Whether to trigger is entirely up to the Recipe Feature Owner (FO); nothing runs automatically, and an untriggered Recipe PR is **never blocked** by this gate. Post a new PR comment:
+
+| Syntax | Effect |
+|---|---|
+| `/ci recipe` | Smoke-test the single Recipe changed by this PR (`recipes/overlays/**/*.yaml` or `recipes/models/**/*.yaml`). |
+| `/ci recipe --recipe <hf_id>` | Choose the Recipe explicitly, for example `--recipe Qwen/Qwen3.8-27B`. Required when the PR changes more than one Recipe. |
+| `/ci recipe --recipe <hf_id> --hardware <hw> --variant <variant>` | Override the preview metadata's default Ascend hardware / variant, for example `--hardware ascend_910b --variant ascend_w8a8`. |
+| `/ci recipe --preview-url <url>` | Point at an explicit PR preview origin. It must be `https://vllm-recipes-git-preview-vllm-ascend-pr-<PR>-inferact-inc.vercel.app` for the same PR; the published `recipes.vllm.ai` origin is rejected. |
+
+**Preview source:** without `--preview-url`, the handler derives the preview site from the PR number (`https://vllm-recipes-git-preview-vllm-ascend-pr-<PR>-inferact-inc.vercel.app`), resolves the changed Recipe id, fetches the preview's `<hf_id>.json` metadata, picks an Ascend hardware/variant (or uses `--hardware`/`--variant`), and then fetches the preview render JSON. The preview deployment is built asynchronously by the Recipes Preview workflow (see `recipes/README.md`); if it is missing or not ready yet, the triggered run fails with a preview HTTP error and can be retried with `/ci recipe` after the preview finishes.
+
+**Examples:**
+
+```text
+# Smoke-test the Recipe changed by this PR using the PR preview
+/ci recipe
+
+# Explicitly choose a Recipe and override the preview's default hardware/variant
+/ci recipe --recipe Qwen/Qwen3.8-27B --hardware ascend_910b --variant ascend_w8a8
+```
+
+**Scope:** `/ci recipe` covers single-node Recipes (`deploy_type: single_node`). Multi-node and PD Recipes are rejected with a pointer to `/ci nightly <case>`.
+
+**Merge blocking:** once triggered, `/ci recipe` follows the same merge-gating convention as `/ci nightly`. The `Recipe-Smoke` workflow's newest non-superseded run is aggregated into the `nightly-failure` label: `failure`, `cancelled`, `timed_out`, or `startup_failure` sets the label and `ci-gate` blocks merging; a later passing `/ci recipe` clears it only when every newest triggered nightly and Recipe run succeeds. The label persists across pushes until a later run passes, and an untriggered PR has no `Recipe-Smoke` run and no block. Fix the Recipe or preview and comment `/ci recipe` again to retry.
+
+**Permission:** the PR author, or users with triage+ permission on the repository.
 
 ### /ci presmoke
 
@@ -598,6 +631,7 @@ use the general dispatcher flow:
 | `/ci cancel` | — | ✅ | ❌ |
 | `/ci e2e` | `ready-precise` / `main2main` | ✅ | ❌ |
 | `/ci nightly` | — | ✅ | ❌ |
+| `/ci recipe` | — | ✅ | ❌ |
 | `/ci weekly` | — | ✅ | ❌ |
 | `/ci presmoke` | — | ✅ | ❌ |
 | `/ci download` | — | ✅ | ❌ |
@@ -624,6 +658,7 @@ use the general dispatcher flow:
 | `/ci cancel` | PR author, or users with triage+ permission on the repository |
 | `/ci e2e` | PR author, or users with triage+ permission (requires `ready-precise` / `main2main` label) |
 | `/ci nightly` | Users with triage+ permission on the repository only |
+| `/ci recipe` | PR author, or users with triage+ permission on the repository |
 | `/ci weekly` | Users with triage+ permission on the repository only |
 | `/ci presmoke` | Users with triage+ permission on the repository only |
 | `/ci download` | Users with triage+ permission on the repository only |
