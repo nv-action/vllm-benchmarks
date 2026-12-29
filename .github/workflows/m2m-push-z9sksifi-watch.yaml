@@ -1,0 +1,19 @@
+name: Isolated push observer z9sksifi
+on:
+  push:
+    branches: [m2m-push-z9sksifi-base]
+permissions: {}
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Report the exact push that triggered this run
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          PUSHER: ${{ github.event.pusher.name }}
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          echo "Observed $GITHUB_EVENT_NAME on $GITHUB_REF before=$BEFORE after=$AFTER actor=$GITHUB_ACTOR pusher=$PUSHER sender=$SENDER"
+          test "$AFTER" = "$GITHUB_SHA"
