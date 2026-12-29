@@ -86,9 +86,12 @@ _FIELDS = (
 def redact(value):
     text = _ANSI.sub("", str(value)).strip()
     if _SECRET.search(text):
-        return "[redacted sensitive diagnostic line]"
+        location = re.match(r"^(?:tests|vllm_ascend|examples)/[\w./-]+\.pyi?:\d+:", text)
+        prefix = location[0] + " " if location and not _SECRET.search(location[0]) else ""
+        return prefix + "[redacted sensitive diagnostic line]"
     text = re.sub(r"(?i)\b(?:https?|ssh|git|s3)://[^\s'\"<>]+", "[url]", text)
-    text = re.sub(r"\b[\w+/=-]{64,}\b", "[long value]", text)
+    # Keep file paths and test IDs readable. A path is not one opaque token.
+    text = re.sub(r"\b[\w+=-]{64,}\b", "[long value]", text)
     return re.sub(r"[\x00-\x1f\x7f]", " ", text)[:2000]
 
 
@@ -117,7 +120,30 @@ def excerpts(path, private=False):
                 yield f"{number}: {redact(text)}"
 
 
+def progress(path):
+    # Keep failures plus the last started/finished tests even on SIGTERM.
+    recent = deque(maxlen=12)
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            if not line.startswith("[pytest] "):
+                continue
+            if any(marker in line for marker in (" failed ", " collected=", " requested ", " available ")):
+                yield redact(line)
+            else:
+                recent.append(redact(line))
+    yield from recent
+
+
 def sources(root):
+    folder = root / "progress"
+    if folder.is_dir() and not folder.is_symlink():
+        for path in sorted(folder.glob("*.log")):
+            if (
+                path.is_file()
+                and not path.is_symlink()
+                and re.fullmatch(r"(ut|pytest)-(main|release)-\d+-\d+\.log", path.name)
+            ):
+                yield path
     for name in (
         "kickoff.log",
         "flow-exception.log",
@@ -177,7 +203,12 @@ def collect(root, destination):
             else:
                 # Keep the beginning and end when many identical tracebacks accumulate.
                 first, last = [], deque(maxlen=3001)
-                for line in excerpts(src, private=src.name == "kickoff.log"):
+                records = (
+                    progress(src)
+                    if src.parent == root / "progress"
+                    else excerpts(src, private=src.name == "kickoff.log")
+                )
+                for line in records:
                     if len(first) < 3000:
                         first.append(line)
                     else:
@@ -196,7 +227,7 @@ def collect(root, destination):
                         "##[", "# ["
                     )
                 )
-            elif src.name != "kickoff.log":
+            elif src.name != "kickoff.log" and (src.parent != root / "progress" or " exit=0 " not in body):
                 print(f"Diagnostics for {label}")
                 for line in lines[-12:]:
                     print(line[:500].replace("##[", "# [").replace("::", ": :"))

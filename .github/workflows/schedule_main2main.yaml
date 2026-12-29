@@ -371,6 +371,11 @@ jobs:
           # Exercise native Linux symlinks before the model receives any input.
           PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q -p no:cacheprovider \
             flow/main2main_flow/tests/test_release_only.py -k test_release_build_
+          # Keep test progress independent of pytest's end-of-session summary.
+          mkdir -m 700 observer progress
+          cp "$GITHUB_WORKSPACE/tag-ci-driver/.github/workflows/scripts/tag_test_progress.py" observer/
+          echo "PYTHONPATH=$PWD/observer${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+          echo "PYTEST_PLUGINS=tag_test_progress${PYTEST_PLUGINS:+,$PYTEST_PLUGINS}" >> "$GITHUB_ENV"
 
       - name: Validate Tag upgrade without publishing
         id: adapt
