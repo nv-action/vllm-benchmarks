@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-from unittest.mock import patch
-
 import vllm
 import vllm.config
 from vllm.lora.request import LoRARequest
@@ -38,8 +36,7 @@ EXPECTED_BASE_MODEL_OUTPUT = [
     "SELECT * FROM candidate ORDER BY Candidate_ID DESC LIMIT 1",
 ]
 
-# For hk region, we need to use the model from hf to avoid the network issue
-MODEL_PATH = "meta-llama/Llama-3.2-3B-Instruct"
+MODEL_PATH = "vllm-ascend/Llama-3.2-3B-Instruct"
 
 
 def do_sample(
@@ -125,7 +122,6 @@ def generate_and_test(llm, llama32_lora_files, tensorizer_config_dict: dict | No
     print("removing lora")
 
 
-@patch.dict("os.environ", {"VLLM_USE_MODELSCOPE": "False"})
 def test_llama_lora(llama32_lora_files):
     vllm_model = VllmRunner(
         MODEL_PATH,

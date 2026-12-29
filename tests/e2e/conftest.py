@@ -2331,9 +2331,10 @@ def ilama_lora_files():
 
 @pytest.fixture(scope="session")
 def llama32_lora_files():
-    from huggingface_hub import snapshot_download as hf_snapshot_download
-
-    return hf_snapshot_download(repo_id="jeeejeee/llama32-3b-text2sql-spider", local_files_only=True)
+    return snapshot_download(
+        repo_id="vllm-ascend/llama32-3b-text2sql-spider",
+        local_files_only=huggingface_hub.constants.HF_HUB_OFFLINE,
+    )
 
 
 @pytest.fixture(scope="session")

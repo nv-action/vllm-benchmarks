@@ -1512,10 +1512,18 @@ class AscendSharedExperts:
         quant_type = shared_types[0] if shared_types[0] == shared_types[1] else QuantType.NONE
         # W8A8 and W4A8 share an INT8-activation implementation; A8 names
         # the activation width and does not imply that weights are INT8.
+        # Non-SiTU A8_INT_FUSED calls npu_dequant_swiglu_quant with the
+        # GPT-OSS SwiGLU tuning arguments (swiglu_mode=1/clamp_limit), which
+        # hardware without FUSED_SWIGLU_TUNING_ARGS (e.g. Ascend 950) does not
+        # support. Keep those shared experts on the linear-wrapper path there.
         if (
             has_quantized_shared_without_lora
             and quant_type in (QuantType.W8A8, QuantType.W4A8)
             and self._supports_a8_int_fused_activation()
+            and (
+                getattr(self, "situ_activation", None) is not None
+                or get_current_hardware_profile().supports(HardwareCapability.FUSED_SWIGLU_TUNING_ARGS)
+            )
         ):
             return SharedExpertMLPPath.A8_INT_FUSED
         # This MXFP path currently represents W4A8MXFP only (MXFP4 weights
