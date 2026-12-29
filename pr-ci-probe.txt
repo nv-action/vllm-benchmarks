@@ -1,1 +1,1 @@
-Temporary concurrency test, revision A.
+Temporary concurrency test, revision B.
