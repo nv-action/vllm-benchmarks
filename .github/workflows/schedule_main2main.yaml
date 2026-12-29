@@ -480,6 +480,18 @@ jobs:
                       stage = "main E2E"
                   elif failed.get("smoke") not in (None, "not run", "passed"):
                       stage = "release smoke"
+                  rounds = failed.get("rounds") or []
+                  if rounds:
+                      last_round = rounds[-1]
+                      print("Gate rounds:", len(rounds))
+                      print("Gate failed_checks:", last_round.get("failed_checks"))
+                      print("Gate classification:", last_round.get("classification"))
+                      print("Gate causes:", last_round.get("causes"))
+                      ut_check = next((c for c in last_round.get("checks", []) if c.get("name") == "ut"), {})
+                      for lane in ut_check.get("lanes", []):
+                          prob = str(lane.get("problem") or "").split(":", 1)[0]
+                          print(f"UT lane={lane.get('lane')} exit={lane.get('exit')} passed={lane.get('passed')} "
+                                f"failed={lane.get('failed')} error={lane.get('error')} problem={prob}")
               raise SystemExit("Tag validation did not complete: " + stage)
           report = read("release_validation.json")
           expected = dict(base_commit=env["MAIN_PIN"], old_tag=env["OLD_TAG"],
