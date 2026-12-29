@@ -1,1 +1,2 @@
 Isolated push event fixture.
+Ordinary push by repository maintainer.
