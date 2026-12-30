@@ -143,7 +143,9 @@ to check single-node availability. Without a request there is no Recipe block.
 CPU preparation polls for the preview commit for up to
 `RECIPES_PREVIEW_WAIT_SECONDS` (default 900), every
 `RECIPES_PREVIEW_POLL_SECONDS` (default 20). A timeout keeps
-`recipe-failure` set. Retry once the preview is ready.
+`recipe-failure` set. Retry once the preview is ready. Failed smoke runs
+upload `/tmp/recipe-smoke` logs as a 7-day `recipe-smoke-logs-*` artifact,
+and the probe prints the first `Traceback`/`ERROR` excerpt in the job log.
 
 If the test repository cannot dispatch preview builds, create a matching
 draft PR upstream. Set `RECIPES_PREVIEW_REPO` to change the default repository
