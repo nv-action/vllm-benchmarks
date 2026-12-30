@@ -51,7 +51,7 @@ jobs:
   probe-ut:
     if: (inputs.ut_full || inputs.ut_probe) && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
     runs-on: linux-amd64-cpu-8-hk
-    timeout-minutes: 85
+    timeout-minutes: 120
     permissions:
       contents: read
     container:
@@ -131,19 +131,20 @@ jobs:
         if: inputs.ut_full
         run: |
           set -euo pipefail
-          base="$RUNNER_TEMP/tag-ut"
+          base="/tmp/tag-ut-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           mkdir -p "$base"/{progress,observer,workspace}
           cp .github/workflows/scripts/tag_{ut_probe,diagnostics,test_progress}.py "$base/observer/"
           export PYTHONPATH="$PWD/flow:$base/observer"
           export PYTEST_PLUGINS=tag_test_progress
           export MAIN2MAIN_WORKSPACE="$base/workspace"
+          # Keep venv symlinks out of the runner hook sync. Only sanitized results leave the pod.
           export MAIN2MAIN_UT_VENV="$base/venv"
           python3 -u "$base/observer/tag_ut_probe.py" --full
       - name: Retain sanitized diagnostics even on failed or interrupted tests
         if: always() && inputs.ut_full
         run: |
           set -euo pipefail
-          base="$RUNNER_TEMP/tag-ut"
+          base="/tmp/tag-ut-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           if [[ -f "$base/observer/tag_diagnostics.py" ]]; then
             python3 "$base/observer/tag_diagnostics.py" "$base" probe-results
           fi
