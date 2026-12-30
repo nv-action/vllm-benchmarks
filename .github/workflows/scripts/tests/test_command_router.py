@@ -182,7 +182,7 @@ def test_parse_domain_syntax_errors(body: str) -> None:
         ("/review clean", [], False),
         ("/review stop", [], False),
         ("/review stop", ["ai-review"], True),
-        # /ci recipe is opt-in only: no prerequisite label, FO chooses freely.
+        # /ci recipe is opt-in only: no prerequisite label, the model chooses freely.
         ("/ci recipe", [], True),
         ("/ci recipe --recipe Qwen/Qwen3.8-27B", [], True),
         ("/ai-review", [], False),

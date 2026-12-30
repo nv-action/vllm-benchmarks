@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import recipe_smoke as rs
+import yaml
 
 HEAD = "abcdef1234567890abcdef1234567890abcdef12"
 OLD = "1" * 40
@@ -268,7 +269,7 @@ def test_probe_spec_keeps_raw_env_and_validates_render() -> None:
     assert spec["serve_args"][-2:] == ["--port", "$SERVER_PORT"]
     assert spec["smoke"] == {"prompt": "你好", "max_tokens": 16, "curl_timeout_seconds": 120}
     assert rs.required_device_count(["vllm", "serve", "M", "--tensor_parallel_size", "4"]) == 4
-    assert rs.runner_for("ascend_950dt", 4) == ("linux-aarch64-a5-8", "a5")
+    assert rs.runner_for("ascend_950dt", 4) == ("linux-a5-8", "a5")
     for overrides, needle in [
         ({"selection": {"hardware": "ascend_910b", "variant": "ascend_w8a8", "adjusted": ["tp"]}}, "selection"),
         ({"deploy_type": "pd_cluster", "node_count": 2}, "single_node"),
@@ -283,6 +284,13 @@ def test_probe_spec_keeps_raw_env_and_validates_render() -> None:
             rs.validate_render(_render(**overrides), HF_ID, "ascend_910b", "ascend_w8a8")
     with pytest.raises(rs.RecipeSmokeError, match="exceed"):
         rs.runner_for("ascend_910b", 16)
+
+
+def test_recipe_runner_labels_are_actionlint_allowlisted() -> None:
+    actionlint = yaml.safe_load((Path(__file__).resolve().parents[3] / "actionlint.yaml").read_text(encoding="utf-8"))
+    allowed = set(actionlint["self-hosted-runner"]["labels"])
+    labels = {label for _, runners in rs.RUNNER_FAMILIES.values() for label in runners.values()}
+    assert labels <= allowed
 
 
 def test_preview_fetch_rejects_redirects_url_changes_and_http_errors(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -549,6 +557,15 @@ def test_probe_expands_npu_env_only_on_runner(monkeypatch: pytest.MonkeyPatch) -
     assert env["LD_LIBRARY_PATH"] == "/usr/local/Ascend/driver/lib64:/usr/local/lib"
     assert env["LD_PRELOAD"] == "/opt/keep.so:/usr/lib/libjemalloc.so.2"
     assert env["HCCL_BUFFSIZE"] == "512" and env["SERVER_PORT"] == "18080" and argv[-2:] == ["--port", "18080"]
+
+
+def test_probe_defaults_modelscope_and_respects_recipe_override() -> None:
+    spec, _, _ = _spec()
+    _, env = rs._probe_server_argv(spec, 18080)
+    assert env["VLLM_USE_MODELSCOPE"] == "True"
+    spec, _, _ = _spec(env={"VLLM_USE_MODELSCOPE": "False"})
+    _, env = rs._probe_server_argv(spec, 18080)
+    assert env["VLLM_USE_MODELSCOPE"] == "False"
 
 
 SERVER = r"""

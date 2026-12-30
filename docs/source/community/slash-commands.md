@@ -193,7 +193,6 @@ Only a matching current request and head with no outstanding failures clears thi
 Check the bot comment for the tested commit and wait for `ci-gate` to update.
 See the [Recipe setup guide](../../../recipes/README.md) for mirror PRs, polling variables and bot permissions.
 
-
 ### /ci presmoke
 
 Build a "pre-merge" smoke image of this PR by dispatching the nightly image-build workflow (`schedule_nightly_image_build_with_base.yaml`). Both image layers are built from the PR head ref, so the code and Dockerfiles under review are the ones actually built — image-build breakage is caught before merging.

@@ -39,7 +39,7 @@ concurrency:
 
 jobs:
   prepare:
-    runs-on: linux-amd64-cpu-1-hk
+    runs-on: linux-cpu-1
     container:
       image: swr.ap-southeast-1.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend/vllm-ascend-ci:lite-tools
     timeout-minutes: 20
@@ -82,6 +82,8 @@ jobs:
     timeout-minutes: 60
     container:
       image: swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend:nightly-ci-main-${{ needs.prepare.outputs.chip }}
+    env:
+      VLLM_USE_MODELSCOPE: "True"
     steps:
       - uses: actions/checkout@v7
         with: *trusted-scripts
@@ -98,7 +100,7 @@ jobs:
   report:
     needs: [prepare, smoke]
     if: always()
-    runs-on: linux-amd64-cpu-1-hk
+    runs-on: linux-cpu-1
     container:
       image: swr.ap-southeast-1.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend/vllm-ascend-ci:lite-tools
     timeout-minutes: 5

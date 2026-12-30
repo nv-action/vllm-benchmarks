@@ -45,7 +45,7 @@ OPTION_KEYS = {
 RUNNER_FAMILIES = {
     "ascend_910b": ("a2", {n: f"linux-aarch64-a2b3-{n}" for n in (1, 2, 4, 8)}),
     "ascend_910c": ("a3", {n: f"linux-aarch64-a3-800i-{n}" for n in (2, 4, 8, 16)}),
-    "ascend_950dt": ("a5", {2: "linux-aarch64-a5-fed-2", 8: "linux-aarch64-a5-8"}),
+    "ascend_950dt": ("a5", {2: "linux-a5-2", 8: "linux-a5-8"}),
 }
 for _name in ("ascend_950pr", "ascend_950dt_8x", "ascend_950pr_8x"):
     RUNNER_FAMILIES[_name] = RUNNER_FAMILIES["ascend_950dt"]
@@ -757,6 +757,9 @@ def _probe_server_argv(spec: dict[str, Any], port: int) -> tuple[list[str], dict
         raise RecipeSmokeError("Smoke spec env must map strings to strings.")
     env = nightly_recipe.expand_env_references(raw_env)
     env["SERVER_PORT"] = str(port)
+    # Match the Nightly single-node default so HuggingFace-only recipes do not
+    # stall on downloads in the China NPU runner network; a recipe can override.
+    env.setdefault("VLLM_USE_MODELSCOPE", "True")
     serve_args = spec.get("serve_args")
     if not isinstance(serve_args, list) or not all(isinstance(a, str) for a in serve_args):
         raise RecipeSmokeError("Smoke spec serve_args must be a list of strings.")
