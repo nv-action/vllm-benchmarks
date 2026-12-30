@@ -331,7 +331,7 @@ jobs:
           --provenance=false \
           .
         gzip -f "${OBS_TARBALL}"
-        pip install esdk-obs-python --quiet
+        python3 -m pip install esdk-obs-python --quiet
         python3 - <<'EOF'
         import os
         from obs import ObsClient
