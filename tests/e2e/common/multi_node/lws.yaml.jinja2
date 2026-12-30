@@ -72,7 +72,7 @@ spec:
               - name: VLLM_ASCEND_REF
                 value: {{ vllm_ascend_ref | default("main") }}
               - name: VLLM_ASCEND_REMOTE_URL
-                value: {{ vllm_ascend_remote_url | default("https://github.com/vllm-project/vllm-ascend.git") }}
+                value: {{ vllm_ascend_remote_url | default("") | tojson }}
               - name: VLLM_REF
                 value: "{{ vllm_ref | default("") }}"
               - name: BENCHMARK_JOB_NAME
@@ -277,7 +277,7 @@ spec:
               - name: VLLM_ASCEND_REF
                 value: {{ vllm_ascend_ref | default("main") }}
               - name: VLLM_ASCEND_REMOTE_URL
-                value: {{ vllm_ascend_remote_url | default("https://github.com/vllm-project/vllm-ascend.git") }}
+                value: {{ vllm_ascend_remote_url | default("") | tojson }}
               - name: VLLM_REF
                 value: "{{ vllm_ref | default("") }}"
               - name: BENCHMARK_JOB_NAME

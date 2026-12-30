@@ -326,10 +326,12 @@ class ExternalDPConfigLoader:
         if routing_type not in PROXY_SCRIPT_BY_ROUTING_TYPE:
             raise ValueError(f"Unsupported routing.type: {routing_type}")
 
-        proxy_node_index = 0
-        proxy_port = 1999
+        proxy_node_index = int(raw_routing.get("proxy_node_index", 0))
+        proxy_port = int(raw_routing.get("proxy_port", 1999))
         if proxy_node_index >= len(cluster_ips) or proxy_node_index < 0:
             raise ValueError("routing.proxy_node_index out of range")
+        if proxy_port < 1 or proxy_port > 65535:
+            raise ValueError("routing.proxy_port out of range")
         local_ip = cluster_ips[proxy_node_index]
         routing = replace_cluster_placeholders(
             raw_routing,

@@ -748,7 +748,7 @@ def build_proxy_server_cmd(config: ExternalDPConfig, ranks: list[RankInfo]) -> l
 
     if routing.type == ROUTING_DISAGGREGATED_PREFILL:
         prefiller_ranks = [r for r in ranks if r.role == "prefiller" and not r.is_headless]
-        decoder_ranks = [r for r in ranks if r.role == "decoder"]
+        decoder_ranks = [r for r in ranks if r.role == "decoder" and not r.is_headless]
         if not prefiller_ranks or not decoder_ranks:
             raise ValueError("disaggregated_prefill proxy requires prefiller and decoder ranks")
         listen_args = ["--host", routing.proxy_host, "--port", str(routing.proxy_port)]
@@ -763,7 +763,7 @@ def build_proxy_server_cmd(config: ExternalDPConfig, ranks: list[RankInfo]) -> l
                 "--prefill",
                 _motor_instance_endpoints(prefiller_ranks),
                 "--decode",
-                _motor_instance_endpoints([rank for rank in decoder_ranks if not rank.is_headless]),
+                _motor_instance_endpoints(decoder_ranks),
             ]
         cmd = [sys.executable, routing.proxy_script, *listen_args]
         cmd.extend(["--prefiller-hosts", *[rank.host for rank in prefiller_ranks]])

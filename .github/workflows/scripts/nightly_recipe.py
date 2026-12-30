@@ -71,6 +71,20 @@ def sit_server_args(args: list[str], port_var: str = "$SERVER_PORT") -> list[str
     return [*result, "--port", port_var]
 
 
+def strip_served_model_name(args: list[str]) -> list[str]:
+    """Drop --served-model-name (and its value) so requests use the checkpoint name."""
+    result = []
+    remaining = iter(args)
+    for arg in remaining:
+        flag, equals, _ = arg.partition("=")
+        if flag.replace("_", "-") == "--served-model-name":
+            if not equals:
+                next(remaining, None)
+        else:
+            result.append(arg)
+    return result
+
+
 def expand_env_references(env: dict[str, str]) -> dict[str, str]:
     """Expand shell-style $VAR / ${VAR} references left over from the Recipe site.
 
@@ -306,7 +320,88 @@ def render_single_node_pd(config: dict[str, Any], render: dict[str, Any]) -> dic
     return {**config, "test_cases": cases}
 
 
+def _pd_role_commands(role: str, pool: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    """Return the role's node commands keyed by node_rank, validating coverage."""
+    nodes = pool.get("nodes")
+    commands = pool.get("node_commands")
+    if isinstance(nodes, bool) or not isinstance(nodes, int) or nodes < 1:
+        raise ValueError(f"PD Recipe {role} must declare a positive node count")
+    if not isinstance(commands, list) or len(commands) != nodes:
+        raise ValueError(f"PD Recipe {role} must provide one node command per node")
+    by_rank: dict[int, dict[str, Any]] = {}
+    for command in commands:
+        if not isinstance(command, dict):
+            raise ValueError(f"PD Recipe {role} node commands must be mappings")
+        rank = command.get("node_rank")
+        if isinstance(rank, bool) or not isinstance(rank, int) or rank < 0 or rank >= nodes or rank in by_rank:
+            raise ValueError(f"PD Recipe {role} node_rank values must cover 0..{nodes - 1} without duplicates")
+        by_rank[rank] = command
+    return by_rank
+
+
+def _pd_topology(config: dict[str, Any], render: dict[str, Any]) -> tuple[list[int], list[int]]:
+    """Validate the multi-node PD topology and return the prefiller/decoder node indices."""
+    routing = config.get("routing")
+    if not isinstance(routing, dict) or routing.get("type") != "disaggregated_prefill":
+        raise ValueError("PD Recipe Nightly requires disaggregated_prefill routing")
+    if config.get("dp_load_balancing") != "external":
+        raise ValueError("PD Recipe Nightly requires external DP load balancing")
+    groups = routing.get("groups")
+    if not isinstance(groups, dict):
+        raise ValueError("PD Recipe routing.groups must be a mapping")
+    num_nodes = int(config["num_nodes"])
+    groups_by_role: dict[str, list[int]] = {}
+    for role, group_name in (("prefill", "prefiller"), ("decode", "decoder")):
+        indices = groups.get(group_name)
+        if (
+            not isinstance(indices, list)
+            or not indices
+            or any(isinstance(index, bool) or not isinstance(index, int) for index in indices)
+        ):
+            raise ValueError(f"PD Recipe routing.groups.{group_name} must be a non-empty list of node indices")
+        pool = render.get(role)
+        if not isinstance(pool, dict) or pool.get("nodes") != len(indices):
+            raise ValueError(f"PD Recipe {role} nodes must match routing.groups.{group_name}")
+        groups_by_role[role] = indices
+    prefiller = groups_by_role["prefill"]
+    decoder = groups_by_role["decode"]
+    if (
+        num_nodes < 2
+        or len(prefiller) + len(decoder) != num_nodes
+        or sorted(prefiller + decoder) != list(range(num_nodes))
+    ):
+        raise ValueError("PD Recipe routing.groups must cover all nodes without overlap")
+    return prefiller, decoder
+
+
+def _pd_placeholders(prefiller: list[int], decoder: list[int]) -> dict[str, str]:
+    """Map 1-based role node placeholders to cluster node IP placeholders."""
+    placeholders = {"$IFACE_NAME": "$NIC_NAME"}
+    for prefix, indices in (("PREFILL", prefiller), ("DECODE", decoder)):
+        for number, index in enumerate(indices, start=1):
+            placeholders[f"${prefix}_NODE_{number}"] = f"${{NODE_{index}_IP}}"
+    return placeholders
+
+
+def _pd_template_source(templates: list[Any], index: int, group: list[int]) -> dict[str, Any]:
+    """Return the node's SIT template, falling back to the role's first template."""
+    by_node: dict[int, dict[str, Any]] = {}
+    for position, template in enumerate(templates):
+        if not isinstance(template, dict):
+            continue
+        node_index = template.get("node_index", position)
+        if isinstance(node_index, int) and not isinstance(node_index, bool):
+            by_node.setdefault(node_index, template)
+    if index in by_node:
+        return by_node[index]
+    for member in group:
+        if member in by_node:
+            return by_node[member]
+    raise ValueError(f"PD Recipe SIT config has no template for node {index}")
+
+
 def render_pd_cluster(config: dict[str, Any], render: dict[str, Any]) -> dict[str, Any]:
+    """Render a multi-node PD Recipe onto external DP nodes, including mPnD topologies."""
     if "test_cases" in config:
         return render_single_node_pd(config, render)
     recipe = config["recipe"]
@@ -314,20 +409,7 @@ def render_pd_cluster(config: dict[str, Any], render: dict[str, Any]) -> dict[st
         raise ValueError("Recipe selection differs from the requested PD preset")
     if render.get("strategy") != "pd_cluster":
         raise ValueError("Recipe selection is missing the pd_cluster strategy")
-    routing = config["routing"]
-    if (
-        config.get("dp_load_balancing") != "external"
-        or routing["type"] != "disaggregated_prefill"
-        or config["num_nodes"] != 2
-        or sorted(routing["groups"]["prefiller"] + routing["groups"]["decoder"]) != [0, 1]
-        or any(len(routing["groups"][role]) != 1 for role in ("prefiller", "decoder"))
-    ):
-        raise ValueError("PD Recipe Nightly requires external DP with one Prefill and one Decode node")
-
-    role_indices = {
-        "prefill": routing["groups"]["prefiller"][0],
-        "decode": routing["groups"]["decoder"][0],
-    }
+    prefiller, decoder = _pd_topology(config, render)
     extra_env = recipe.get("extra_env", {})
     if not isinstance(extra_env, dict) or any(
         not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or not isinstance(value, str)
@@ -335,61 +417,71 @@ def render_pd_cluster(config: dict[str, Any], render: dict[str, Any]) -> dict[st
     ):
         raise ValueError("PD Recipe extra_env must map shell variable names to strings")
 
-    placeholders = {
-        "$PREFILL_NODE_1": f"${{NODE_{role_indices['prefill']}_IP}}",
-        "$DECODE_NODE_1": f"${{NODE_{role_indices['decode']}_IP}}",
-        "$IFACE_NAME": "$NIC_NAME",
-    }
-    nodes = config["config"].copy()
-    templates = config["templates"].copy()
-    for role, index in role_indices.items():
+    placeholders = _pd_placeholders(prefiller, decoder)
+    base_templates = config.get("templates")
+    base_nodes = config.get("config")
+    if not isinstance(base_templates, list) or not isinstance(base_nodes, list):
+        raise ValueError("PD Recipe SIT config must provide config and templates lists")
+    num_nodes = int(config["num_nodes"])
+    nodes = [
+        dict(base_nodes[index]) if index < len(base_nodes) and isinstance(base_nodes[index], dict) else {}
+        for index in range(num_nodes)
+    ]
+    templates: list[dict[str, Any]] = [{} for _ in range(num_nodes)]
+    for role, group in (("prefill", prefiller), ("decode", decoder)):
         pool = render[role]
-        if pool["nodes"] != 1 or len(pool["node_commands"]) != 1 or pool["node_commands"][0]["node_rank"] != 0:
-            raise ValueError(f"PD Recipe must contain one node command for {role}")
-        argv, env = serve_launch(pool["node_commands"][0])
-        expected_address = f"${role.upper()}_NODE_1"
-        if (
-            argv[2] != config["model"]
-            or pd_flag(argv, "--data-parallel-address") != expected_address
-            or "--data-parallel-multi-port-external-lb" not in argv
-            or any(arg == "--data-parallel-rank" or arg.startswith("--data-parallel-rank=") for arg in argv)
-        ):
-            raise ValueError(f"PD Recipe launch does not match the SIT checkpoint or multi-port mode for {role}")
-        nodes[index] = {
-            "node_index": index,
-            "port_start": int(pd_flag(argv, "--port")),
-            "dp_rpc_port": int(pd_flag(argv, "--data-parallel-rpc-port")),
-            "dp_size": int(pd_flag(argv, "--data-parallel-size")),
-            "dp_size_local": int(pd_flag(argv, "--data-parallel-size-local")),
-            "dp_rank_start": int(pd_flag(argv, "--data-parallel-start-rank", "0")),
-            "tp_size": int(pd_flag(argv, "--tensor-parallel-size", "1")),
-            "cp_size": int(pd_flag(argv, "--prefill-context-parallel-size", "1")),
-            "pp_size": int(pd_flag(argv, "--pipeline-parallel-size", "1")),
-            "dp_address": placeholders[expected_address],
-        }
-        sit_env = {
-            key: value
-            for key, value in templates[index]["envs"].items()
-            if key.lower() in {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "ld_library_path"}
-        }
-        role_env = {key: placeholders.get(value, value) for key, value in env.items()}
-        role_env.update(extra_env)
-        # A self-reference needs the target node's SIT value, not the CI runner's environment.
-        comm_key = "ASCEND_LOCAL_COMM_RES"
-        if role_env.get(comm_key) in ("$ASCEND_LOCAL_COMM_RES", "${ASCEND_LOCAL_COMM_RES}"):
-            resource = templates[index]["envs"].get(comm_key)
-            if not resource or ENV_REFERENCE_PATTERN.fullmatch(resource):
-                raise ValueError(f"Cannot resolve {role} {comm_key} from the SIT template")
-            role_env[comm_key] = resource
-        templates[index] = {
-            "node_index": index,
-            "envs": {
-                **sit_env,
-                **role_env,
-                "ASCEND_RT_VISIBLE_DEVICES": "${VISIBLE_DEVICES}",
-            },
-            "server_cmd_template": [placeholders.get(arg, arg) for arg in argv[3:]],
-        }
+        for node_rank, command in _pd_role_commands(role, pool).items():
+            index = group[node_rank]
+            argv, env = serve_launch(command)
+            address = pd_flag(argv, "--data-parallel-address")
+            allowed_addresses = {f"${role.upper()}_NODE_1", f"${role.upper()}_NODE_{node_rank + 1}"}
+            if (
+                argv[2] != config["model"]
+                or address not in allowed_addresses
+                or "--data-parallel-multi-port-external-lb" not in argv
+                or any(arg == "--data-parallel-rank" or arg.startswith("--data-parallel-rank=") for arg in argv)
+            ):
+                raise ValueError(f"PD Recipe launch does not match the SIT checkpoint or multi-port mode for {role}")
+            nodes[index] = {
+                "node_index": index,
+                "port_start": int(pd_flag(argv, "--port")),
+                "dp_rpc_port": int(pd_flag(argv, "--data-parallel-rpc-port")),
+                "dp_size": int(pd_flag(argv, "--data-parallel-size")),
+                "dp_size_local": int(pd_flag(argv, "--data-parallel-size-local")),
+                "dp_rank_start": int(pd_flag(argv, "--data-parallel-start-rank", "0")),
+                "tp_size": int(pd_flag(argv, "--tensor-parallel-size", "1")),
+                "cp_size": int(pd_flag(argv, "--prefill-context-parallel-size", "1")),
+                "pp_size": int(pd_flag(argv, "--pipeline-parallel-size", "1")),
+                "dp_address": placeholders[address],
+                "is_headless": any(arg == "--headless" or arg.startswith("--headless=") for arg in argv),
+            }
+            source_template = _pd_template_source(base_templates, index, group)
+            source_envs = source_template.get("envs")
+            if not isinstance(source_envs, dict):
+                raise ValueError(f"PD Recipe SIT template for node {index} must contain an envs mapping")
+            sit_env = {
+                key: value
+                for key, value in source_envs.items()
+                if key.lower() in {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "ld_library_path"}
+            }
+            role_env = {key: placeholders.get(value, value) for key, value in env.items()}
+            role_env.update(extra_env)
+            # A self-reference needs the target node's SIT value, not the CI runner's environment.
+            comm_key = "ASCEND_LOCAL_COMM_RES"
+            if role_env.get(comm_key) in ("$ASCEND_LOCAL_COMM_RES", "${ASCEND_LOCAL_COMM_RES}"):
+                resource = source_envs.get(comm_key)
+                if not resource or ENV_REFERENCE_PATTERN.fullmatch(resource):
+                    raise ValueError(f"Cannot resolve {role} {comm_key} from the SIT template")
+                role_env[comm_key] = resource
+            templates[index] = {
+                "node_index": index,
+                "envs": {
+                    **sit_env,
+                    **role_env,
+                    "ASCEND_RT_VISIBLE_DEVICES": "${VISIBLE_DEVICES}",
+                },
+                "server_cmd_template": [placeholders.get(arg, arg) for arg in strip_served_model_name(argv[3:])],
+            }
 
     return {
         **config,
@@ -440,13 +532,13 @@ def print_pd_recipe_banner(config: dict[str, Any]) -> None:
     print("This testcase runs on Recipe. The commands are below.", flush=True)
     print("Pod IP placeholders are resolved at startup.", flush=True)
     for label, role in (("Prefill", "prefiller"), ("Decode", "decoder")):
-        (index,) = config["routing"]["groups"][role]
-        template = config["templates"][index]
-        print(f"{label} (node {index}):", flush=True)
-        for key in config["recipe"].get("extra_env", {}):
-            print(f"export {key}={shlex.quote(template['envs'][key])}", flush=True)
-        argv = ["vllm", "serve", config["model"], *template["server_cmd_template"]]
-        print(shlex.join(argv), flush=True)
+        for index in config["routing"]["groups"][role]:
+            template = config["templates"][index]
+            print(f"{label} (node {index}):", flush=True)
+            for key in config["recipe"].get("extra_env", {}):
+                print(f"export {key}={shlex.quote(template['envs'][key])}", flush=True)
+            argv = ["vllm", "serve", config["model"], *template["server_cmd_template"]]
+            print(shlex.join(argv), flush=True)
 
 
 def main() -> int:

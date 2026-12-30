@@ -185,3 +185,23 @@ def test_delayed_pods_use_their_jobs_scripts(tmp_path):
             command = group[role]["spec"]["containers"][0]["command"]
             result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=True)
             assert result.stdout.strip() == job
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://github.com/nv-action/vllm-benchmarks.git", "https://github.com/nv-action/vllm-benchmarks.git"),
+        (None, ""),
+    ],
+)
+def test_lws_template_uses_configured_remote_url_without_upstream_fallback(url, expected):
+    template = Template((REPO / MULTI_NODE / "lws.yaml.jinja2").read_text(encoding="utf-8"))
+    kwargs = {"profile_env": {}}
+    if url is not None:
+        kwargs["vllm_ascend_remote_url"] = url
+    manifest = template.render(**kwargs)
+    lws = _load_leader_worker_set(manifest)
+    for role in ("leaderTemplate", "workerTemplate"):
+        container = lws["spec"]["leaderWorkerTemplate"][role]["spec"]["containers"][0]
+        env = {item["name"]: item["value"] for item in container["env"]}
+        assert env["VLLM_ASCEND_REMOTE_URL"] == expected

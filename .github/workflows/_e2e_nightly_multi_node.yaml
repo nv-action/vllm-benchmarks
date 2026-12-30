@@ -59,9 +59,9 @@ on:
         description: how many pods will be pulled up via lws.yaml, indicates number of nodes we need
       vllm_ascend_remote_url:
         required: false
-        default: https://github.com/vllm-project/vllm-ascend.git
+        default: ''
         type: string
-        description: used for pr level tests
+        description: Git URL used for PR-level vllm-ascend checkout (empty = the current repository)
       vllm_ascend_ref:
         required: false
         default: main
@@ -328,8 +328,11 @@ jobs:
           fi
 
       # Keep the renderer on the workflow revision and read the case at the matrix revision.
-      - name: Fetch A2 Recipe case at matrix SHA
-        if: inputs.run_on_recipe && inputs.soc_version == 'a2' && inputs.recipe_config_sha != github.sha
+      - name: Fetch Recipe case at matrix SHA
+        if: >-
+          inputs.run_on_recipe && inputs.recipe_config_sha != '' &&
+          inputs.recipe_config_sha != github.sha &&
+          (inputs.soc_version == 'a2' || inputs.soc_version == 'a5')
         env:
           CONFIG_SHA: ${{ inputs.recipe_config_sha }}
           CONFIG_DIR: ${{ inputs.config_base_path }}
@@ -340,16 +343,16 @@ jobs:
           if [[ ! "$CONFIG_SHA" =~ ^[0-9a-f]{40}$ ||
                 ! "$CONFIG_DIR" =~ ^tests/SIT/cases/models/configs(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*$ ||
                 ! "$CONFIG_FILE" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.yaml$ ]]; then
-            echo "::error::Invalid A2 Recipe case path or commit SHA"
+            echo "::error::Invalid Recipe case path or commit SHA"
             exit 1
           fi
-          source_dir=$(mktemp -d "$RUNNER_TEMP/a2-recipe.XXXXXXXX")
+          source_dir=$(mktemp -d "$RUNNER_TEMP/recipe.XXXXXXXX")
           curl -fsSL --retry 3 --retry-delay 5 \
             -H "Accept: application/vnd.github.raw+json" \
             -H "Authorization: Bearer ${GH_TOKEN}" \
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/contents/${CONFIG_DIR}/${CONFIG_FILE}?ref=${CONFIG_SHA}" \
             -o "$source_dir/$CONFIG_FILE"
-          echo "A2_RECIPE_SOURCE_DIR=$source_dir" >> "$GITHUB_ENV"
+          echo "RECIPE_SOURCE_DIR=$source_dir" >> "$GITHUB_ENV"
 
       - name: Prepare PD Recipe
         if: inputs.run_on_recipe
@@ -364,7 +367,7 @@ jobs:
           python3 -c 'import regex, yaml' 2>/dev/null || python3 -m pip install -q regex pyyaml
           echo "Recipe P/D commands will run in CI image: $CI_IMAGE"
           python3 .github/workflows/scripts/nightly_recipe.py \
-            "${A2_RECIPE_SOURCE_DIR:-$SOURCE_CONFIG_DIR}/$CONFIG_FILE" "$recipe_dir/$CONFIG_FILE"
+            "${RECIPE_SOURCE_DIR:-$SOURCE_CONFIG_DIR}/$CONFIG_FILE" "$recipe_dir/$CONFIG_FILE"
           cp tests/e2e/common/multi_node/external_dp/{external_dp_config,runtime}.py "$recipe_dir/external_dp/"
 
       - name: Launch cluster
@@ -414,6 +417,9 @@ jobs:
           scheduler_name="npu-scheduler"
           vllm_ascend_ref="${{ inputs.vllm_ascend_ref }}"
           vllm_ascend_remote_url="${{ inputs.vllm_ascend_remote_url }}"
+          if [ -z "$vllm_ascend_remote_url" ]; then
+              vllm_ascend_remote_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          fi
           vllm_ref="${{ inputs.vllm_ref }}"
           runner="${{ inputs.soc_version }}"
           echo "FAIL_TAG=${fail_tag}" >> $GITHUB_ENV
