@@ -280,55 +280,20 @@ jobs:
                   print("gate result does not match the triggering pull request; skipping")
                   sys.exit(0)
 
-          # Reconciliation of the failure labels (nightly-failure and
-          # recipe-failure): the result-label bot re-runs the ci-gate job
-          # whenever a label changes, but
-          # GitHub refuses to re-run a job that is still in progress, so a
-          # gate that read the label just before the bot removed it can
-          # finish red with the label now gone. When that block is the only
-          # failure left, re-run just the ci-gate job here: its fresh
-          # completion re-triggers this bot with an up-to-date verdict (no
-          # polling, and it cannot loop - a re-run with the label absent
-          # produces no failure-label block to reconcile). When other failures
-          # remain, the gate stays red for real reasons and only the stale
-          # stale failure-label line is dropped from the comment below.
-          LABEL_MARKERS = (
-              ("The 'nightly-failure' label is set", "nightly-failure"),
-              ("The 'recipe-failure' label is set", "recipe-failure"),
-          )
-          has_label_reason = any(
-              marker in line for line in reason.splitlines() for marker, _ in LABEL_MARKERS
-          )
-          if (
-              not refresh
-              and conclusion == "failure"
-              and has_label_reason
-          ):
-              # The reconciliation is best-effort and guarded as a whole: the
-              # failure comment below is the gate's user-facing verdict, so a
-              # transient API error in here must not abort the step and
-              # swallow it together with every unrelated reason (the success
-              # branch below guards its mirror-image read the same way). On
-              # error the label line is kept in the comment: the label was
-              # set when the gate read it, and only a fresh successful read
-              # may drop it. A later event (new push, nightly bot, review
-              # retrigger) re-runs the gate and re-triggers this bot.
+          # A gate may finish after its labels changed. Re-run only for a
+          # stale label-only failure. Keep unrelated reasons on API errors.
+          failure_labels = ("nightly-failure", "recipe-failure")
+          markers = {name: f"The '{name}' label is set" for name in failure_labels}
+          reported = {name: phrase for name, phrase in markers.items() if phrase in reason}
+          if not refresh and conclusion == "failure" and reported:
               try:
                   live_labels = api(f"/repos/{repo}/issues/{pr}/labels?per_page=100")
                   live_names = {label["name"] for label in live_labels}
-                  stale_markers = [
-                      marker
-                      for marker, label in LABEL_MARKERS
-                      if label not in live_names
-                      and any(marker in line for line in reason.splitlines())
-                  ]
+                  stale_markers = [phrase for name, phrase in reported.items() if name not in live_names]
                   if stale_markers:
-                      remaining = [
-                          line
-                          for line in reason.splitlines()
-                          if not any(marker in line for marker in stale_markers)
-                      ]
-                      if not [line for line in remaining if line.strip()]:
+                      remaining = [line for line in reason.splitlines()
+                                   if not any(phrase in line for phrase in stale_markers)]
+                      if not any(line.strip() for line in remaining):
                           gate_job = find_gate_job(trigger["id"])
                           if gate_job and gate_job.get("status") != "completed":
                               # A re-run is already in flight (the result bot or
@@ -397,9 +362,7 @@ jobs:
                       print(f"::warning::could not re-read PR labels ({error}); "
                             "cannot confirm the failure-label gate is clear")
                   else:
-                      if {"nightly-failure", "recipe-failure"} & {
-                          label["name"] for label in live_labels
-                      }:
+                      if any(label["name"] in failure_labels for label in live_labels):
                           gate_job = find_gate_job(trigger["id"])
                           if gate_job and gate_job.get("status") == "completed":
                               print("the ci-gate passed but a failure label is still "

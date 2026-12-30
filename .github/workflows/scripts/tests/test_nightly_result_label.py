@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import nightly_result_label as nrl
+import pytest
 
 HEAD = "abcdef1234567890abcdef1234567890abcdef12"
 OLD = "1" * 40
@@ -40,7 +41,7 @@ def test_titles_and_workflow_split() -> None:
     }
 
 
-def test_decide_recipe_failure_success_and_untiggered() -> None:
+def test_decide_recipe_failure_success_and_untriggered() -> None:
     ok = {"status": "completed", "conclusion": "success"}
     fail = {"status": "completed", "conclusion": "failure"}
     assert nrl.decide({"Nightly-A2": ok, "Recipe-Smoke": fail}) == "block"
@@ -61,6 +62,11 @@ def test_evaluate_recipe_state_binding() -> None:
     assert nrl.evaluate_recipe_state(_state("success"), [_run(request_id="comment-6")], "o/r", 42, HEAD)["keep"] is True
     assert nrl.evaluate_recipe_state(_state("success"), [_run(sha=OLD)], "o/r", 42, HEAD)["keep"] is True
     assert nrl.evaluate_recipe_state(_state("success", head=OLD), [_run(sha=OLD)], "o/r", 42, HEAD)["keep"] is True
+    assert nrl.evaluate_recipe_state(_state(head=""), [_run()], "o/r", 42, HEAD)["keep"] is True
+    cancelled = {**_run(conclusion="cancelled"), "id": 99}
+    assert nrl.evaluate_recipe_state(_state(), [_run(), cancelled], "o/r", 42, HEAD)["conclusion"] == "success"
+    cancelled["id"] = 101
+    assert nrl.evaluate_recipe_state(_state(), [cancelled, _run()], "o/r", 42, HEAD)["conclusion"] == "cancelled"
 
 
 def test_fetch_recipe_state_requires_bot_author(monkeypatch) -> None:
@@ -72,11 +78,17 @@ def test_fetch_recipe_state_requires_bot_author(monkeypatch) -> None:
         ]
     )
     comments = [
-        {"body": body, "user": {"login": "alice", "type": "User"}},
-        {"body": body, "user": {"login": "github-actions[bot]", "type": "Bot"}},
+        {"id": 1, "body": body.replace("prepared", "success"), "user": {"login": "alice", "type": "User"}},
+        {"id": 2, "body": body, "user": {"login": "github-actions[bot]", "type": "Bot"}},
     ]
     monkeypatch.setattr(nrl, "github", lambda *a, **k: (200, comments, {}))
-    assert nrl.fetch_recipe_state("o/r", "tok", 42) == _state("prepared")
+    assert nrl.fetch_recipe_state("o/r", "tok", 42) == (2, _state("prepared"))
+    comments[1]["body"] = nrl.STATE_MARKER + "\nbad"
+    with pytest.raises(ValueError, match="malformed"):
+        nrl.fetch_recipe_state("o/r", "tok", 42)
+    comments[:] = [comments[0]] * 100
+    with pytest.raises(RuntimeError, match="truncated"):
+        nrl.fetch_recipe_state("o/r", "tok", 42)
 
 
 def test_workflow_runs_marks_truncated_history(monkeypatch) -> None:
@@ -103,7 +115,12 @@ def _main_setup(monkeypatch, *, title: str, labels: list[str], workflow_file: st
     monkeypatch.setenv("GH_TOKEN", "tok")
     monkeypatch.setenv("DISPLAY_TITLE", title)
     monkeypatch.setattr(nrl, "github", fake_github)
-    monkeypatch.setattr(nrl, "fetch_recipe_state", lambda *a: state)
+
+    def recipe_state(*args):
+        assert workflow_file == "recipe_smoke.yaml", "Nightly must not read Recipe state"
+        return 500, state
+
+    monkeypatch.setattr(nrl, "fetch_recipe_state", recipe_state)
     monkeypatch.setattr(nrl, "workflow_runs", fake_runs)
     monkeypatch.setattr(nrl, "add_label", lambda repo, token, pr, label: calls["added"].append((pr, label)))
     monkeypatch.setattr(nrl, "remove_label", lambda repo, token, pr, label: calls["removed"].append((pr, label)))
@@ -111,71 +128,34 @@ def _main_setup(monkeypatch, *, title: str, labels: list[str], workflow_file: st
     return calls
 
 
-def test_main_recipe_failure_blocks_and_preserves_nightly_label(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "platform, conclusion, initial, label",
+    [
+        ("recipe", "failure", ["nightly-failure"], "recipe-failure"),
+        ("recipe", "cancelled", ["nightly-failure"], "recipe-failure"),
+        ("recipe", "success", ["nightly-failure", "recipe-failure"], "recipe-failure"),
+        ("a2", "success", ["nightly-failure", "recipe-failure"], "nightly-failure"),
+        ("a3", "failure", [], "nightly-failure"),
+    ],
+)
+def test_main_changes_only_its_own_label(monkeypatch, platform, conclusion, initial, label):
+    run = _run(conclusion=conclusion)
+    workflow_file = "recipe_smoke.yaml"
+    if platform != "recipe":
+        workflow_file = f"schedule_nightly_test_{platform}.yaml"
+        run["display_title"] = f"Nightly-{platform.upper()} (PR) 42"
     calls = _main_setup(
         monkeypatch,
-        title=f"Recipe-Smoke (PR) 42 sha={HEAD} req=comment-7",
-        labels=["nightly-failure"],
-        workflow_file="recipe_smoke.yaml",
-        runs=[_run(conclusion="failure")],
-        state=_state("failure"),
+        title=run["display_title"],
+        labels=initial,
+        workflow_file=workflow_file,
+        runs=[run],
+        state=_state("prepared" if conclusion == "cancelled" else conclusion),
     )
     assert nrl.main() == 0
-    assert calls == {"added": [(42, "recipe-failure")], "removed": [], "nudged": [42]}
-
-
-def test_main_recipe_success_clears_only_recipe_label(monkeypatch) -> None:
-    calls = _main_setup(
-        monkeypatch,
-        title=f"Recipe-Smoke (PR) 42 sha={HEAD} req=comment-7",
-        labels=["nightly-failure", "recipe-failure"],
-        workflow_file="recipe_smoke.yaml",
-        runs=[_run(conclusion="success")],
-        state=_state("success"),
-    )
-    assert nrl.main() == 0
-    assert calls == {"added": [], "removed": [(42, "recipe-failure")], "nudged": [42]}
-
-
-def test_main_nightly_success_clears_only_nightly_label(monkeypatch) -> None:
-    nightly_run = {
-        "display_title": "Nightly-A2 (PR) 42",
-        "conclusion": "success",
-        "status": "completed",
-        "created_at": "2026-01-02T00:00:00Z",
-        "id": 50,
-    }
-    calls = _main_setup(
-        monkeypatch,
-        title="Nightly-A2 (PR) 42",
-        labels=["nightly-failure", "recipe-failure"],
-        workflow_file="schedule_nightly_test_a2.yaml",
-        runs=[nightly_run],
-    )
-    monkeypatch.setattr(
-        nrl, "fetch_recipe_state", lambda *a: (_ for _ in ()).throw(AssertionError("must not read recipe state"))
-    )
-    assert nrl.main() == 0
-    assert calls == {"added": [], "removed": [(42, "nightly-failure")], "nudged": [42]}
-
-
-def test_main_nightly_failure_adds_only_nightly_label(monkeypatch) -> None:
-    nightly_run = {
-        "display_title": "Nightly-A3 (PR) 42",
-        "conclusion": "failure",
-        "status": "completed",
-        "created_at": "2026-01-02T00:00:00Z",
-        "id": 51,
-    }
-    calls = _main_setup(
-        monkeypatch,
-        title="Nightly-A3 (PR) 42",
-        labels=[],
-        workflow_file="schedule_nightly_test_a3.yaml",
-        runs=[nightly_run],
-    )
-    assert nrl.main() == 0
-    assert calls == {"added": [(42, "nightly-failure")], "removed": [], "nudged": [42]}
+    expected = {"added": [], "removed": [], "nudged": [42]}
+    expected["removed" if conclusion == "success" else "added"].append((42, label))
+    assert calls == expected
 
 
 def test_ensure_label_recipe_failure_is_idempotent(monkeypatch) -> None:

@@ -50,7 +50,7 @@ jobs:
       error: ${{ steps.resolve.outputs.error }}
     steps:
       - uses: actions/checkout@v7
-        with:
+        with: &trusted-scripts
           sparse-checkout: |
             .github/workflows/scripts/recipe_smoke.py
             .github/workflows/scripts/nightly_recipe.py
@@ -59,7 +59,6 @@ jobs:
           persist-credentials: false
       - name: Resolve registered request and preview
         id: resolve
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -73,12 +72,10 @@ jobs:
           COMMENT_ID: ${{ inputs.comment_id }}
           COMMAND_ARGS: ${{ inputs.command_args }}
         run: python3 .github/workflows/scripts/recipe_smoke.py resolve --github-output "$GITHUB_OUTPUT"
-      - if: steps.resolve.outcome != 'success'
-        run: |
-          echo "::error::/ci recipe preview resolution failed."
-          exit 1
 
   smoke:
+    permissions:
+      contents: read
     needs: prepare
     if: needs.prepare.result == 'success' && needs.prepare.outputs.spec_b64 != ''
     runs-on: ${{ needs.prepare.outputs.runner }}
@@ -87,13 +84,7 @@ jobs:
       image: swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend:nightly-ci-main-${{ needs.prepare.outputs.chip }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: |
-            .github/workflows/scripts/recipe_smoke.py
-            .github/workflows/scripts/nightly_recipe.py
-            .github/workflows/scripts/nightly_result_label.py
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
+        with: *trusted-scripts
       - name: Run trusted probe
         env:
           SPEC_B64: ${{ needs.prepare.outputs.spec_b64 }}
@@ -116,13 +107,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: |
-            .github/workflows/scripts/recipe_smoke.py
-            .github/workflows/scripts/nightly_recipe.py
-            .github/workflows/scripts/nightly_result_label.py
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
+        with: *trusted-scripts
       - name: Update state/result comment
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

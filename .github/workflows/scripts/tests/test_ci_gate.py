@@ -13,6 +13,7 @@ reason, renames it, or flips a verdict must update these cases explicitly.
 import json
 
 import ci_gate
+import pytest
 
 
 class _LabelResponse:
@@ -424,7 +425,16 @@ class TestNightlyLabel:
         assert code == 1
         assert reasons_in(text) == [ci_gate.NIGHTLY_FAILURE_REASON, ci_gate.RECIPE_FAILURE_REASON]
 
-    def test_verified_waiver_does_not_bypass_a_nightly_failure(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize(
+        "labels, expected",
+        [
+            ({"nightly": "true"}, [ci_gate.NIGHTLY_FAILURE_REASON]),
+            ({"recipe": "true"}, [ci_gate.RECIPE_FAILURE_REASON]),
+            ({"nightly": "error"}, [ci_gate.NIGHTLY_LABEL_READ_FAILED_REASON]),
+            ({}, []),
+        ],
+    )
+    def test_verified_waiver_respects_failure_labels(self, monkeypatch, tmp_path, labels, expected):
         env = base_env(
             PRE_COMMIT_RESULT="skipped",
             SELECT_TESTS_RESULT="skipped",
@@ -432,33 +442,11 @@ class TestNightlyLabel:
             REVERT_VERIFIED_LABEL_EVENT="labeled",
             BASE_CHECKOUT_OUTCOME="success",
         )
-        code, text = run_gate(monkeypatch, tmp_path, env, confirm_waiver=True, nightly="true")
-        assert code == 1
-        assert reasons_in(text) == [ci_gate.NIGHTLY_FAILURE_REASON]
-
-    def test_verified_waiver_does_not_bypass_a_recipe_failure(self, monkeypatch, tmp_path):
-        env = base_env(
-            PRE_COMMIT_RESULT="skipped",
-            SELECT_TESTS_RESULT="skipped",
-            RUN_SELECTED_TESTS_RESULT="skipped",
-            REVERT_VERIFIED_LABEL_EVENT="labeled",
-            BASE_CHECKOUT_OUTCOME="success",
-        )
-        code, text = run_gate(monkeypatch, tmp_path, env, confirm_waiver=True, recipe="true")
-        assert code == 1
-        assert reasons_in(text) == [ci_gate.RECIPE_FAILURE_REASON]
-
-    def test_nightly_green_keeps_the_verified_waiver_green(self, monkeypatch, tmp_path):
-        env = base_env(
-            PRE_COMMIT_RESULT="skipped",
-            SELECT_TESTS_RESULT="skipped",
-            RUN_SELECTED_TESTS_RESULT="skipped",
-            REVERT_VERIFIED_LABEL_EVENT="labeled",
-            BASE_CHECKOUT_OUTCOME="success",
-        )
-        code, text = run_gate(monkeypatch, tmp_path, env, confirm_waiver=True)
-        assert code == 0
-        assert text == ""
+        code, text = run_gate(monkeypatch, tmp_path, env, confirm_waiver=True, **labels)
+        assert code == int(bool(expected))
+        assert reasons_in(text) == expected
+        if not expected:
+            assert text == ""
 
 
 class TestNightlyLabelRead:
@@ -533,17 +521,5 @@ class TestNightlyLabelRead:
 
     def test_label_read_error_fails_the_gate_closed(self, monkeypatch, tmp_path):
         code, text = run_gate(monkeypatch, tmp_path, base_env(), nightly="error")
-        assert code == 1
-        assert reasons_in(text) == [ci_gate.NIGHTLY_LABEL_READ_FAILED_REASON]
-
-    def test_verified_waiver_does_not_bypass_a_label_read_error(self, monkeypatch, tmp_path):
-        env = base_env(
-            PRE_COMMIT_RESULT="skipped",
-            SELECT_TESTS_RESULT="skipped",
-            RUN_SELECTED_TESTS_RESULT="skipped",
-            REVERT_VERIFIED_LABEL_EVENT="labeled",
-            BASE_CHECKOUT_OUTCOME="success",
-        )
-        code, text = run_gate(monkeypatch, tmp_path, env, confirm_waiver=True, nightly="error")
         assert code == 1
         assert reasons_in(text) == [ci_gate.NIGHTLY_LABEL_READ_FAILED_REASON]

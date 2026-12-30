@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import yaml
+
 WORKFLOWS = Path(__file__).resolve().parents[2]
 
 
@@ -52,3 +54,9 @@ def test_recipe_smoke_uses_trusted_probe_and_verdict_jobs() -> None:
     assert "recipe_smoke.py probe" in text
     assert "Fail unless prepare and smoke succeeded" in text
     assert "test_single_node.py" not in text
+    jobs = yaml.safe_load(text)["jobs"]
+    assert jobs["smoke"]["permissions"] == {"contents": "read"}
+    checkout = jobs["prepare"]["steps"][0]
+    assert checkout["with"]["persist-credentials"] is False
+    assert all(job["steps"][0] == checkout for job in jobs.values())
+    assert jobs["report"]["if"] == "always()"

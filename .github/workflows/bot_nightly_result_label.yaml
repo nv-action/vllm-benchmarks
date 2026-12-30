@@ -17,11 +17,8 @@
 
 name: Nightly Result Label
 
-# Maintains the nightly-failure and recipe-failure merge-gating labels from
-# PR-triggered /nightly and /ci recipe results. Nightly-* workflows only touch
-# nightly-failure; Recipe-Smoke only touches recipe-failure. Both labels are
-# independent and ci-gate blocks while either is present. An untriggered
-# Recipe PR has no request state and never gets recipe-failure.
+# Nightly and Recipe-Smoke each own one blocking label. No Recipe run
+# means no Recipe gate.
 #
 # Why a separate workflow_run bot: the Nightly-* runs are tied to the PR only
 # through their display title, and the write token that can change a PR label
@@ -31,10 +28,7 @@ name: Nightly Result Label
 # repository's default branch, which a PR cannot alter, and it only talks to
 # the GitHub API - it never checks out or executes PR code.
 #
-# The ci-gate job in pr_test.yaml reads the label live (never from the event
-# payload, which goes stale after an in-place job re-run), so after every
-# decisive verdict (block or clear) this bot re-runs only that job - never
-# failed jobs or the whole run - to flip the required check in place.
+# Re-evaluate ci-gate via dispatch on main or job rerun on legacy branches.
 
 on:
   workflow_run:
@@ -55,12 +49,7 @@ permissions:
   pull-requests: write # read the PR's state, creation time, and head SHA
 
 concurrency:
-  # Serialize every label writer in the repository (this bot, the /ci recipe
-  # command handler and the Recipe-Smoke report job share the same group).
-  # The aggregator is a read-compute-write of the failure labels; running two
-  # computations concurrently can let an older snapshot clear or overwrite a
-  # newer verdict. Jobs are short API calls, so serializing them is cheap and
-  # avoids lost label writes / stale gate nudges.
+  # The command handler, report and result bot share label and state writes.
   group: ci-gate-label-writes
   cancel-in-progress: false
 

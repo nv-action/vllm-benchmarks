@@ -88,7 +88,7 @@ from pathlib import Path
 
 import pr_ci_prepare
 import revert_waiver
-from ci_gate import NIGHTLY_FAILURE_REASON, NIGHTLY_LABEL_READ_FAILED_REASON, RECIPE_FAILURE_REASON
+from ci_gate import NIGHTLY_FAILURE_REASON, NIGHTLY_LABEL_READ_FAILED_REASON, RECIPE_FAILURE_REASON, label_names
 from refresh_ci_gate import resolve_review_pull
 
 API_ROOT = "https://api.github.com"
@@ -576,9 +576,9 @@ def read_failure_labels(repo: str, pr_number: int, token: str) -> tuple[bool, bo
             fail_open=False,
             what="PR labels",
         )
+        names = label_names(labels)
     except Exception:
         return False, False, True
-    names = {label.get("name") for label in labels or []}
     return "nightly-failure" in names, "recipe-failure" in names, False
 
 

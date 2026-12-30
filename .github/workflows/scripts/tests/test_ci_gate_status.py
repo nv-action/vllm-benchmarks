@@ -815,20 +815,7 @@ class TestReport:
         assert "> [!NOTE]" in report
         assert "`ci-basic` | pending" in report
 
-    def test_failed_nightly_label_read_is_surfaced_in_report(self):
-        gate = cgs.GateInput(
-            labels=set(),
-            suites=green({}, ["ci-basic"]),
-            context_facts=source_facts(non_ut_src="false", src="false"),
-            nightly_check_failed=True,
-        )
-        verdict = cgs.build_verdict(gate)
-        assert verdict.state == "failure"
-        assert verdict.reasons == [cgs.NIGHTLY_LABEL_READ_FAILED_REASON]
-        report = cgs.render_report(verdict, gate, "u")
-        assert "read failed (gate failed closed)" in report
-
-    def test_failed_recipe_label_read_is_fail_closed_and_surfaced(self):
+    def test_failure_label_read_error_blocks_and_is_surfaced_in_report(self):
         gate = cgs.GateInput(
             labels=set(),
             suites=green({}, ["ci-basic"]),
@@ -900,6 +887,11 @@ class TestFailureLabelReader:
         assert cgs.read_failure_labels("o/r", 42, "tok") == (True, True, False)
         monkeypatch.setattr(cgs, "gh_request", lambda url, token: [{"name": "recipe-failure"}])
         assert cgs.read_failure_labels("o/r", 42, "tok") == (False, True, False)
+
+    @pytest.mark.parametrize("data", [None, [{}], [{"name": "other"}] * 100])
+    def test_incomplete_labels_cannot_pass(self, monkeypatch, data):
+        monkeypatch.setattr(cgs, "gh_request", lambda url, token: data)
+        assert cgs.read_failure_labels("o/r", 42, "tok") == (False, False, True)
 
     def test_read_failure_returns_failed_flag_for_both_labels(self, monkeypatch):
         def boom(url, token):

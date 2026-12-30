@@ -13,25 +13,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Maintain the ``nightly-failure`` and ``recipe-failure`` merge-gating labels
-from nightly and Recipe-Smoke results.
+"""Maintain independent failure labels for PR Nightly and Recipe-Smoke runs.
 
-Run by the ``Nightly Result Label`` bot (``bot_nightly_result_label.yaml``, a
-``workflow_run`` trigger on the five PR-dispatchable nightly workflows and the
-``Recipe-Smoke`` workflow, which always executes in the base-repository
-context with a writable token). A PR-triggered ``/nightly`` or ``/ci recipe``
-run is a pre-merge validation: once one has been requested on a PR, a
-non-presmoke run that did not pass blocks merging until a later one passes.
-The two families are independent and use separate labels: Nightly-* runs only
-touch ``nightly-failure``, Recipe-Smoke runs only touch ``recipe-failure``;
-``ci-gate`` blocks while either label is present.
-
-Recipe results are bound to the trusted request state comment written by
-``pr_recipe_command.yml`` / ``recipe_smoke.py``: the repository, PR, request id,
-head SHA, preview commit/digest and selected Recipe scope must match the
-current PR head. Stale, superseded, cancelled or missing-evidence Recipe runs
-carry no clear verdict; scoped failures stay sticky until the same scope
-succeeds on the current head.
+Nightly aggregates five workflows. Recipe matches the trusted bot state
+to a registered request, head and scope. Only a matching success with no
+outstanding scoped failures can remove recipe-failure.
 
 The label is read live by the ``ci-gate`` job in ``pr_test.yaml`` (the event
 payload's label snapshot is stale after an in-place job re-run), so this
@@ -117,9 +103,6 @@ NIGHTLY_WORKFLOWS = (
 RECIPE_WORKFLOW = ("recipe_smoke.yaml", "Recipe-Smoke")
 WORKFLOWS = (*NIGHTLY_WORKFLOWS, RECIPE_WORKFLOW)
 
-# Nightly display titles carry only the PR number; /ci recipe titles also carry
-# the target head SHA and trusted request id so results can be bound to a
-# specific trigger and commit.
 PR_TITLE_RE = re.compile(r"^Nightly-[A-Za-z0-9-]+ \(PR\) (\d+)(?: \[presmoke\])?$")
 RECIPE_TITLE_RE = re.compile(r"^Recipe-Smoke \(PR\) (\d+) sha=([0-9a-f]{7,40}) req=([A-Za-z0-9_.-]{1,80})$")
 STATE_MARKER = "<!-- recipe-smoke-state:vllm-ascend -->"
@@ -161,17 +144,14 @@ def github(path: str, token: str, method: str = "GET", payload=None):
         data = b""
     else:
         data = None
-    request = urllib.request.Request(
-        f"{API_ROOT}{path}",
-        method=method,
-        data=data,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(f"{API_ROOT}{path}", method=method, data=data, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             body = response.read()
@@ -187,11 +167,8 @@ def github(path: str, token: str, method: str = "GET", payload=None):
 
 def parse_pr_number(title: str) -> int | None:
     """The PR number in a nightly or Recipe-Smoke display title, else None."""
-    match = PR_TITLE_RE.match(title or "")
-    if match:
-        return int(match.group(1))
-    recipe = RECIPE_TITLE_RE.match(title or "")
-    return int(recipe.group(1)) if recipe else None
+    match = PR_TITLE_RE.match(title or "") or RECIPE_TITLE_RE.match(title or "")
+    return int(match.group(1)) if match else None
 
 
 def parse_recipe_run(title: str) -> dict | None:
@@ -557,38 +534,37 @@ def nudge_gate(repo: str, token: str, pull: dict) -> str | None:
     return f"re-running the ci-gate job of E2E run {run['id']} returned HTTP {status}"
 
 
-def fetch_recipe_state(repo: str, token: str, pr_number: int) -> dict | None:
-    """Read the trusted bot-authored /ci recipe request/result state comment."""
+def parse_state_comment(body: str) -> dict | None:
+    """Only the first two lines of a bot state comment encode the gate state."""
+    marker, _, rest = body.partition("\n")
+    if marker.strip() != STATE_MARKER:
+        return None
+    line = rest.partition("\n")[0].strip()
+    if not line.startswith(STATE_META_PREFIX) or not line.endswith(STATE_META_SUFFIX):
+        raise ValueError("Missing or malformed Recipe smoke state metadata")
+    meta = json.loads(line[len(STATE_META_PREFIX) : -len(STATE_META_SUFFIX)])
+    if not isinstance(meta, dict):
+        raise ValueError("Recipe smoke state metadata is not an object")
+    return meta
+
+
+def fetch_recipe_state(repo: str, token: str, pr_number: int) -> tuple[int | None, dict | None]:
+    """Readers and writers must agree on which state comment is authoritative."""
     for page in range(1, MAX_RUN_PAGES + 1):
-        status, data, _ = github(f"/repos/{repo}/issues/{pr_number}/comments?per_page=100&page={page}", token)
-        if status != 200:
+        status, comments, _ = github(f"/repos/{repo}/issues/{pr_number}/comments?per_page=100&page={page}", token)
+        if status != 200 or not isinstance(comments, list):
             raise RuntimeError(f"listing PR {pr_number} comments (page {page}) returned HTTP {status}")
-        comments = data if isinstance(data, list) else []
         for comment in comments:
-            if not isinstance(comment, dict):
-                continue
-            user, body = comment.get("user") or {}, comment.get("body") or ""
-            if not body.startswith(STATE_MARKER) or user.get("login") != BOT_LOGIN or user.get("type") != "Bot":
-                continue
-            lines = body.splitlines()
-            for index, line in enumerate(lines):
-                if line.strip() != STATE_MARKER:
-                    continue
-                if index + 1 >= len(lines):
-                    raise RuntimeError("Recipe smoke state comment is missing metadata")
-                meta_line = lines[index + 1].strip()
-                if not meta_line.startswith(STATE_META_PREFIX) or not meta_line.endswith(STATE_META_SUFFIX):
-                    raise RuntimeError("Recipe smoke state comment has malformed metadata")
-                try:
-                    meta = json.loads(meta_line[len(STATE_META_PREFIX) : -len(STATE_META_SUFFIX)])
-                except json.JSONDecodeError as error:
-                    raise RuntimeError(f"Recipe smoke state metadata is invalid JSON: {error}") from None
-                if not isinstance(meta, dict):
-                    raise RuntimeError("Recipe smoke state metadata is not an object")
-                return meta
+            user = comment.get("user") or {}
+            if user.get("login") == BOT_LOGIN and user.get("type") == "Bot":
+                meta = parse_state_comment(comment.get("body") or "")
+                if meta is not None:
+                    if meta.get("repo") not in (None, repo) or meta.get("pr_number") not in (None, pr_number):
+                        raise ValueError("Recipe smoke state belongs to a different PR/repository")
+                    return int(comment["id"]), meta
         if len(comments) < 100:
-            break
-    return None
+            return None, None
+    raise RuntimeError("Recipe state comment history truncated")
 
 
 def evaluate_recipe_state(
@@ -607,21 +583,17 @@ def evaluate_recipe_state(
         return keep if recipe_runs else None
     request_state = request.get("state")
     request_head, current = str(request.get("head_sha") or "").lower(), current_head_sha.lower()
-    if request_state == "stale" or (
-        request_head and not (current.startswith(request_head) or request_head.startswith(current))
-    ):
+    if request_state == "stale" or len(request_head) < 7 or not current.startswith(request_head):
         return keep
-    matching = []
-    for run in recipe_runs:
-        info = parse_recipe_run(run.get("display_title") or "")
-        if info is None or info["request_id"] != request.get("request_id"):
-            continue
-        if request_head and not (
-            info["head_sha"].startswith(request_head) or request_head.startswith(info["head_sha"])
-        ):
-            continue
-        matching.append(run)
-    newest = max(matching, key=lambda item: (item.get("created_at") or "", item.get("id") or 0)) if matching else None
+    matching = [
+        run
+        for run in recipe_runs
+        if (info := parse_recipe_run(run.get("display_title") or ""))
+        and info["pr_number"] == pr_number
+        and info["request_id"] == request.get("request_id")
+        and current.startswith(info["head_sha"])
+    ]
+    newest = latest_per_workflow({"recipe": matching}).get("recipe")
     if request_state == "failure":
         return {"status": "completed", "conclusion": "failure"}
     if request_state in ("queued", "prepared"):
@@ -682,32 +654,23 @@ def evaluate_event(
     repo: str, token: str, pr_number: int, created_before: str, current_head_sha: str, recipe: bool
 ) -> str:
     errors: list[str] = []
-    if recipe:
-        state = fetch_recipe_state(repo, token, pr_number)
+    all_runs_by_workflow, runs_by_workflow = {}, {}
+    for workflow_file, name in (RECIPE_WORKFLOW,) if recipe else NIGHTLY_WORKFLOWS:
         try:
-            all_runs, truncated = workflow_runs(repo, token, RECIPE_WORKFLOW[0], created_before)
+            runs, truncated = workflow_runs(repo, token, workflow_file, created_before)
         except RuntimeError as error:
             errors.append(str(error))
-            all_runs, truncated = [], False
+            continue
         if truncated:
-            errors.append(f"Recipe-Smoke run history was truncated at {MAX_RUN_PAGES * 100} entries")
-        runs = [
-            r for r in all_runs if (i := parse_recipe_run(r.get("display_title") or "")) and i["pr_number"] == pr_number
-        ]
-        entry = evaluate_recipe_state(state, runs, repo, pr_number, current_head_sha)
-        latest = {"Recipe-Smoke": entry} if entry is not None else {}
+            errors.append(f"{name} run history was truncated at {MAX_RUN_PAGES * 100} entries")
+        all_runs_by_workflow[name] = runs
+        runs_by_workflow[name] = select_pr_runs(runs, pr_number)
+    if recipe:
+        _, state = fetch_recipe_state(repo, token, pr_number)
+        name = RECIPE_WORKFLOW[1]
+        entry = evaluate_recipe_state(state, runs_by_workflow.get(name, []), repo, pr_number, current_head_sha)
+        latest = {name: entry} if entry is not None else {}
     else:
-        runs_by_workflow, all_runs_by_workflow = {}, {}
-        for workflow_file, name in NIGHTLY_WORKFLOWS:
-            try:
-                all_runs, truncated = workflow_runs(repo, token, workflow_file, created_before)
-            except RuntimeError as error:
-                errors.append(str(error))
-                continue
-            if truncated:
-                errors.append(f"{name} run history was truncated at {MAX_RUN_PAGES * 100} entries")
-            all_runs_by_workflow[name] = all_runs
-            runs_by_workflow[name] = select_pr_runs(all_runs, pr_number)
         latest = latest_per_workflow(runs_by_workflow)
         for name, run in latest.items():
             if run.get("conclusion") == "cancelled" and drain_cancelled(repo, token, all_runs_by_workflow[name], run):
@@ -746,12 +709,9 @@ def main() -> int:
     created_before = pull.get("created_at") or ""
     current_head_sha = ((pull.get("head") or {}).get("sha") or "").lower()
 
-    if parse_recipe_run(title) is not None:
-        action = evaluate_event(repo, token, pr_number, created_before, current_head_sha, recipe=True)
-        return apply_label_verdict(repo, token, pull, pr_number, RECIPE_LABEL, action)
-
-    action = evaluate_event(repo, token, pr_number, created_before, current_head_sha, recipe=False)
-    return apply_label_verdict(repo, token, pull, pr_number, NIGHTLY_LABEL, action)
+    recipe = parse_recipe_run(title) is not None
+    action = evaluate_event(repo, token, pr_number, created_before, current_head_sha, recipe)
+    return apply_label_verdict(repo, token, pull, pr_number, RECIPE_LABEL if recipe else NIGHTLY_LABEL, action)
 
 
 if __name__ == "__main__":

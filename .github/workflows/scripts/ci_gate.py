@@ -73,24 +73,28 @@ NIGHTLY_FAILURE_REASON = (
     " neither set nor clear it."
 )
 RECIPE_FAILURE_REASON = (
-    "The 'recipe-failure' label is set: a /ci recipe run triggered on this PR failed, is pending"
-    " verification, or was cancelled / timed out / failed to start. Fix the Recipe or preview,"
-    " then retry with '/ci recipe' (add --recipe/--hardware/--variant/--recipe-pr if needed)."
-    " The 'recipe-failure' label is removed automatically, and this gate re-evaluated, once the"
-    " current Recipe request succeeds; 'nightly-failure' is tracked independently."
+    "The 'recipe-failure' label is set: the latest /ci recipe request is pending or failed."
+    " Fix the Recipe or preview, then retry '/ci recipe' for each failed scope."
+    " The gate re-evaluates independently of 'nightly-failure'."
 )
 NIGHTLY_LABEL_READ_FAILED_REASON = (
     "The 'nightly-failure' / 'recipe-failure' labels could not be read from GitHub, so ci-gate fails closed "
     "instead of assuming the gate is clear. Retry the gate evaluation (for example comment "
     "'/ci run' or wait for the next CI event) once the GitHub API is reachable."
 )
-FAILURE_LABEL_READ_FAILED_REASON = NIGHTLY_LABEL_READ_FAILED_REASON
 
 
 def add_reason(reasons: list[str], reason: str) -> None:
     """Report one gate problem: to the log for the reviewer, to the list."""
     reasons.append(reason)
     print(f"::error::{reason}")
+
+
+def label_names(labels: list[dict]) -> set[str]:
+    """A full page cannot prove that a blocking label is absent."""
+    if not isinstance(labels, list) or len(labels) >= 100:
+        raise ValueError("Invalid or possibly incomplete PR label list")
+    return {label["name"] for label in labels}
 
 
 def check_failure_labels(env: Mapping[str, str]) -> dict[str, str]:
@@ -122,11 +126,10 @@ def check_failure_labels(env: Mapping[str, str]) -> dict[str, str]:
     )
     labels = ("nightly-failure", "recipe-failure")
     verdicts = {label: "error" for label in labels}
-    bypassed = False
     for attempt in (1, 2):
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
-                names = {label["name"] for label in json.load(response)}
+                names = label_names(json.load(response))
             verdicts = {label: "true" if label in names else "false" for label in labels}
             break
         except urllib.error.HTTPError as error:
@@ -149,7 +152,6 @@ def check_failure_labels(env: Mapping[str, str]) -> dict[str, str]:
                 time.sleep(delay)
                 continue
             print(f"::warning::reading PR labels failed with HTTP {error.code}; failing closed.")
-            bypassed = True
             break
         except Exception as error:  # noqa: BLE001 - fail closed, keep the gate running
             # Timeouts and connection resets are also transient.
@@ -157,7 +159,6 @@ def check_failure_labels(env: Mapping[str, str]) -> dict[str, str]:
                 time.sleep(2)
                 continue
             print(f"::warning::could not read PR labels ({error}); failing closed.")
-            bypassed = True
             break
     with open(out, "w") as handle:
         handle.write(verdicts["nightly-failure"])
@@ -169,7 +170,7 @@ def check_failure_labels(env: Mapping[str, str]) -> dict[str, str]:
     bypass_file = env.get("NIGHTLY_LABEL_BYPASS_FILE", "")
     if bypass_file:
         with open(bypass_file, "w") as handle:
-            handle.write("true" if bypassed else "")
+            handle.write("true" if "error" in verdicts.values() else "")
     return verdicts
 
 
@@ -189,7 +190,6 @@ def handle_waiver(
     reasons: list[str],
     waiver_script: str,
     failure_file: Path,
-    label_verdicts: Mapping[str, str],
 ) -> int | None:
     """Return the exit code for a waiver run, or None for a regular run.
 
@@ -205,9 +205,7 @@ def handle_waiver(
         return None
     base_checkout_outcome = env.get("BASE_CHECKOUT_OUTCOME", "")
     if base_checkout_outcome == "success" and confirm_waiver(waiver_script):
-        # The nightly/recipe label check ran before this exit: a failure or a
-        # label read error is already in the reasons list and the waiver does
-        # not erase it.
+        # A verified waiver cannot erase a label failure or a read error.
         if reasons:
             write_failure_file(str(failure_file), reasons)
             print(f"=== CI Gate: FAILED ({len(reasons)} problem(s)) ===")
@@ -489,7 +487,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
     if "error" in label_verdicts.values():
         add_reason(reasons, NIGHTLY_LABEL_READ_FAILED_REASON)
 
-    waiver_exit = handle_waiver(env, reasons, args.waiver_script, failure_file, label_verdicts)
+    waiver_exit = handle_waiver(env, reasons, args.waiver_script, failure_file)
     if waiver_exit is not None:
         if reasons:
             write_failure_file(args.failure_file, reasons)

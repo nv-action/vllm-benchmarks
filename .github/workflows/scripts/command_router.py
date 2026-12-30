@@ -84,9 +84,7 @@ DOMAIN_ROUTES: dict[str, dict[str, RouteSpec]] = {
             required_any_label=READY_LABELS,
         ),
         "nightly": RouteSpec("ci", "nightly", "nightly-command", "pull-request"),
-        # Lightweight pre-merge Recipe smoke gate. Recipe PR owners (FOs)
-        # choose freely whether to trigger it; it has no prerequisite label
-        # and no automatic trigger. See pr_recipe_command.yml.
+        # Opt-in, with live comment authorization in pr_recipe_command.yml.
         "recipe": RouteSpec("ci", "recipe", "recipe-command", "pull-request"),
         "weekly": RouteSpec("ci", "weekly", "weekly-command", "pull-request"),
         "presmoke": RouteSpec("ci", "presmoke", "presmoke-command", "pull-request"),

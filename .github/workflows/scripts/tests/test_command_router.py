@@ -75,9 +75,9 @@ def _make_pr(labels: list[str], number: int = 42) -> dict[str, Any]:
         ("/ci nightly --module ops", "nightly-command", "--module ops", False),
         ("/ci recipe", "recipe-command", "", False),
         (
-            "/ci recipe --recipe Qwen/Qwen3.8-27B --hardware ascend_910b --variant ascend_w8a8",
+            "/ci recipe --recipe Qwen/Qwen3.8-27B --preview-repo vllm-project/vllm-ascend --recipe-pr 99",
             "recipe-command",
-            "--recipe Qwen/Qwen3.8-27B --hardware ascend_910b --variant ascend_w8a8",
+            "--recipe Qwen/Qwen3.8-27B --preview-repo vllm-project/vllm-ascend --recipe-pr 99",
             False,
         ),
         ("/ci weekly --soc a3", "weekly-command", "--soc a3", False),
@@ -112,6 +112,7 @@ def _make_pr(labels: list[str], number: int = 42) -> dict[str, Any]:
         ("/issue wait-feedback", "wait-feedback-command", "", False),
         # Temporary legacy flat aliases
         ("/run", "run-command", "", True),
+        ("/nightly test_custom_op", "nightly-command", "test_custom_op", True),
         ("/rerun", "rerun-command", "", True),
         (
             "/e2e tests/e2e/pull_request/bar.py",
