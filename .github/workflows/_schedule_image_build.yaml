@@ -331,6 +331,12 @@ jobs:
           --provenance=false \
           .
         gzip -f "${OBS_TARBALL}"
+        # The runner container's system python3 (/usr/bin/python3) ships without
+        # a pip module. Bootstrap pip first (ensurepip, falling back to
+        # get-pip.py) so esdk-obs-python can be installed.
+        python3 -m pip --version >/dev/null 2>&1 || \
+          python3 -m ensurepip --upgrade >/dev/null 2>&1 || \
+          (curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py && python3 /tmp/get-pip.py)
         python3 -m pip install esdk-obs-python --quiet
         python3 - <<'EOF'
         import os
