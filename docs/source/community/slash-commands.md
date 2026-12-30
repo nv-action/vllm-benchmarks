@@ -34,6 +34,8 @@ Tests are run against both the community vLLM version and the latest release.
 Trigger specific nightly test cases on A2 and A3. Supports only PR comments. Test case names correspond to the `test_config.name` entries defined in `.github/workflows/configs/nightly_config.yaml`.
 
 > **Merge blocking:** a PR-triggered `/ci nightly` run is a pre-merge validation. When the **newest** non-presmoke run of a triggered workflow concludes `failure`, `cancelled`, `timed_out`, or `startup_failure`, it sets the `nightly-failure` label, and `ci-gate` blocks merging until the latest run of every triggered workflow succeeds. A run superseded by a newer run of the same workflow, and a newest run cancelled by the scheduled drain, carry no verdict and do not set the label. `/ci nightly --presmoke` runs do not affect the label, and `/ci weekly` is not part of this gate. See [Merge Blocking](../developer_guide/contribution/nightly_ci_test.md#merge-blocking).
+>
+> `/ci recipe` runs use their own `recipe-failure` label and aggregator; both `nightly-failure` and `recipe-failure` block `ci-gate` independently. See [`/ci recipe`](#ci-recipe).
 
 **Usage:**
 
@@ -166,6 +168,31 @@ continues to use the requested node mapping.
 This triggers `workflow_dispatch` on the `schedule_nightly_test_*.yaml` workflows that carry the selected test cases.
 
 > **Note**: These `schedule_*` workflows do not declare a GitHub Actions `schedule:` (cron) trigger; they are dispatched externally via `workflow_dispatch`. See [The schedule_ prefix](../developer_guide/contribution/ci.md#the-schedule_-prefix).
+
+### /ci recipe
+
+The Recipe Feature Owner decides whether to request this check. It never runs automatically or blocks an untriggered PR.
+The PR author or a user with triage or higher permission can post a new comment. The handler verifies the live comment, arguments, author and PR.
+
+| Comment | Preview selection |
+|---|---|
+| `/ci recipe` | Use this PR's preview and the single changed Recipe under `recipes/overlays` or `recipes/models`. Renames use the new path. Removed files are ignored for selection. |
+| `/ci recipe --recipe Qwen/Qwen3.8-27B` | Choose a Recipe explicitly when detection is ambiguous. |
+| `/ci recipe --recipe-pr 1234 --recipe Qwen/Qwen3.8-27B` | Test another Recipe PR from a wrapper PR. |
+| `/ci recipe --preview-repo vllm-project/vllm-ascend --recipe-pr 1234` | Borrow an upstream mirror preview. Both PRs must have identical Recipe filenames, change statuses and blob SHAs. |
+| `/ci recipe --preview-url <origin>` | Use the configured HTTPS preview origin only. The PR number must agree with `--recipe-pr` if supplied. |
+
+Preparation polls on CPU for the selected preview PR's head SHA. The allowed host is
+`vllm-recipes-git-preview-<source>-pr-<PR>-inferact-inc.vercel.app`. Redirects and `recipes.vllm.ai` are rejected.
+The preview selects supported Ascend hardware and a variant. Adjusted selections and remote topologies fail. Use `/ci nightly <case>` for PD or multi-node testing.
+The trusted Nightly image starts one single-node service and sends one `curl` chat request with `你好`. Only HTTP 200 with non-empty text passes.
+
+Registration sets `recipe-failure` and requests a fresh `ci-gate` verdict. Dispatch, preparation or probe failure, cancellation and timeout leave the gate blocked.
+After fixing the issue or pushing a new commit, re-comment for each failed Recipe, hardware and variant combination.
+Only a matching current request and head with no outstanding failures clears this label. Nightly maintains `nightly-failure` independently.
+Check the bot comment for the tested commit and wait for `ci-gate` to update.
+See the [Recipe setup guide](../../../recipes/README.md) for mirror PRs, polling variables and bot permissions.
+
 
 ### /ci presmoke
 
@@ -517,7 +544,7 @@ Grant or revoke the CI waiver for an eligible `[Revert]` pull request. Replaces 
 Semantics:
 
 - Only users with **write** permission or above can use it (the `skip_ci` label itself must also be applied by a user with write access or higher).
-- An eligible revert PR is one whose title is `[Revert] ...` (or GitHub's auto-generated `Revert "..."` form), carries the `skip_ci` label, and does not touch protected `.github/` paths — a verified waiver lets the PR merge without any CI run, but a failed `/ci nightly` still blocks it.
+- An eligible revert PR is one whose title is `[Revert] ...` (or GitHub's auto-generated `Revert "..."` form), carries the `skip_ci` label, and does not touch protected `.github/` paths — a verified waiver lets the PR merge without any CI run, but a failed `/ci nightly` (`nightly-failure`) or `/ci recipe` (`recipe-failure`) still blocks it.
 - The gate re-verifies every condition live before writing the `ci-gate` status: the command cannot grant a waiver the PR does not qualify for, and a later label removal or PR edit re-fails the gate on the next evaluation.
 - `/ci skip revoke` removes the `skip_ci` label and re-evaluates the gate, which then shows the regular CI requirement: comment `/ci run` to test the latest commit.
 
@@ -598,6 +625,7 @@ use the general dispatcher flow:
 | `/ci cancel` | — | ✅ | ❌ |
 | `/ci e2e` | `ready-precise` / `main2main` | ✅ | ❌ |
 | `/ci nightly` | — | ✅ | ❌ |
+| `/ci recipe` | — | ✅ | ❌ |
 | `/ci weekly` | — | ✅ | ❌ |
 | `/ci presmoke` | — | ✅ | ❌ |
 | `/ci download` | — | ✅ | ❌ |
@@ -624,6 +652,7 @@ use the general dispatcher flow:
 | `/ci cancel` | PR author, or users with triage+ permission on the repository |
 | `/ci e2e` | PR author, or users with triage+ permission (requires `ready-precise` / `main2main` label) |
 | `/ci nightly` | Users with triage+ permission on the repository only |
+| `/ci recipe` | PR author, or users with triage+ permission on the repository |
 | `/ci weekly` | Users with triage+ permission on the repository only |
 | `/ci presmoke` | Users with triage+ permission on the repository only |
 | `/ci download` | Users with triage+ permission on the repository only |

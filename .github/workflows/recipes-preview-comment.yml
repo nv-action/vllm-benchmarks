@@ -7,6 +7,9 @@ name: Recipes Preview Comment
 # Do not filter paths: those changes also require cleanup.
 # Enable all comment entry points with the repository Actions variable
 # RECIPES_PREVIEW_ENABLED=true, shared with preview dispatch.
+# Test repositories without preview dispatch can link/borrow an upstream mirror
+# test PR's preview via /ci recipe --preview-repo/--recipe-pr; this workflow
+# stays repository-agnostic.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, closed]
@@ -27,7 +30,6 @@ permissions: {}
 jobs:
   select-prs:
     if: >-
-      github.repository == 'vllm-project/vllm-ascend' &&
       vars.RECIPES_PREVIEW_ENABLED == 'true' &&
       ((github.event_name == 'pull_request_target' &&
         (github.event.action == 'closed' ||
@@ -49,6 +51,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
+            const baseRepo = `${context.repo.owner}/${context.repo.repo}`;
             const hasRecipeLabel = pr => pr.labels.some(label => label.name === 'recipe');
             const getPr = async value => {
               const prNumber = String(value ?? '');
@@ -86,7 +89,7 @@ jobs:
                   candidates = prs.filter(pr =>
                     pr.head.repo?.full_name === headRepo.full_name &&
                     pr.head.ref === run.head_branch &&
-                    pr.base.repo.full_name === 'vllm-project/vllm-ascend'
+                    pr.base.repo.full_name === baseRepo
                   );
                 } else {
                   core.warning('No PR association or head repository metadata; use a manual backfill if needed.');
@@ -128,9 +131,14 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PR_NUMBER: ${{ matrix.pr }}
+          PREVIEW_SOURCE: ${{ vars.RECIPES_PREVIEW_SOURCE || 'vllm-ascend' }}
         with:
           script: |
-            const marker = '<!-- recipes-preview:vllm-ascend -->';
+            const source = process.env.PREVIEW_SOURCE ?? 'vllm-ascend';
+            if (!/^[a-z0-9][a-z0-9-]*$/.test(source)) {
+              throw new Error(`Invalid RECIPES_PREVIEW_SOURCE: ${source}`);
+            }
+            const marker = `<!-- recipes-preview:${source} -->`;
             const prNumber = process.env.PR_NUMBER ?? '';
             if (!/^[1-9][0-9]*$/.test(prNumber) || !Number.isSafeInteger(Number(prNumber))) {
               throw new Error('Expected a positive integer PR number without leading zeros.');
@@ -139,7 +147,7 @@ jobs:
             const issue_number = Number(prNumber);
             // Read current state even on reruns or delayed events.
             const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: issue_number });
-            if (pr.base.repo.full_name !== 'vllm-project/vllm-ascend') {
+            if (pr.base.repo.full_name !== `${repo.owner}/${repo.repo}`) {
               throw new Error('Unexpected PR base repository.');
             }
             const comments = await github.paginate(github.rest.issues.listComments, {
@@ -182,7 +190,7 @@ jobs:
                 ? 'The preview builds asynchronously and may not be ready or may still show an earlier commit. Check the preview banner for the rendered revision; this comment does not report deployment success.'
                 : 'This PR no longer changes recipe files eligible for a preview, so this preview link is no longer applicable.';
             }
-            const url = `https://vllm-recipes-git-preview-vllm-ascend-pr-${issue_number}-inferact-inc.vercel.app`;
+            const url = `https://vllm-recipes-git-preview-${source}-pr-${issue_number}-inferact-inc.vercel.app`;
             const body = [
               marker,
               '### Recipe preview',

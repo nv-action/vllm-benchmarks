@@ -33,10 +33,10 @@ weakened to ``Any source``). Aggregates live state on the PR head SHA:
   checkout the caller prepared);
 - the revert CI waiver (revert_waiver.py building blocks, verified live -
   the /ci skip handler is UX only);
-- the ``nightly-failure`` label (read live, fails open like the old gate).
+- the ``nightly-failure`` and ``recipe-failure`` labels (read live, fails closed on read errors).
 
-Verdict rules, pinned by ``tests/test_ci_gate_status.py``: the nightly
-label blocks everything including a verified waiver; a verified waiver
+Verdict rules, pinned by ``tests/test_ci_gate_status.py``: the nightly/recipe
+failure labels block everything including a verified waiver; a verified waiver
 passes immediately (skipping CODEOWNERS, like the old gate); otherwise
 every REQUIRED suite status must be ``success`` - ci-basic always,
 ci-e2e for non-UT source or CI-pipeline paths,
@@ -48,8 +48,8 @@ Ownership guard: the status is written only when at least one suite
 status exists on the SHA, or the PR carries ``skip_ci`` (a /ci skip
 evaluation must produce the gate a revert merges against). PRs on the
 frozen release-branch flow are left alone. Status/artifact reads fail
-CLOSED (a red gate re-evaluates on the next trigger); the nightly label
-read fails open.
+CLOSED (a red gate re-evaluates on the next trigger); failure-label reads
+fail closed.
 
 Runs from:
 - ``bot_ci_gate_status.yaml`` (the single serialized writer of ``ci-gate``,
@@ -88,7 +88,7 @@ from pathlib import Path
 
 import pr_ci_prepare
 import revert_waiver
-from ci_gate import NIGHTLY_FAILURE_REASON
+from ci_gate import NIGHTLY_FAILURE_REASON, NIGHTLY_LABEL_READ_FAILED_REASON, RECIPE_FAILURE_REASON, label_names
 from refresh_ci_gate import resolve_review_pull
 
 API_ROOT = "https://api.github.com"
@@ -131,6 +131,7 @@ class GateInput:
     # ci-e2e).
     context_facts: dict | None = None
     nightly_failure: bool = False
+    recipe_failure: bool = False
     nightly_check_failed: bool = False
     waiver_verified: bool = False
     waiver_ineligible_reason: str = ""
@@ -224,8 +225,11 @@ def build_verdict(gate: GateInput) -> GateVerdict:
     reasons: list[str] = []
     if gate.nightly_failure:
         reasons.append(NIGHTLY_FAILURE_REASON)
-    # A failed nightly-label read does not block the gate: it fails open like
-    # the old in-run check (ci_gate.py), and render_report surfaces it.
+    if gate.recipe_failure:
+        reasons.append(RECIPE_FAILURE_REASON)
+    if gate.nightly_check_failed:
+        # Fail closed: an unverifiable label must not let the gate go green.
+        reasons.append(NIGHTLY_LABEL_READ_FAILED_REASON)
 
     if "skip_ci" in gate.labels and not gate.waiver_verified and gate.waiver_ineligible_reason:
         reasons.append(
@@ -237,7 +241,7 @@ def build_verdict(gate: GateInput) -> GateVerdict:
     # A verified waiver skips the suites entirely (the old gate exited
     # green before judging them); an ineligible one must not hide the
     # missing-suite reasons behind the waiver line either.
-    if not gate.waiver_verified or gate.nightly_failure:
+    if not gate.waiver_verified or gate.nightly_failure or gate.recipe_failure or gate.nightly_check_failed:
         for context in required:
             suite = gate.suites.get(context) or SuiteInput()
             if suite.state == "pending":
@@ -253,7 +257,7 @@ def build_verdict(gate: GateInput) -> GateVerdict:
     if not gate.waiver_verified and not gate.codeowners_ok and basic_green:
         reasons.extend(gate.codeowners_reasons)
 
-    if gate.waiver_verified and not gate.nightly_failure:
+    if gate.waiver_verified and not reasons:
         state = "success"
         description = "waived: verified revert CI waiver"
     elif reasons:
@@ -564,17 +568,18 @@ def verify_waiver(pull: dict, repo_url: str, token: str) -> tuple[bool, str]:
     return True, ""
 
 
-def read_nightly_label(repo: str, pr_number: int, token: str) -> tuple[bool, bool]:
-    """Whether nightly-failure is set; second value reports a failed read."""
+def read_failure_labels(repo: str, pr_number: int, token: str) -> tuple[bool, bool, bool]:
+    """Whether nightly-failure / recipe-failure are set; third value reports a failed read."""
     try:
         labels = with_retry(
             lambda: gh_request(f"{API_ROOT}/repos/{repo}/issues/{pr_number}/labels?per_page=100", token),
             fail_open=False,
             what="PR labels",
         )
+        names = label_names(labels)
     except Exception:
-        return False, True
-    return any(label.get("name") == "nightly-failure" for label in labels or []), False
+        return False, False, True
+    return "nightly-failure" in names, "recipe-failure" in names, False
 
 
 def run_codeowners_checks(pr_number: int) -> tuple[bool, list[str], list[str]]:
@@ -871,8 +876,10 @@ def render_report(
         rows.append("| revert waiver | verified |")
     if gate.nightly_failure:
         rows.append("| nightly-failure label | set |")
+    if gate.recipe_failure:
+        rows.append("| recipe-failure label | set |")
     if gate.nightly_check_failed:
-        rows.append("| nightly-failure label | read failed (gate failed open) |")
+        rows.append("| nightly-failure / recipe-failure labels | read failed (gate failed closed) |")
     lines.extend(rows)
     lines.append(">")
     if verdict.reasons:
@@ -1059,7 +1066,7 @@ def gather_and_evaluate(
     run_ids = find_suite_runs(repo, sha, effective_check_token, suites=suites)
     attach_suite_results(repo, suites, run_ids, effective_check_token)
     facts = read_pr_path_facts(repo, pr_number, token)
-    nightly_failure, nightly_check_failed = read_nightly_label(repo, pr_number, token)
+    nightly_failure, recipe_failure, nightly_check_failed = read_failure_labels(repo, pr_number, token)
     waiver_ok, waiver_why = verify_waiver(pull, f"{API_ROOT}/repos/{repo}", token)
     codeowners_ok, codeowners_reasons, approval_failures = run_codeowners_checks(pr_number)
     self_owned_files, ignored_files = read_codeowner_notices()
@@ -1069,6 +1076,7 @@ def gather_and_evaluate(
         suites=suites,
         context_facts=facts,
         nightly_failure=nightly_failure,
+        recipe_failure=recipe_failure,
         nightly_check_failed=nightly_check_failed,
         waiver_verified=waiver_ok,
         waiver_ineligible_reason=waiver_why,

@@ -1,0 +1,135 @@
+#
+# Copyright (c) 2026 vLLM Ascend contributors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# This file is a part of the vllm-ascend project.
+#
+
+name: Recipe-Smoke
+
+run-name: Recipe-Smoke (PR) ${{ inputs.pr_number }} sha=${{ inputs.head_sha }} req=${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number: {description: PR number, required: true, type: string}
+      head_sha: {description: Registered PR head SHA, required: true, type: string}
+      request_id: {description: Registered request id, required: true, type: string}
+      comment_id: {description: Trigger comment id, required: true, type: string}
+      command_args: {description: Optional /ci recipe arguments, required: false, default: '', type: string}
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: recipe-smoke-pr-${{ inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    runs-on: linux-amd64-cpu-1-hk
+    container:
+      image: swr.ap-southeast-1.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend/vllm-ascend-ci:lite-tools
+    timeout-minutes: 20
+    outputs:
+      spec_b64: ${{ steps.resolve.outputs.spec_b64 }}
+      runner: ${{ steps.resolve.outputs.runner }}
+      chip: ${{ steps.resolve.outputs.chip }}
+      error: ${{ steps.resolve.outputs.error }}
+    steps:
+      - uses: actions/checkout@v7
+        with: &trusted-scripts
+          sparse-checkout: |
+            .github/workflows/scripts/recipe_smoke.py
+            .github/workflows/scripts/nightly_recipe.py
+            .github/workflows/scripts/nightly_result_label.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Resolve registered request and preview
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RECIPES_PREVIEW_SOURCE: ${{ vars.RECIPES_PREVIEW_SOURCE || 'vllm-ascend' }}
+          RECIPES_PREVIEW_REPO: ${{ vars.RECIPES_PREVIEW_REPO || '' }}
+          RECIPES_PREVIEW_WAIT_SECONDS: ${{ vars.RECIPES_PREVIEW_WAIT_SECONDS || '900' }}
+          RECIPES_PREVIEW_POLL_SECONDS: ${{ vars.RECIPES_PREVIEW_POLL_SECONDS || '20' }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          COMMENT_ID: ${{ inputs.comment_id }}
+          COMMAND_ARGS: ${{ inputs.command_args }}
+        run: python3 .github/workflows/scripts/recipe_smoke.py resolve --github-output "$GITHUB_OUTPUT"
+
+  smoke:
+    permissions:
+      contents: read
+    needs: prepare
+    if: needs.prepare.result == 'success' && needs.prepare.outputs.spec_b64 != ''
+    runs-on: ${{ needs.prepare.outputs.runner }}
+    timeout-minutes: 60
+    container:
+      image: swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend:nightly-ci-main-${{ needs.prepare.outputs.chip }}
+    steps:
+      - uses: actions/checkout@v7
+        with: *trusted-scripts
+      - name: Run trusted probe
+        env:
+          SPEC_B64: ${{ needs.prepare.outputs.spec_b64 }}
+        run: |
+          mkdir -p /tmp/recipe-smoke
+          printf '%s' "$SPEC_B64" | base64 -d > /tmp/recipe-smoke/spec.json
+          python3 .github/workflows/scripts/recipe_smoke.py probe \
+            --spec-file /tmp/recipe-smoke/spec.json \
+            --log-file /tmp/recipe-smoke/vllm-serve.log
+
+  report:
+    needs: [prepare, smoke]
+    if: always()
+    runs-on: linux-amd64-cpu-1-hk
+    container:
+      image: swr.ap-southeast-1.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend/vllm-ascend-ci:lite-tools
+    timeout-minutes: 5
+    concurrency:
+      group: ci-gate-label-writes
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with: *trusted-scripts
+      - name: Update state/result comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          COMMENT_ID: ${{ inputs.comment_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: >-
+            ${{ (needs.prepare.result == 'cancelled' || needs.smoke.result == 'cancelled') && 'cancelled' ||
+                (needs.prepare.result == 'success' && needs.smoke.result == 'success' && 'success' || 'failure') }}
+          PREPARE_ERROR: ${{ needs.prepare.outputs.error }}
+        run: |
+          ERROR="${PREPARE_ERROR}"
+          if [ -z "$ERROR" ] && [ "$RESULT" = "failure" ]; then
+            ERROR="Recipe-Smoke smoke probe failed; see workflow logs"
+          fi
+          python3 .github/workflows/scripts/recipe_smoke.py report \
+            --pr-number "$PR_NUMBER" --request-id "$REQUEST_ID" --comment-id "$COMMENT_ID" \
+            --result "$RESULT" --run-url "$RUN_URL" --error "$ERROR"
+      - name: Fail unless prepare and smoke succeeded
+        if: ${{ needs.prepare.result != 'success' || needs.smoke.result != 'success' }}
+        run: |
+          echo "::error::Recipe-Smoke failed closed: prepare=${{ needs.prepare.result }} smoke=${{ needs.smoke.result }}"
+          exit 1

@@ -13,6 +13,7 @@ reason, renames it, or flips a verdict must update these cases explicitly.
 import json
 
 import ci_gate
+import pytest
 
 
 class _LabelResponse:
@@ -61,17 +62,21 @@ def base_env(**overrides):
     return env
 
 
-def run_gate(monkeypatch, tmp_path, env, confirm_waiver=None, nightly="false"):
+def run_gate(monkeypatch, tmp_path, env, confirm_waiver=None, nightly="false", recipe="false"):
     """Run the gate script and return (exit_code, reasons_file_text, stdout).
 
-    The live nightly-label API read is mocked to `nightly` so the verdict
-    cases below never touch the network; TestNightlyLabelLabelRead covers
+    The live failure-label API read is mocked to `nightly`/`recipe` so the
+    verdict cases below never touch the network; TestNightlyLabelRead covers
     the real reader.
     """
     failure_file = tmp_path / "ci_gate_failure_reason.txt"
     if confirm_waiver is not None:
         monkeypatch.setattr(ci_gate, "confirm_waiver", lambda script: confirm_waiver)
-    monkeypatch.setattr(ci_gate, "check_nightly_label", lambda e: nightly)
+    if nightly == "error" or recipe == "error":
+        verdicts = {"nightly-failure": "error", "recipe-failure": "error"}
+    else:
+        verdicts = {"nightly-failure": nightly, "recipe-failure": recipe}
+    monkeypatch.setattr(ci_gate, "check_failure_labels", lambda e: verdicts)
     code = ci_gate.main(
         argv=["--failure-file", str(failure_file), "--waiver-script", "unused"],
         env=env,
@@ -407,19 +412,29 @@ class TestNightlyLabel:
         assert reasons[0].startswith("The 'nightly-failure' label is set")
         assert len(reasons) == 2  # nightly block + the lint failure
 
-    def test_verified_waiver_does_not_bypass_a_nightly_failure(self, monkeypatch, tmp_path):
-        env = base_env(
-            PRE_COMMIT_RESULT="skipped",
-            SELECT_TESTS_RESULT="skipped",
-            RUN_SELECTED_TESTS_RESULT="skipped",
-            REVERT_VERIFIED_LABEL_EVENT="labeled",
-            BASE_CHECKOUT_OUTCOME="success",
-        )
-        code, text = run_gate(monkeypatch, tmp_path, env, confirm_waiver=True, nightly="true")
+    def test_recipe_failure_label_fails_the_gate_unconditionally(self, monkeypatch, tmp_path):
+        env = base_env(PRE_COMMIT_RESULT="failure")
+        code, text = run_gate(monkeypatch, tmp_path, env, recipe="true")
         assert code == 1
-        assert reasons_in(text) == [ci_gate.NIGHTLY_FAILURE_REASON]
+        reasons = reasons_in(text)
+        assert reasons[0] == ci_gate.RECIPE_FAILURE_REASON
+        assert len(reasons) == 2
 
-    def test_nightly_green_keeps_the_verified_waiver_green(self, monkeypatch, tmp_path):
+    def test_both_failure_labels_report_both_blocks(self, monkeypatch, tmp_path):
+        code, text = run_gate(monkeypatch, tmp_path, base_env(), nightly="true", recipe="true")
+        assert code == 1
+        assert reasons_in(text) == [ci_gate.NIGHTLY_FAILURE_REASON, ci_gate.RECIPE_FAILURE_REASON]
+
+    @pytest.mark.parametrize(
+        "labels, expected",
+        [
+            ({"nightly": "true"}, [ci_gate.NIGHTLY_FAILURE_REASON]),
+            ({"recipe": "true"}, [ci_gate.RECIPE_FAILURE_REASON]),
+            ({"nightly": "error"}, [ci_gate.NIGHTLY_LABEL_READ_FAILED_REASON]),
+            ({}, []),
+        ],
+    )
+    def test_verified_waiver_respects_failure_labels(self, monkeypatch, tmp_path, labels, expected):
         env = base_env(
             PRE_COMMIT_RESULT="skipped",
             SELECT_TESTS_RESULT="skipped",
@@ -427,13 +442,15 @@ class TestNightlyLabel:
             REVERT_VERIFIED_LABEL_EVENT="labeled",
             BASE_CHECKOUT_OUTCOME="success",
         )
-        code, text = run_gate(monkeypatch, tmp_path, env, confirm_waiver=True)
-        assert code == 0
-        assert text == ""
+        code, text = run_gate(monkeypatch, tmp_path, env, confirm_waiver=True, **labels)
+        assert code == int(bool(expected))
+        assert reasons_in(text) == expected
+        if not expected:
+            assert text == ""
 
 
 class TestNightlyLabelRead:
-    """The live labels API reader: verdict file, fail-open, bypass record."""
+    """The live labels API reader: verdict file, fail-closed, bypass record."""
 
     def test_reads_labels_and_writes_verdict_and_bypass_files(self, monkeypatch, tmp_path):
         label_file = tmp_path / "nightly-failure-label.txt"
@@ -455,7 +472,32 @@ class TestNightlyLabelRead:
         assert label_file.read_text() == "true"
         assert bypass_file.read_text() == ""
 
-    def test_persistent_api_error_fails_open_and_records_bypass(self, monkeypatch, tmp_path, capsys):
+    def test_reads_both_failure_labels_and_writes_recipe_verdict(self, monkeypatch, tmp_path):
+        label_file = tmp_path / "nightly-failure-label.txt"
+        recipe_file = tmp_path / "recipe-failure-label.txt"
+        bypass_file = tmp_path / "nightly-failure-label-bypass.txt"
+        env = {
+            "GITHUB_REPOSITORY": "org/repo",
+            "PR_NUMBER": "7",
+            "GH_TOKEN": "tok",
+            "NIGHTLY_LABEL_FILE": str(label_file),
+            "RECIPE_LABEL_FILE": str(recipe_file),
+            "NIGHTLY_LABEL_BYPASS_FILE": str(bypass_file),
+        }
+
+        def fake_urlopen(url, timeout=None):
+            return _LabelResponse(json.dumps([{"name": "ci-run"}, {"name": "recipe-failure"}]).encode())
+
+        monkeypatch.setattr(ci_gate.urllib.request, "urlopen", fake_urlopen)
+        assert ci_gate.check_failure_labels(env) == {
+            "nightly-failure": "false",
+            "recipe-failure": "true",
+        }
+        assert label_file.read_text() == "false"
+        assert recipe_file.read_text() == "true"
+        assert bypass_file.read_text() == ""
+
+    def test_persistent_api_error_fails_closed_and_records_bypass(self, monkeypatch, tmp_path, capsys):
         label_file = tmp_path / "nightly-failure-label.txt"
         bypass_file = tmp_path / "nightly-failure-label-bypass.txt"
         env = {
@@ -471,8 +513,13 @@ class TestNightlyLabelRead:
 
         monkeypatch.setattr(ci_gate.urllib.request, "urlopen", throttled)
         monkeypatch.setattr(ci_gate.time, "sleep", lambda seconds: None)
-        assert ci_gate.check_nightly_label(env) == "false"
-        assert label_file.read_text() == "false"
-        # The gate failed open: the bypass must be visible to the comment bot.
+        assert ci_gate.check_nightly_label(env) == "error"
+        assert label_file.read_text() == "error"
+        # The gate failed closed: the read failure must be visible to the comment bot.
         assert bypass_file.read_text() == "true"
-        assert "::warning::reading PR labels failed" in capsys.readouterr().out
+        assert "reading PR labels failed" in capsys.readouterr().out
+
+    def test_label_read_error_fails_the_gate_closed(self, monkeypatch, tmp_path):
+        code, text = run_gate(monkeypatch, tmp_path, base_env(), nightly="error")
+        assert code == 1
+        assert reasons_in(text) == [ci_gate.NIGHTLY_LABEL_READ_FAILED_REASON]

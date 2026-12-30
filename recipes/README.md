@@ -129,13 +129,38 @@ Once enabled, the `Recipes Preview` workflow sends events to
 
 The workflow's `recipes-preview` environment provides a **View deployment**
 link to
-`https://vllm-recipes-git-preview-vllm-ascend-pr-<PR number>-inferact-inc.vercel.app`.
-The renderer uses `preview/vllm-ascend-pr-<PR number>` as the preview branch.
+`https://vllm-recipes-git-preview-<source>-pr-<PR number>-inferact-inc.vercel.app`,
+where `<source>` is `vars.RECIPES_PREVIEW_SOURCE` and defaults to `vllm-ascend`.
+The renderer uses `preview/<source>-pr-<PR number>` as the preview branch.
 The link can appear before the deployment is ready; allow a few minutes for
 the build and check the preview banner for the rendered commit. A successful
 dispatch only confirms that the event was accepted, not that a build passed.
 Push runs link to [recipes.vllm.ai](https://recipes.vllm.ai); close events do
 not advertise a preview URL.
+
+Feature Owners can request [`/ci recipe`](../docs/source/community/slash-commands.md#ci-recipe)
+to check single-node availability. Without a request there is no Recipe block.
+CPU preparation polls for the preview commit for up to
+`RECIPES_PREVIEW_WAIT_SECONDS` (default 900), every
+`RECIPES_PREVIEW_POLL_SECONDS` (default 20). A timeout keeps
+`recipe-failure` set. Retry once the preview is ready.
+
+If the test repository cannot dispatch preview builds, create a matching
+draft PR upstream. Set `RECIPES_PREVIEW_REPO` to change the default repository
+or specify it in the comment.
+
+```bash
+gh pr create -R vllm-project/vllm-ascend --draft \
+  --title "[test] <description>" \
+  --body "Test PR for upstream Recipes Preview"
+```
+
+Match the changed Recipe filenames, statuses and blob SHAs in both PRs.
+After the upstream preview trigger conditions are met, comment
+`/ci recipe --preview-repo vllm-project/vllm-ascend --recipe-pr <N>` on the test PR.
+The expected preview commit is the upstream head. The result belongs to the
+test PR head. Sync any differences before retrying. After validation, transfer
+the complete change upstream for review and merge.
 
 ### Administrator setup and activation
 
@@ -148,6 +173,12 @@ receiver ignores `source` and would interpret an Ascend PR number as a vLLM PR.
    `vllm-project/vllm-ascend`. The existing PR labeler can apply labels but
    does not have the `issues: write` permission needed to create them. It
    runs independently of the preview activation variable.
+   The gate bot needs `issues: write` to create and attach `recipe-failure`
+   and `nightly-failure`. It accepts an existing label (HTTP 422).
+   If managed centrally, use color `d73a4a` and the descriptions in
+   [nightly_result_label.py](../.github/workflows/scripts/nightly_result_label.py).
+   Allow label API calls and grant the handler's `PAT_TOKEN` Actions and
+   Contents write access for workflow and gate dispatch.
 2. In `vllm-project/recipes`, finish the Ascend source registration and
    compatible source-lock cutover described below. Extend the dispatch
    receiver to validate and route `source: vllm-ascend`, include the source
@@ -159,7 +190,8 @@ receiver ignores `source` and would interpret an Ascend PR number as a vLLM PR.
    from creating, updating, or deleting non-preview branches and tags; it
    must not be a bypass actor. See the
    [existing rollout](https://github.com/vllm-project/recipes/pull/1169).
-4. In `vllm-project/vllm-ascend`, create the `recipes-preview` environment.
+4. In the deployment repository (for example `vllm-project/vllm-ascend` or
+   `nv-action/vllm-benchmarks`), create the `recipes-preview` environment.
    Restrict its deployment branches to `main` only, then add the environment
    variable `RECIPES_APP_ID` and environment secret `RECIPES_APP_PRIVATE_KEY`.
    The workflow mints a short-lived installation token scoped to `recipes`.
@@ -167,6 +199,9 @@ receiver ignores `source` and would interpret an Ascend PR number as a vLLM PR.
 5. Set `RECIPES_PREVIEW_ENABLED=true` as a **repository Actions variable**
    (not an environment variable, since the job condition is evaluated before
    entering the environment). Only enable it after the receiver is ready.
+   Optionally set `RECIPES_PREVIEW_SOURCE` (default `vllm-ascend`) if the
+   deployment repository uses a different renderer source id; both the preview
+   dispatch/comment workflows and `/ci recipe` use the same variable.
 6. Use a real overlay PR to verify the `recipe` label, initial preview,
    updated commit after a push, close cleanup, and rebuild after reopening.
    Verify that merging the PR updates the production source lock. A workflow

@@ -92,6 +92,10 @@ Notes:
   `workflow_dispatch` is tracked only when it is given a PR number as
   `request_id`, exactly like the `/ci nightly` command does.
 - `/ci weekly` runs are not part of this gate.
+- [`/ci recipe`](../../community/slash-commands.md#ci-recipe) is opt-in.
+  Its pending or failed requests block via `recipe-failure`. Nightly only
+  maintains `nightly-failure`. Neither workflow clears the other's label.
+  Either label or a failed live label read blocks `ci-gate`.
 - A run cancelled by the scheduled drain (a scheduled run force-cancelling
   in-flight PR runs before its tests start; see
   [Scheduled runs and the PR-run drain](#scheduled-runs-and-the-pr-run-drain))

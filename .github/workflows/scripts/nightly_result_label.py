@@ -13,14 +13,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Maintain the ``nightly-failure`` merge-gating label from nightly results.
+"""Maintain independent failure labels for PR Nightly and Recipe-Smoke runs.
 
-Run by the ``Nightly Result Label`` bot (``bot_nightly_result_label.yaml``, a
-``workflow_run`` trigger on the five PR-dispatchable nightly workflows, which
-always executes in the base-repository context with a writable token). A
-PR-triggered ``/nightly`` run is a pre-merge validation: once one has been
-requested on a PR, a non-presmoke run that did not pass blocks merging until a
-later one passes.
+Nightly aggregates five workflows. Recipe matches the trusted bot state
+to a registered request, head and scope. Only a matching success with no
+outstanding scoped failures can remove recipe-failure.
 
 The label is read live by the ``ci-gate`` job in ``pr_test.yaml`` (the event
 payload's label snapshot is stale after an in-place job re-run), so this
@@ -78,24 +75,40 @@ import urllib.request
 
 API_ROOT = "https://api.github.com"
 
-LABEL = "nightly-failure"
+NIGHTLY_LABEL = "nightly-failure"
+RECIPE_LABEL = "recipe-failure"
+LABEL = NIGHTLY_LABEL  # backwards-compatible alias
 LABEL_COLOR = "d73a4a"
-LABEL_DESCRIPTION = "A PR-triggered /nightly run failed, was cancelled, timed out, or failed to start."
+LABEL_DESCRIPTIONS = {
+    NIGHTLY_LABEL: ("A PR-triggered /nightly run failed, was cancelled, timed out, or failed to start."),
+    RECIPE_LABEL: (
+        "A PR-triggered /ci recipe run failed, is pending verification, "
+        "or was cancelled, timed out, or failed to start."
+    ),
+}
+LABEL_DESCRIPTION = LABEL_DESCRIPTIONS[NIGHTLY_LABEL]  # backwards-compatible alias
 
 FAILURE_CONCLUSIONS = frozenset({"failure", "cancelled", "timed_out", "startup_failure"})
 IN_FLIGHT_STATUSES = frozenset({"queued", "requested", "waiting", "in_progress", "pending"})
 
 # Workflow file -> display name, used to key and log the aggregate. Run
 # identity itself comes from the display title, not from this table.
-WORKFLOWS = (
+NIGHTLY_WORKFLOWS = (
     ("schedule_nightly_test_a2.yaml", "Nightly-A2"),
     ("schedule_nightly_test_a3.yaml", "Nightly-A3"),
     ("schedule_nightly_test_a3_560t.yaml", "Nightly-A3-560T"),
     ("schedule_nightly_test_a5.yaml", "Nightly-A5"),
     ("schedule_nightly_test_310p.yaml", "Nightly-310P"),
 )
+RECIPE_WORKFLOW = ("recipe_smoke.yaml", "Recipe-Smoke")
+WORKFLOWS = (*NIGHTLY_WORKFLOWS, RECIPE_WORKFLOW)
 
 PR_TITLE_RE = re.compile(r"^Nightly-[A-Za-z0-9-]+ \(PR\) (\d+)(?: \[presmoke\])?$")
+RECIPE_TITLE_RE = re.compile(r"^Recipe-Smoke \(PR\) (\d+) sha=([0-9a-f]{7,40}) req=([A-Za-z0-9_.-]{1,80})$")
+STATE_MARKER = "<!-- recipe-smoke-state:vllm-ascend -->"
+STATE_META_PREFIX = "<!-- recipe-smoke-meta:"
+STATE_META_SUFFIX = " -->"
+BOT_LOGIN = "github-actions[bot]"
 PRESMOKE_MARKER = "[presmoke]"
 IGNORED_E2E_PREFIX = "E2E (ignored label): "
 E2E_WORKFLOW_PATH = ".github/workflows/pr_test.yaml"
@@ -131,17 +144,14 @@ def github(path: str, token: str, method: str = "GET", payload=None):
         data = b""
     else:
         data = None
-    request = urllib.request.Request(
-        f"{API_ROOT}{path}",
-        method=method,
-        data=data,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(f"{API_ROOT}{path}", method=method, data=data, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             body = response.read()
@@ -156,9 +166,21 @@ def github(path: str, token: str, method: str = "GET", payload=None):
 
 
 def parse_pr_number(title: str) -> int | None:
-    """The PR number in a ``Nightly-* (PR) <n>`` display title, else None."""
-    match = PR_TITLE_RE.match(title or "")
+    """The PR number in a nightly or Recipe-Smoke display title, else None."""
+    match = PR_TITLE_RE.match(title or "") or RECIPE_TITLE_RE.match(title or "")
     return int(match.group(1)) if match else None
+
+
+def parse_recipe_run(title: str) -> dict | None:
+    """Parse ``Recipe-Smoke (PR) <n> sha=<sha> req=<id>`` into its identity."""
+    match = RECIPE_TITLE_RE.match(title or "")
+    if not match:
+        return None
+    return {
+        "pr_number": int(match.group(1)),
+        "head_sha": match.group(2).lower(),
+        "request_id": match.group(3),
+    }
 
 
 def select_pr_runs(runs: list, pr_number: int) -> list:
@@ -268,47 +290,52 @@ def decide(latest: dict) -> str:
         return "keep"
     if any(run.get("conclusion") in FAILURE_CONCLUSIONS and not run.get("drain_cancelled") for run in latest.values()):
         return "block"
-    if any(run.get("drain_cancelled") or run.get("status") in IN_FLIGHT_STATUSES for run in latest.values()):
+    if any(
+        run.get("drain_cancelled") or run.get("keep") or run.get("status") in IN_FLIGHT_STATUSES
+        for run in latest.values()
+    ):
         return "keep"
     if all(run.get("conclusion") == "success" for run in latest.values()):
         return "clear"
     return "keep"
 
 
-def ensure_label(repo: str, token: str) -> None:
-    status, _, _ = github(f"/repos/{repo}/labels/{urllib.parse.quote(LABEL)}", token)
-    if status == 200:
-        return
-    if status != 404:
-        raise RuntimeError(f"reading label {LABEL!r} returned HTTP {status}")
+def ensure_label(repo: str, token: str, label: str = NIGHTLY_LABEL) -> None:
     status, _, _ = github(
         f"/repos/{repo}/labels",
         token,
         method="POST",
-        payload={"name": LABEL, "color": LABEL_COLOR, "description": LABEL_DESCRIPTION},
+        payload={
+            "name": label,
+            "color": LABEL_COLOR,
+            "description": LABEL_DESCRIPTIONS.get(label, LABEL_DESCRIPTIONS[NIGHTLY_LABEL]),
+        },
     )
     if status not in (201, 422):
-        raise RuntimeError(f"creating label {LABEL!r} returned HTTP {status}")
+        raise RuntimeError(
+            f"creating label {label!r} returned HTTP {status}; a repository admin must pre-create it "
+            "or allow the bot token to manage labels"
+        )
 
 
-def add_label(repo: str, token: str, pr_number: int) -> None:
-    ensure_label(repo, token)
-    status, _, _ = github(f"/repos/{repo}/issues/{pr_number}/labels", token, method="POST", payload={"labels": [LABEL]})
+def add_label(repo: str, token: str, pr_number: int, label: str = NIGHTLY_LABEL) -> None:
+    ensure_label(repo, token, label)
+    status, _, _ = github(f"/repos/{repo}/issues/{pr_number}/labels", token, method="POST", payload={"labels": [label]})
     if status not in (200, 201):
-        raise RuntimeError(f"adding label {LABEL!r} returned HTTP {status}")
-    print(f"added {LABEL!r} to PR {pr_number}")
+        raise RuntimeError(f"adding label {label!r} returned HTTP {status}")
+    print(f"added {label!r} to PR {pr_number}")
 
 
-def remove_label(repo: str, token: str, pr_number: int) -> None:
+def remove_label(repo: str, token: str, pr_number: int, label: str = NIGHTLY_LABEL) -> None:
     status, _, _ = github(
-        f"/repos/{repo}/issues/{pr_number}/labels/{urllib.parse.quote(LABEL)}", token, method="DELETE"
+        f"/repos/{repo}/issues/{pr_number}/labels/{urllib.parse.quote(label)}", token, method="DELETE"
     )
     if status not in (200, 204, 404):
-        raise RuntimeError(f"removing label {LABEL!r} returned HTTP {status}")
-    print(f"removed {LABEL!r} from PR {pr_number}")
+        raise RuntimeError(f"removing label {label!r} returned HTTP {status}")
+    print(f"removed {label!r} from PR {pr_number}")
 
 
-def workflow_runs(repo: str, token: str, workflow_file: str, created_before: str) -> list:
+def workflow_runs(repo: str, token: str, workflow_file: str, created_before: str) -> tuple[list, bool]:
     """Runs of one nightly workflow, newest first, paginating backwards.
 
     ``created_before`` is the PR's ``created_at``: a run older than the PR
@@ -320,6 +347,7 @@ def workflow_runs(repo: str, token: str, workflow_file: str, created_before: str
     workflow_id = urllib.parse.quote(workflow_file)
     runs = []
     page = 1
+    truncated = False
     while page <= MAX_RUN_PAGES:
         status, data, _ = github(
             f"/repos/{repo}/actions/workflows/{workflow_id}/runs?per_page=100&page={page}",
@@ -335,8 +363,12 @@ def workflow_runs(repo: str, token: str, workflow_file: str, created_before: str
             break
         if created_before and (batch[-1].get("created_at") or "") < created_before:
             break
+        if page == MAX_RUN_PAGES:
+            oldest = batch[-1].get("created_at") or ""
+            truncated = not created_before or oldest >= created_before
+            break
         page += 1
-    return runs
+    return runs, truncated
 
 
 def mentions_pr(run: dict, pr_number: int) -> bool:
@@ -502,70 +534,108 @@ def nudge_gate(repo: str, token: str, pull: dict) -> str | None:
     return f"re-running the ci-gate job of E2E run {run['id']} returned HTTP {status}"
 
 
-def main() -> int:
-    repo = os.environ["GITHUB_REPOSITORY"]
-    token = os.environ["GH_TOKEN"]
-    title = os.environ.get("DISPLAY_TITLE", "")
+def parse_state_comment(body: str) -> dict | None:
+    """Only the first two lines of a bot state comment encode the gate state."""
+    marker, _, rest = body.partition("\n")
+    if marker.strip() != STATE_MARKER:
+        return None
+    line = rest.partition("\n")[0].strip()
+    if not line.startswith(STATE_META_PREFIX) or not line.endswith(STATE_META_SUFFIX):
+        raise ValueError("Missing or malformed Recipe smoke state metadata")
+    meta = json.loads(line[len(STATE_META_PREFIX) : -len(STATE_META_SUFFIX)])
+    if not isinstance(meta, dict):
+        raise ValueError("Recipe smoke state metadata is not an object")
+    return meta
 
-    if PRESMOKE_MARKER in title:
-        print("presmoke run; it neither sets nor clears the label.")
-        return 0
-    pr_number = parse_pr_number(title)
-    if pr_number is None:
-        print(f"not a PR-triggered nightly run ({title!r}); nothing to do.")
-        return 0
 
-    # The PR record anchors both the pagination bound for the nightly run
-    # lists and the head SHA the gate job must be re-run on. Failing here
-    # means nothing has been written yet, so the next completion retries
-    # cleanly instead of leaving a half-applied verdict.
-    status, pull, _ = github(f"/repos/{repo}/pulls/{pr_number}", token)
-    if status != 200:
-        raise RuntimeError(f"reading PR {pr_number} returned HTTP {status}")
-    if pull.get("state") == "closed":
-        # Closed and merged PRs alike: there is no merge gate left to
-        # protect, so completions neither set nor clear the label.
-        print(f"PR {pr_number} is closed or merged; nothing to gate. Leaving the label as it is.")
-        return 0
-    created_before = pull.get("created_at") or ""
+def fetch_recipe_state(repo: str, token: str, pr_number: int) -> tuple[int | None, dict | None]:
+    """Readers and writers must agree on which state comment is authoritative."""
+    for page in range(1, MAX_RUN_PAGES + 1):
+        status, comments, _ = github(f"/repos/{repo}/issues/{pr_number}/comments?per_page=100&page={page}", token)
+        if status != 200 or not isinstance(comments, list):
+            raise RuntimeError(f"listing PR {pr_number} comments (page {page}) returned HTTP {status}")
+        for comment in comments:
+            user = comment.get("user") or {}
+            if user.get("login") == BOT_LOGIN and user.get("type") == "Bot":
+                meta = parse_state_comment(comment.get("body") or "")
+                if meta is not None:
+                    if meta.get("repo") not in (None, repo) or meta.get("pr_number") not in (None, pr_number):
+                        raise ValueError("Recipe smoke state belongs to a different PR/repository")
+                    return int(comment["id"]), meta
+        if len(comments) < 100:
+            return None, None
+    raise RuntimeError("Recipe state comment history truncated")
 
-    runs_by_workflow = {}
-    all_runs_by_workflow = {}
-    for workflow_file, name in WORKFLOWS:
-        all_runs = workflow_runs(repo, token, workflow_file, created_before)
-        all_runs_by_workflow[name] = all_runs
-        runs_by_workflow[name] = select_pr_runs(all_runs, pr_number)
 
-    latest = latest_per_workflow(runs_by_workflow)
-    for name, run in latest.items():
-        if run.get("conclusion") == "cancelled" and drain_cancelled(repo, token, all_runs_by_workflow[name], run):
-            run["drain_cancelled"] = True
+def evaluate_recipe_state(
+    state: dict | None, recipe_runs: list, repo: str, pr_number: int, current_head_sha: str
+) -> dict | None:
+    """Bind the Recipe-Smoke verdict to the current request, head and scope."""
+    keep = {"status": "in_flight", "conclusion": None, "keep": True}
+    if state is None:
+        return keep if recipe_runs else None
+    if state.get("repo") not in (None, repo) or state.get("pr_number") not in (None, pr_number):
+        raise RuntimeError("Recipe smoke state comment belongs to a different PR/repository")
+    request = state.get("request") or {}
+    if not isinstance(request, dict):
+        raise RuntimeError("Recipe smoke state request is not an object")
+    if not request:
+        return keep if recipe_runs else None
+    request_state = request.get("state")
+    request_head, current = str(request.get("head_sha") or "").lower(), current_head_sha.lower()
+    if request_state == "stale" or len(request_head) < 7 or not current.startswith(request_head):
+        return keep
+    matching = [
+        run
+        for run in recipe_runs
+        if (info := parse_recipe_run(run.get("display_title") or ""))
+        and info["pr_number"] == pr_number
+        and info["request_id"] == request.get("request_id")
+        and current.startswith(info["head_sha"])
+    ]
+    newest = latest_per_workflow({"recipe": matching}).get("recipe")
+    if request_state == "failure":
+        return {"status": "completed", "conclusion": "failure"}
+    if request_state in ("queued", "prepared"):
+        if newest is not None and newest.get("conclusion") in FAILURE_CONCLUSIONS:
+            return {"status": "completed", "conclusion": newest.get("conclusion")}
+        return {"status": "completed", "conclusion": "failure", "pending": True}
+    if request_state != "success":
+        return keep
+    scopes = state.get("scopes") or {}
+    if not isinstance(scopes, dict):
+        raise RuntimeError("Recipe smoke state scopes is not an object")
+    failed_scopes = sorted(k for k, v in scopes.items() if isinstance(v, dict) and v.get("status") == "failure")
+    if failed_scopes:
+        return {"status": "completed", "conclusion": "failure", "failed_scopes": failed_scopes}
+    if newest is None:
+        return keep
+    if newest.get("conclusion") in FAILURE_CONCLUSIONS:
+        return {"status": "completed", "conclusion": newest.get("conclusion")}
+    if newest.get("status") in IN_FLIGHT_STATUSES or newest.get("conclusion") != "success":
+        return keep
+    return {"status": "completed", "conclusion": "success"}
 
-    summary = {name: (run.get("conclusion"), run.get("status")) for name, run in latest.items()}
-    print(f"PR {pr_number}: newest runs per workflow: {summary}")
-    action = decide(latest)
-    print(f"aggregate verdict: {action}")
+
+def apply_label_verdict(repo: str, token: str, pull: dict, pr_number: int, label: str, action: str) -> int:
+    """Apply one label family's verdict and nudge the ci-gate check."""
     if action == "keep":
         return 0
-
     status, labels, _ = github(f"/repos/{repo}/issues/{pr_number}/labels?per_page=100", token)
     if status != 200:
         raise RuntimeError(f"reading PR labels returned HTTP {status}")
-    has_label = any(label.get("name") == LABEL for label in labels or [])
-
+    has_label = any(item.get("name") == label for item in labels or [])
     if action == "block":
         if not has_label:
-            add_label(repo, token, pr_number)
-    elif has_label:
-        remove_label(repo, token, pr_number)
+            add_label(repo, token, pr_number, label)
+    elif action == "clear":
+        if has_label:
+            remove_label(repo, token, pr_number, label)
 
     # Project every decisive verdict onto the required check, not only label
-    # changes: the label write above and this check update are separate API
-    # calls, and a nudge lost here (transient error, cancelled bot run,
-    # concurrent re-run answered 403) leaves a green gate under a blocking
-    # label - or a red gate without one - with no later event willing to fix
-    # it, because "the label already matches" is not evidence that the check
-    # does. The rerun POST itself is retried, never escalated.
+    # changes: writing the label and nudging the gate are separate API calls,
+    # and a nudge lost to a transient error/cancellation/concurrent 403 would
+    # leave a green gate under a blocking label or a red gate without one.
     error = None
     for attempt in range(1, NUDGE_ATTEMPTS + 1):
         error = nudge_gate(repo, token, pull)
@@ -574,11 +644,74 @@ def main() -> int:
         print(f"nudge attempt {attempt}/{NUDGE_ATTEMPTS} failed: {error}")
         if attempt < NUDGE_ATTEMPTS:
             time.sleep(NUDGE_RETRY_DELAY_SECONDS)
-
     if error:
         print(f"::error::{error}")
         return 1
     return 0
+
+
+def evaluate_event(
+    repo: str, token: str, pr_number: int, created_before: str, current_head_sha: str, recipe: bool
+) -> str:
+    errors: list[str] = []
+    all_runs_by_workflow, runs_by_workflow = {}, {}
+    for workflow_file, name in (RECIPE_WORKFLOW,) if recipe else NIGHTLY_WORKFLOWS:
+        try:
+            runs, truncated = workflow_runs(repo, token, workflow_file, created_before)
+        except RuntimeError as error:
+            errors.append(str(error))
+            continue
+        if truncated:
+            errors.append(f"{name} run history was truncated at {MAX_RUN_PAGES * 100} entries")
+        all_runs_by_workflow[name] = runs
+        runs_by_workflow[name] = select_pr_runs(runs, pr_number)
+    if recipe:
+        _, state = fetch_recipe_state(repo, token, pr_number)
+        name = RECIPE_WORKFLOW[1]
+        entry = evaluate_recipe_state(state, runs_by_workflow.get(name, []), repo, pr_number, current_head_sha)
+        latest = {name: entry} if entry is not None else {}
+    else:
+        latest = latest_per_workflow(runs_by_workflow)
+        for name, run in latest.items():
+            if run.get("conclusion") == "cancelled" and drain_cancelled(repo, token, all_runs_by_workflow[name], run):
+                run["drain_cancelled"] = True
+    action = decide(latest)
+    print(f"PR {pr_number} {'recipe' if recipe else 'nightly'} verdict: {action}")
+    if errors and action != "block":
+        raise RuntimeError(
+            f"cannot compute {'Recipe' if recipe else 'nightly'} gate verdict safely: " + "; ".join(errors)
+        )
+    return action
+
+
+def main() -> int:
+    repo = os.environ["GITHUB_REPOSITORY"]
+    token = os.environ["GH_TOKEN"]
+    title = os.environ.get("DISPLAY_TITLE", "")
+
+    if PRESMOKE_MARKER in title:
+        print("presmoke run; it neither sets nor clears the nightly-failure label.")
+        return 0
+    pr_number = parse_pr_number(title)
+    if pr_number is None:
+        print(f"not a PR-triggered nightly or Recipe-Smoke run ({title!r}); nothing to do.")
+        return 0
+
+    # The PR record anchors both the pagination bound for the run lists and
+    # the head SHA the gate job must be re-run on. Failing here means nothing
+    # has been written yet, so the next completion retries cleanly.
+    status, pull, _ = github(f"/repos/{repo}/pulls/{pr_number}", token)
+    if status != 200:
+        raise RuntimeError(f"reading PR {pr_number} returned HTTP {status}")
+    if pull.get("state") == "closed":
+        print(f"PR {pr_number} is closed or merged; nothing to gate. Leaving labels as they are.")
+        return 0
+    created_before = pull.get("created_at") or ""
+    current_head_sha = ((pull.get("head") or {}).get("sha") or "").lower()
+
+    recipe = parse_recipe_run(title) is not None
+    action = evaluate_event(repo, token, pr_number, created_before, current_head_sha, recipe)
+    return apply_label_verdict(repo, token, pull, pr_number, RECIPE_LABEL if recipe else NIGHTLY_LABEL, action)
 
 
 if __name__ == "__main__":

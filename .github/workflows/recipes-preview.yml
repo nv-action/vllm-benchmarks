@@ -7,6 +7,9 @@ name: Recipes Preview
 # pull_request_target allows fork PRs to use the dispatch App. Never check out
 # or run PR code here. Only a fixed source name and a validated PR number leave
 # this workflow. Keep the App key in the main-only recipes-preview environment.
+# A repository without this dispatch permission can create a matching draft
+# test PR upstream and borrow its preview with /ci recipe --preview-repo
+# <owner/repo> --recipe-pr <N>; no repository-specific condition is hardcoded.
 
 on:
   pull_request_target:
@@ -29,7 +32,6 @@ concurrency:
 jobs:
   dispatch:
     if: >-
-      github.repository == 'vllm-project/vllm-ascend' &&
       vars.RECIPES_PREVIEW_ENABLED == 'true'
     runs-on: linux-cpu-2
     container:
@@ -40,7 +42,7 @@ jobs:
       url: >-
         ${{ github.event_name == 'push' && 'https://recipes.vllm.ai' ||
         (github.event.action != 'closed' &&
-        format('https://vllm-recipes-git-preview-vllm-ascend-pr-{0}-inferact-inc.vercel.app', github.event.pull_request.number) ||
+        format('https://vllm-recipes-git-preview-{0}-pr-{1}-inferact-inc.vercel.app', vars.RECIPES_PREVIEW_SOURCE || 'vllm-ascend', github.event.pull_request.number) ||
         '') }}
     steps:
       - name: Create a token for vllm-project/recipes
@@ -62,15 +64,17 @@ jobs:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
+          SOURCE: ${{ vars.RECIPES_PREVIEW_SOURCE || 'vllm-ascend' }}
         run: |
+          [[ "$SOURCE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "Invalid RECIPES_PREVIEW_SOURCE: $SOURCE"; exit 1; }
           # Send JSON directly for older gh versions without nested field support.
           if [ "$EVENT" = push ]; then
-            printf '%s\n' '{"event_type":"recipes-updated","client_payload":{"source":"vllm-ascend"}}' |
+            printf '{"event_type":"recipes-updated","client_payload":{"source":"%s"}}\n' "$SOURCE" |
               gh api --method POST repos/vllm-project/recipes/dispatches \
                 -H 'Content-Type: application/json' --input -
             exit 0
           fi
           [[ "$PR" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PR number: $PR"; exit 1; }
-          printf '{"event_type":"preview-pr","client_payload":{"source":"vllm-ascend","pr":%s}}\n' "$PR" |
+          printf '{"event_type":"preview-pr","client_payload":{"source":"%s","pr":%s}}\n' "$SOURCE" "$PR" |
             gh api --method POST repos/vllm-project/recipes/dispatches \
               -H 'Content-Type: application/json' --input -

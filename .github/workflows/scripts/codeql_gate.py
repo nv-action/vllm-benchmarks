@@ -41,8 +41,7 @@ supplied SARIF files as new, including alerts already open on the base branch.
 
 Fail-open policy: if the base-ref alert list cannot be fetched (transient
 API errors), the job passes with a ``::warning::`` instead of blocking every
-PR on an outage, following the same precedent as the nightly-failure label
-check in the ``ci-gate`` job.
+PR on an outage. The ci-gate failure-label check fails closed.
 
 Usage: ``python3 codeql_gate.py <sarif-dir> [--all]``
 Environment: ``GITHUB_REPOSITORY`` (owner/name), ``BASE_REF`` (e.g. main),
