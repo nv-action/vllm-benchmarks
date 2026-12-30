@@ -36,7 +36,7 @@ concurrency:
 
 jobs:
   dispatch:
-    runs-on: linux-amd64-cpu-1-hk
+    runs-on: linux-cpu-1
     container:
       image: swr.ap-southeast-1.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend/vllm-ascend-ci:lite-tools
     timeout-minutes: 10
