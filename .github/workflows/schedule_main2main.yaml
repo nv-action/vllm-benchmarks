@@ -125,7 +125,10 @@ jobs:
       - name: Compare CPU lanes on the same five unmodified test files
         run: |
           set -euo pipefail
-          PYTHONPATH="$PWD/flow" python3 -u .github/workflows/scripts/tag_ut_probe.py
+          # Exposing all workflow scripts would shadow pytest-cov's coverage package.
+          observer="$(mktemp -d)"
+          cp .github/workflows/scripts/tag_{ut_probe,diagnostics}.py "$observer/"
+          PYTHONPATH="$PWD/flow" python3 -u "$observer/tag_ut_probe.py"
       - name: Verify sources remained unchanged
         if: always()
         run: |

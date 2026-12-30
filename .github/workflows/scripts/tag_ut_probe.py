@@ -27,6 +27,27 @@ FILES = (
 )
 
 
+def stage(message):
+    with Path(os.environ["PROBE_LOG"]).open("a") as stream:
+        print(f"{time.time():.3f} {message}", file=stream)
+
+
+def pytest_load_initial_conftests():
+    stage("loading conftests")
+
+
+def pytest_sessionstart():
+    stage("session start")
+
+
+def pytest_collection_finish(session):
+    stage(f"collected {len(session.items)}")
+
+
+def pytest_keyboard_interrupt(excinfo):
+    stage(f"interrupted {redact(excinfo.value)}")
+
+
 def pytest_runtest_call(item):
     # Observe the path *after* the fixture sets it. Never change test state.
     if item.path.name not in {Path(path).name for path in FILES}:
@@ -39,8 +60,7 @@ def pytest_runtest_call(item):
         detail = f"port={item.module.PROXY_PORT}"
     else:
         return
-    with Path(os.environ["PROBE_LOG"]).open("a") as stream:
-        print(f"{time.time():.3f} {item.path.name} {detail}", file=stream)
+    stage(f"{item.path.name} {detail}")
 
 
 def run(root, fake, mode, lane):
@@ -81,9 +101,9 @@ def run(root, fake, mode, lane):
         "main2main_flow.scripts.utils.ut_namespace",
         "-p",
         "tag_ut_probe",
+        *FILES,
         "--basetemp",
         str(basetemp),
-        *FILES,
     ]
     print(f"Starting {label}", flush=True)
     with tempfile.TemporaryFile() as log:
@@ -108,6 +128,11 @@ def run(root, fake, mode, lane):
         r"Could not import module|Address already in use|error during collection|passed,|passed in))"
     )
     relevant = [line for line in lines if errors.match(line)]
+    if not data or not data.get("passed"):
+        relevant.extend(lines[:25] + lines[-100:])
+        print(f"{label}: no complete report. {len(lines)} lines. Last diagnostics:", flush=True)
+        for line in lines[-18:]:
+            print(f"[probe] {line}", flush=True)
     for path in basetemp.rglob("*.log"):
         for line in path.read_text(errors="replace").splitlines():
             if errors.match(line):
@@ -122,6 +147,8 @@ def main():
     fake = ut_check._make_fake_npu_smi()
     with ThreadPoolExecutor(max_workers=2) as pool:
         shared = list(pool.map(lambda lane: run(root, fake, "shared", lane), ("main", "release")))
+    if any(not data.get("passed") for _, data in shared):
+        raise RuntimeError("Cannot compare lanes without the initial pytest reports")
     serial = run(root, fake, "serial", "main")
     child = run(root, fake, "child", "main")
     final = [run(root, fake, "package", lane) for lane in ("main", "release")]
