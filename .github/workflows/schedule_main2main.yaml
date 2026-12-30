@@ -122,13 +122,13 @@ jobs:
           uv pip install -r requirements-dev.txt
           uv pip install --no-deps flash-linear-attention-npu-a3==26.11.0.dev20261210
           SOC_VERSION=ascend910b1 COMPILE_CUSTOM_KERNELS=0 uv pip install -e .
-      - name: Compare CPU lanes on the same five unmodified test files
+      - name: Confirm dual-version CPU isolation in the original collection order
         run: |
           set -euo pipefail
           # Exposing all workflow scripts would shadow pytest-cov's coverage package.
           observer="$(mktemp -d)"
           cp .github/workflows/scripts/tag_{ut_probe,diagnostics}.py "$observer/"
-          PYTHONPATH="$PWD/flow" python3 -u "$observer/tag_ut_probe.py"
+          PYTHONPATH="$PWD/flow" python3 -u "$observer/tag_ut_probe.py" --confirm
       - name: Verify sources remained unchanged
         if: always()
         run: |

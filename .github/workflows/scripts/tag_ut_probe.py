@@ -18,7 +18,13 @@ from tag_diagnostics import redact
 
 STORE = "tests/ut/distributed/ascend_store"
 PROXY = "tests/ut/examples/disaggregated_prefill_v1"
+# The full suite imports the connector test first. It installs the test backend
+# registry before pool_worker binds it. Keep this order for the comparison.
+CONNECTOR = f"{STORE}/test_ascend_store_connector.py"
+BULK = "test_bulk_memcache_keeps_mtp_prefix_in_hbm"
+SPEC = "tests/ut/worker/v2/test_speculator.py::test_mtp_load_records_expert_layouts"
 FILES = (
+    CONNECTOR,
     f"{STORE}/test_bounded_prefix.py",
     f"{STORE}/test_request_lifecycle.py",
     f"{PROXY}/test_decoder_append_prefill_proxy.py",
@@ -50,12 +56,17 @@ def pytest_keyboard_interrupt(excinfo):
 
 def pytest_runtest_call(item):
     # Observe the path *after* the fixture sets it. Never change test state.
+    if "test_mtp_load_records_expert_layouts" in item.name:
+        stage(item.name)
     if item.path.name not in {Path(path).name for path in FILES}:
         return
     if "devices_and_store" in item.funcargs:
         import vllm.envs as envs
 
         detail = f"fixture={item.funcargs['devices_and_store']} resolved={envs.VLLM_RPC_BASE_PATH}"
+        if BULK in item.name:
+            same = item.module.backend_map is item.module.pool_worker.backend_map
+            detail += f" {item.name} same_registry={same}"
     elif hasattr(item.module, "PROXY_PORT"):
         detail = f"port={item.module.PROXY_PORT}"
     else:
@@ -69,7 +80,7 @@ def run(root, fake, mode, lane):
     tree = root / ("target" if lane == "release" else "upstream")
     plugin = root / "plugin"
     path = tree
-    if mode == "package":
+    if mode in ("package", "subset"):
         # Expose vllm itself without also exposing the unrelated examples package.
         path = root / label
         path.mkdir()
@@ -85,9 +96,13 @@ def run(root, fake, mode, lane):
     env["MAIN2MAIN_UT_LANE_REPORT"] = str(report)
     env["PROBE_LOG"] = str(trace)
     env["PYTHONPATH"] += os.pathsep + str(Path(__file__).resolve().parent)
-    if mode in ("child", "package"):
+    if mode in ("child", "package", "subset"):
         env.pop("PYTHONSAFEPATH", None)
     # -P preserves the same path for the pytest parent even when children use Python defaults.
+    targets = [*FILES, SPEC]
+    if mode == "subset":
+        # Reproduce the earlier reduced file list, which started at bounded_prefix.
+        targets = [FILES[1], f"{FILES[2]}::{BULK}"]
     cmd = [
         sys.executable,
         "-P",
@@ -101,7 +116,7 @@ def run(root, fake, mode, lane):
         "main2main_flow.scripts.utils.ut_namespace",
         "-p",
         "tag_ut_probe",
-        *FILES,
+        *targets,
         "--basetemp",
         str(basetemp),
     ]
@@ -145,19 +160,22 @@ def main():
     root = Path.cwd()
     (root / "probe-results").mkdir()
     fake = ut_check._make_fake_npu_smi()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        shared = list(pool.map(lambda lane: run(root, fake, "shared", lane), ("main", "release")))
-    if any(not data.get("passed") for _, data in shared):
-        raise RuntimeError("Cannot compare lanes without the initial pytest reports")
-    serial = run(root, fake, "serial", "main")
-    child = run(root, fake, "child", "main")
+    if "--confirm" in sys.argv:
+        comparison = [run(root, fake, "subset", "main")]
+    else:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            comparison = list(pool.map(lambda lane: run(root, fake, "shared", lane), ("main", "release")))
+        if any(not data.get("passed") for _, data in comparison):
+            raise RuntimeError("Cannot compare lanes without the initial pytest reports")
+        comparison.extend(run(root, fake, mode, "main") for mode in ("serial", "child"))
     final = [run(root, fake, "package", lane) for lane in ("main", "release")]
-    for code, data in [*shared, serial, child, *final]:
+    for code, data in [*comparison, *final]:
         if code not in (0, 1) or not data.get("passed") or data.get("not_run"):
             raise RuntimeError("Incomplete probe, inspect artifacts")
     for (code, data), tree in zip(final, ("upstream", "target")):
         source = Path(data["vllm_file"]).resolve()
-        if code or not source.is_relative_to(root / tree / "vllm"):
+        expected = "0.36.0" if tree == "target" else ""
+        if code or data["override"] != expected or not source.is_relative_to(root / tree / "vllm"):
             raise RuntimeError(f"Isolated {tree} still failing or incorrect vLLM source")
 
 
