@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       control:
-        description: 'Run the exact merged PR 26556 patch without AI or publication'
+        description: 'Run the exact PR 26556 head tested by upstream CI without AI or publication'
         required: false
         default: false
         type: boolean
@@ -65,8 +65,8 @@ jobs:
     env:
       FLOW_SHA: ${{ inputs.flow_sha }}
       # Pin the entire reviewed Flow tree for both modes.
-      FLOW_TREE: 6c8d40939d6ad8dba1cda6f2eddfa33b9bd37577
-      PLUGIN_SHA: ${{ inputs.control && '0e25eaf160e568aadf3de187e25d9b78f2ccbab9' || 'e09efc7b2b99a5199f7d7390d9d8f469297cfeaf' }}
+      FLOW_TREE: 97ecfb69b8f952bbc81ee5fd710f593fd25c66f7
+      PLUGIN_SHA: ${{ inputs.control && '0d740252405d5b3c2f70ff669f07bc1163c3bd35' || 'e09efc7b2b99a5199f7d7390d9d8f469297cfeaf' }}
       MAIN_PIN: ${{ inputs.control && 'a2bf3a188a584643c9e5ef558afa33badbae3959' || 'cd32c411e0366decdf6bfd28e821072977a9b4e2' }}
       OLD_TAG: v0.35.0
       OLD_SHA: 4cc0dd4cb95e7cbe783e2532778520cfda95b914
@@ -95,7 +95,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: vllm-project/vllm-ascend
-          ref: ${{ env.PLUGIN_SHA }}
+          ref: ${{ inputs.control && 'refs/pull/26556/head' || env.PLUGIN_SHA }}
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
@@ -138,7 +138,7 @@ jobs:
           echo "vllm-upstream/" >> .git/info/exclude
           test "$(git rev-parse HEAD)" = "$PLUGIN_SHA"
           test "$(cat .github/vllm-main-verified.commit)" = "$MAIN_PIN"
-          test "$(cat .github/vllm-release-tag.commit)" = "$OLD_TAG"
+          test "$(cat .github/vllm-release-tag.commit)" = "${{ inputs.control && env.TARGET_TAG || env.OLD_TAG }}"
           test "$(git -C vllm-upstream rev-parse HEAD)" = "$MAIN_PIN"
           test "$(git -C vllm-upstream rev-parse "refs/tags/$OLD_TAG^{commit}")" = "$OLD_SHA"
           test "$(git -C vllm-upstream rev-parse "refs/tags/$TARGET_TAG^{commit}")" = "$TARGET_SHA"
@@ -207,8 +207,18 @@ jobs:
                   return False
               if not node:
                   return True
+              tree = ast.parse(Path(file).read_bytes())
+              name, _, param = node.partition("[")
+              if name == "test_extract_hidden_states" and param:
+                  # Here CASES uses literal pytest.param IDs. The function can
+                  # exist even after a parameter has been removed or renamed.
+                  ids = {kw.value.value for call in ast.walk(tree) if isinstance(call, ast.Call)
+                         and isinstance(call.func, ast.Attribute) and call.func.attr == "param"
+                         for kw in call.keywords if kw.arg == "id" and isinstance(kw.value, ast.Constant)}
+                  if param.removesuffix("]") not in ids:
+                      raise SystemExit(f"Unknown parameter in {selector}, available IDs: {sorted(ids)}")
               return any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                         and n.name == node.split("[")[0] for n in ast.walk(ast.parse(Path(file).read_bytes())))
+                         and n.name == name for n in ast.walk(tree))
 
           def resolve(items):
               result = []
@@ -243,7 +253,7 @@ jobs:
           (src.parent / "selectors.json").write_text(json.dumps({"main": sorted(selected), "release": sorted(smoke)}))
           path.write_bytes((json.dumps(policy, indent=2) + "\n").encode())
           digest = hashlib.sha256(path.read_bytes()).hexdigest()
-          if digest != "29d62a30cd8326e7cc12787576f6155b07dd4e6dc27797910c2ffb4f15a938bf":
+          if digest != "7ec2da8056b2d8f0bb235fa5fa92b746ff6b04544a5e5f57b376f3660046b6b4":
               raise SystemExit("Unexpected resolved validation policy")
           with open(os.environ["GITHUB_ENV"], "a") as output:
               print("MAIN2MAIN_TEST_CASES=" + " ".join(cases), file=output)
@@ -357,7 +367,7 @@ jobs:
           export PATH="$HOME/.opencode/bin:/opt/nodejs/bin:$PATH"
           cd "${MAIN2MAIN_WORKSPACE%/*}/flow"
           test "$(git diff --name-only HEAD)" = main2main_flow/test_policy.json
-          echo "29d62a30cd8326e7cc12787576f6155b07dd4e6dc27797910c2ffb4f15a938bf  main2main_flow/test_policy.json" | sha256sum -c -
+          echo "7ec2da8056b2d8f0bb235fa5fa92b746ff6b04544a5e5f57b376f3660046b6b4  main2main_flow/test_policy.json" | sha256sum -c -
           python3 -m pip install -e .
           cd ..
           python3 - <<'PY'
@@ -572,7 +582,7 @@ jobs:
           test "$(git show :.github/vllm-release-tag.commit)" = "$TARGET_TAG"
           echo "Patch applies and both pins match." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Prepare and verify the exact PR 26556 patch
+      - name: Prepare and verify the tested PR 26556 head
         id: control_ready
         if: ${{ inputs.control }}
         run: |

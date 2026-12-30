@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Replay the reviewed patch in temporary worktrees, without the AI or the publisher."""
+"""Test the exact #26556 PR CI head in a temporary worktree, without the AI or the publisher."""
 
 import json
 import os
@@ -11,15 +11,15 @@ from main2main_flow import flow
 from main2main_flow.scripts.utils.final_quality_gate import run_final_quality_gate
 from main2main_flow.scripts.utils.run_tests import detect_free_npu_chips, run_tests
 
-BASE = "0e25eaf160e568aadf3de187e25d9b78f2ccbab9"
-MERGED = "86f638ed289d480cac305f2a94b1fdbfbe74f3b5"
-TREE = "7bf9289827ec7bdda4927ab382e7f3ad3a1db77f"
+BASE = "9017cfb2355e240aba719be6dc9534a1cc9c1eaf"
+PR_HEAD = "0d740252405d5b3c2f70ff669f07bc1163c3bd35"
+TREE = "864e197ed919a7b91c49d73374789df324c8c7fc"
 MAIN = "a2bf3a188a584643c9e5ef558afa33badbae3959"
 TARGET = "770a0d5eab903ce8c34f7fd24334cb190dabae94"
 
 
-def git(repo, *args, data=None):
-    return subprocess.run(["git", *args], cwd=repo, input=data, stdout=subprocess.PIPE, check=True, timeout=300).stdout
+def git(repo, *args):
+    return subprocess.run(["git", *args], cwd=repo, stdout=subprocess.PIPE, check=True, timeout=300).stdout
 
 
 def require(condition, message):
@@ -29,34 +29,38 @@ def require(condition, message):
 
 def prepare(workspace, source):
     upstream = source / "vllm-upstream"
-    require(git(source, "rev-parse", MERGED + "^").decode().strip() == BASE, "Unexpected patch parent")
-    require(git(source, "rev-parse", MERGED + "^{tree}").decode().strip() == TREE, "Unexpected reference tree")
+    require(git(source, "rev-parse", "HEAD").decode().strip() == PR_HEAD, "Unexpected PR head")
+    require(git(source, "rev-parse", "HEAD^{tree}").decode().strip() == TREE, "Unexpected PR CI tree")
+    require(git(source, "merge-base", PR_HEAD, BASE).decode().strip() == BASE, "Wrong PR CI base")
+    require(flow.Main2MainFlow._pinned_main_available(upstream, MAIN), "Expected clean installed main")
     workspace.mkdir(parents=True, exist_ok=False)
-    for name, repo, sha in (("main", upstream, MAIN), ("new", upstream, TARGET), ("plugin", source, BASE)):
-        git(repo, "worktree", "add", "--detach", str(workspace / name), sha)
     plugin = workspace / "plugin"
-    flow.Main2MainFlow._copy_release_build(source, plugin, BASE)
-    patch = git(source, "diff", "--binary", "--full-index", BASE, MERGED)
-    git(plugin, "apply", "--index", "--whitespace=nowarn", "-", data=patch)
-    require(git(plugin, "write-tree").decode().strip() == TREE, "Applied tree differs from #26556")
-    print(f"[control] Applied #26556, {len(patch)} patch bytes, tree={TREE}", flush=True)
+    git(upstream, "worktree", "add", "--detach", str(workspace / "new"), TARGET)
+    git(source, "worktree", "add", "--detach", str(plugin), PR_HEAD)
+    flow.Main2MainFlow._copy_release_build(source, plugin, PR_HEAD)
+    # Only the disposable worktree uses the CI base as the diff reference.
+    # Leave its index and files exactly as built from the tested PR head.
+    git(plugin, "reset", "--soft", BASE)
+    print(f"[control] #26556 CI head={PR_HEAD} base={BASE} tree={TREE}", flush=True)
 
 
-def verify(workspace):
-    for name, sha in (("main", MAIN), ("new", TARGET), ("plugin", BASE)):
+def verify(workspace, upstream):
+    require(flow.Main2MainFlow._pinned_main_available(upstream, MAIN), "Installed main changed")
+    for name, sha in (("new", TARGET), ("plugin", BASE)):
         repo = workspace / name
         require(git(repo, "rev-parse", "HEAD").decode().strip() == sha, f"{name} checkout changed")
-        git(repo, "diff", "--quiet", MERGED if name == "plugin" else sha, "--")
+        git(repo, "diff", "--quiet", PR_HEAD if name == "plugin" else sha, "--")
+    require(git(workspace / "plugin", "write-tree").decode().strip() == TREE, "PR CI tree changed")
     pins = workspace / "plugin" / ".github"
     require((pins / "vllm-release-tag.commit").read_text().strip() == "v0.36.0", "Wrong target tag")
     require((pins / "vllm-main-verified.commit").read_text().strip() == MAIN, "Wrong main pin")
 
 
-def static(workspace):
+def static(workspace, upstream):
     gate = workspace / "quality_gate"
     passed, _ = run_final_quality_gate(
         ascend_path=workspace / "plugin",
-        vllm_path=workspace / "main",
+        vllm_path=upstream,
         log_dir=gate,
         release_tag="0.36.0",
         vllm_release_path=workspace / "new",
@@ -102,32 +106,21 @@ print(json.dumps([vllm.__file__, vllm_ascend.__file__, vllm.__version__, vllm_ve
     )
 
 
-def hardware(workspace, lane):
+def hardware(workspace, upstream, lane):
     release = lane == "release"
-    tree = workspace / ("new" if release else "main")
+    tree = workspace / "new" if release else upstream
     plugin = workspace / "plugin"
     cases = json.loads((workspace.parent / "selectors.json").read_text())[lane]
     require(len(set(cases)) == len(cases) == (8 if release else 48), f"Unexpected {lane} coverage")
     if release:
         os.environ["VLLM_VERSION"] = "0.36.0"
         os.environ["PYTHONPATH"] = str(tree) + os.pathsep + os.environ["PYTHONPATH"]
-    try:
-        check_runtime(plugin, tree, release)
-    except subprocess.CalledProcessError:
-        # Compare the installed main checkout to the same SHA in the clean worktree.
-        # Do not substitute this probe for a failed lane or fabricate a version.
-        if not release:
-            built = Path(os.environ["GITHUB_WORKSPACE"]).resolve() / "vllm-upstream"
-            require(git(built, "rev-parse", "HEAD").decode().strip() == MAIN, "Installed main moved")
-            os.environ["PYTHONPATH"] = os.pathsep.join([str(plugin), str(built)])
-            print("[control] isolated main import failed, probing installed checkout for diagnosis only")
-            check_runtime(plugin, built, False)
-        raise
+    check_runtime(plugin, tree, release)
     free, total = detect_free_npu_chips()
     require(free and total, "No free NPU")
     os.environ.setdefault("ASCEND_RT_VISIBLE_DEVICES", ",".join(map(str, free)))
     result = run_tests(
-        vllm_path=str(workspace / "main"),
+        vllm_path=str(upstream),
         vllm_commit=MAIN,
         ascend_path=str(plugin),
         ascend_commit=BASE,
@@ -151,30 +144,31 @@ def main(stage):
     workspace = Path(os.environ["MAIN2MAIN_WORKSPACE"]).resolve()
     source = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
     require(
-        os.environ["PLUGIN_SHA"] == BASE and os.environ["MAIN_PIN"] == MAIN and os.environ["TARGET_SHA"] == TARGET,
+        os.environ["PLUGIN_SHA"] == PR_HEAD and os.environ["MAIN_PIN"] == MAIN and os.environ["TARGET_SHA"] == TARGET,
         "Control pins do not match",
     )
     require(
         os.environ["PUSH_TO_GITHUB"] == "false" and os.environ["MAIN2MAIN_PR_WATCH"] == "0",
         "Control requires publishing and monitoring disabled",
     )
+    upstream = source / "vllm-upstream"
     if stage == "prepare":
         prepare(workspace, source)
-    verify(workspace)
+    verify(workspace, upstream)
     os.environ.pop("VLLM_VERSION", None)
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     os.environ["PYTHONPATH"] = os.pathsep.join(
-        [str(workspace / "plugin"), str(workspace / "main"), os.getenv("PYTHONPATH", "")]
+        [str(workspace / "plugin"), str(upstream), os.getenv("PYTHONPATH", "")]
     ).rstrip(os.pathsep)
     try:
         if stage == "static":
-            static(workspace)
+            static(workspace, upstream)
         elif stage in ("main", "release"):
-            hardware(workspace, stage)
+            hardware(workspace, upstream, stage)
         else:
             require(stage == "prepare", "Unknown control stage")
     finally:
-        verify(workspace)
+        verify(workspace, upstream)
     print(f"[control] {stage} passed, source verified")
 
 
