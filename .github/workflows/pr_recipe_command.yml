@@ -61,6 +61,7 @@ jobs:
           ACTOR: ${{ github.event.client_payload.github.payload.comment.user.login }}
           PAYLOAD_REPO: ${{ github.event.client_payload.github.payload.repository.full_name }}
           ARGS: ${{ github.event.client_payload.slash_command.args.all }}
+          RECIPES_PREVIEW_SOURCE: ${{ vars.RECIPES_PREVIEW_SOURCE || 'vllm-ascend' }}
         run: |
           python3 .github/workflows/scripts/recipe_smoke.py handle \
             --pr "$PR_NUMBER" --comment "$COMMENT_ID" --actor "$ACTOR" \

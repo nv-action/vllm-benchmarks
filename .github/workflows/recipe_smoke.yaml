@@ -96,6 +96,14 @@ jobs:
           python3 .github/workflows/scripts/recipe_smoke.py probe \
             --spec-file /tmp/recipe-smoke/spec.json \
             --log-file /tmp/recipe-smoke/vllm-serve.log
+      - name: Upload Recipe smoke logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: recipe-smoke-logs-${{ inputs.request_id }}
+          path: /tmp/recipe-smoke/
+          retention-days: 7
+          if-no-files-found: warn
 
   report:
     needs: [prepare, smoke]
@@ -123,13 +131,11 @@ jobs:
                 (needs.prepare.result == 'success' && needs.smoke.result == 'success' && 'success' || 'failure') }}
           PREPARE_ERROR: ${{ needs.prepare.outputs.error }}
         run: |
-          ERROR="${PREPARE_ERROR}"
-          if [ -z "$ERROR" ] && [ "$RESULT" = "failure" ]; then
-            ERROR="Recipe-Smoke smoke probe failed; see workflow logs"
-          fi
+          # A failed prepare job does not export needs.prepare.outputs.error, so
+          # recipe_smoke.py report also reads the error recorded in the state comment.
           python3 .github/workflows/scripts/recipe_smoke.py report \
             --pr-number "$PR_NUMBER" --request-id "$REQUEST_ID" --comment-id "$COMMENT_ID" \
-            --result "$RESULT" --run-url "$RUN_URL" --error "$ERROR"
+            --result "$RESULT" --run-url "$RUN_URL" --error "$PREPARE_ERROR"
       - name: Fail unless prepare and smoke succeeded
         if: ${{ needs.prepare.result != 'success' || needs.smoke.result != 'success' }}
         run: |

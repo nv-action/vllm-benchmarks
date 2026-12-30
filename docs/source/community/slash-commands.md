@@ -172,7 +172,7 @@ This triggers `workflow_dispatch` on the `schedule_nightly_test_*.yaml` workflow
 ### /ci recipe
 
 The Recipe Feature Owner decides whether to request this check. It never runs automatically or blocks an untriggered PR.
-The PR author or a user with triage or higher permission can post a new comment. The handler verifies the live comment, arguments, author and PR.
+The PR author or a user with triage or higher permission can post a new comment. The handler verifies the live comment, arguments, author and PR, and rejects invalid arguments or a `--preview-url` outside the allowed preview origin before registering state, changing labels or dispatching `Recipe-Smoke`.
 
 | Comment | Preview selection |
 |---|---|
@@ -188,6 +188,7 @@ The preview selects supported Ascend hardware and a variant. Adjusted selections
 The trusted Nightly image starts one single-node service and sends one `curl` chat request with `你好`. Only HTTP 200 with non-empty text passes.
 
 Registration sets `recipe-failure` and requests a fresh `ci-gate` verdict. Dispatch, preparation or probe failure, cancellation and timeout leave the gate blocked.
+Preparation errors are echoed on the bot state comment. Failed smoke runs upload `/tmp/recipe-smoke` (serve and probe logs) as a `recipe-smoke-logs-*` artifact kept for 7 days, and the job log shows the first `Traceback`/`ERROR` excerpt in addition to the log tail.
 After fixing the issue or pushing a new commit, re-comment for each failed Recipe, hardware and variant combination.
 Only a matching current request and head with no outstanding failures clears this label. Nightly maintains `nightly-failure` independently.
 Check the bot comment for the tested commit and wait for `ci-gate` to update.

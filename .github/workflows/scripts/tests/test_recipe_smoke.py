@@ -293,6 +293,19 @@ def test_recipe_runner_labels_are_actionlint_allowlisted() -> None:
     assert labels <= allowed
 
 
+def test_log_error_excerpt_prefers_first_traceback_or_error_over_tail() -> None:
+    traceback_text = (
+        "start\nTraceback (most recent call last):\n  File 'engine.py', line 1\n"
+        "RuntimeError: root cause\n" + "pad\n" * 3000 + "END"
+    )
+    excerpt = rs.log_error_excerpt(traceback_text)
+    assert excerpt.startswith("Traceback (most recent call last):")
+    assert "RuntimeError: root cause" in excerpt and "END" not in excerpt
+    error_text = "noise\nERROR something broke early\n" + "pad\n" * 3000 + "END"
+    assert rs.log_error_excerpt(error_text).startswith("ERROR something broke early")
+    assert rs.log_error_excerpt("x" * 5000) == "x" * 4000
+
+
 def test_preview_fetch_rejects_redirects_url_changes_and_http_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     base = "https://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app"
     assert rs._source_commit(_metadata(), "vllm-ascend") is None
@@ -458,8 +471,10 @@ def test_wait_cannot_overwrite_newer_request_or_head(gh, monkeypatch, moved):
 
     monkeypatch.setattr(rs, "_wait_preview", wait)
     assert rs.main(["resolve"]) == 1
-    assert gh.meta()["request"]["state"] == "queued"
+    assert gh.meta()["request"]["state"] == {"mirror": "failure", "head": "stale", "request": "queued"}[moved]
     assert gh.meta()["request"]["comment_id"] == (8 if moved == "request" else 7)
+    if moved == "mirror":
+        assert "Preview PR head changed" in gh.meta()["request"]["error"]
 
 
 def test_preview_wait_times_out_and_fails_closed(
@@ -473,7 +488,99 @@ def test_preview_wait_times_out_and_fails_closed(
     assert "not ready within" in output.read_text(encoding="utf-8")
 
 
+def test_resolve_failure_is_recorded_and_reported_when_outputs_are_missing(
+    gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _register(gh)
+    gh.remote_files[0]["sha"] = "other"
+    _env(monkeypatch, "--preview-repo vllm-project/vllm-ascend --recipe-pr 99")
+    _cross_repo_fetch(monkeypatch, [gh.remote_head])
+    output = tmp_path / "prepare-error.txt"
+    assert rs.main(["resolve", "--github-output", str(output)]) == 1
+    real_error = "Recipe changes in o/r#42 do not match mirror vllm-project/vllm-ascend#99"
+    assert real_error in output.read_text(encoding="utf-8")
+    assert gh.meta()["request"]["state"] == "failure"
+    assert gh.meta()["scopes"]["_preflight"]["status"] == "failure"
+    assert real_error in gh.meta()["request"]["error"]
+    assert real_error in gh.comments[0]["body"]
+
+    # A failed prepare job exports no outputs, so report receives an empty error.
+    base = ["report", "--pr-number", "42", "--request-id", "comment-7", "--comment-id", "7"]
+    assert rs.main([*base, "--result", "failure", "--error", ""]) == 0
+    assert real_error in gh.meta()["request"]["error"]
+    assert real_error in gh.comments[0]["body"]
+    assert "smoke probe failed" not in gh.comments[0]["body"]
+
+
+def test_report_falls_back_to_smoke_or_prepare_error(gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = ["report", "--pr-number", "42", "--request-id", "comment-7", "--comment-id", "7"]
+    _register(gh)
+    _env(monkeypatch)
+    assert rs.main([*base, "--result", "failure", "--error", ""]) == 0
+    assert "prepare failed before resolving" in gh.meta()["request"]["error"]
+    _register(gh)
+    monkeypatch.setattr(rs, "_fetch_json", lambda url: _metadata() if url.endswith(f"/{HF_ID}.json") else _render())
+    assert rs.main(["resolve"]) == 0
+    assert rs.main([*base, "--result", "failure", "--error", ""]) == 0
+    assert "smoke probe failed" in gh.meta()["request"]["error"]
+    assert "smoke probe failed" in gh.comments[0]["body"]
+
+
 HANDLE = ["handle", "--pr", "42", "--comment", "7", "--actor", "author", "--payload-repo", "o/r", "--args", ""]
+
+
+def _handle_args(args: str) -> list[str]:
+    return ["handle", "--pr", "42", "--comment", "7", "--actor", "author", "--payload-repo", "o/r", "--args", args]
+
+
+@pytest.mark.parametrize(
+    ("args", "needle"),
+    [
+        ("--preview-url https://recipes.vllm.ai/Qwen/Qwen3.8-27B", "recipes.vllm.ai is rejected"),
+        ("--preview-url http://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app", "https origin"),
+        (
+            "--preview-url https://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app/Qwen/Qwen3.8-27B",
+            "https origin",
+        ),
+        (
+            "--preview-url https://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app?x=1",
+            "https origin",
+        ),
+        (
+            "--preview-url https://u:p@vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app",
+            "https origin",
+        ),
+        (
+            "--preview-url https://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app:8443",
+            "https origin",
+        ),
+        ("--preview-url https://vllm-recipes-git-preview-other-pr-42-inferact-inc.vercel.app", "Recipes preview"),
+        (
+            "--preview-url https://vllm-recipes-git-preview-vllm-ascend-pr-99-inferact-inc.vercel.app --recipe-pr 42",
+            "different preview PRs",
+        ),
+        ("--preview-repo vllm-project/vllm-ascend", "requires --recipe-pr"),
+        ("--unknown x", "Unknown"),
+        ("--recipe ../bad", "Invalid Recipe id"),
+    ],
+)
+def test_handle_rejects_invalid_args_without_side_effects(gh: FakeGitHub, args: str, needle: str) -> None:
+    gh.comment["body"] = f"/ci recipe {args}"
+    assert rs.main(_handle_args(args)) == 1
+    assert len(gh.issue_comments) == 1 and "rejected" in gh.issue_comments[0] and needle in gh.issue_comments[0]
+    assert gh.reactions == ["confused"]
+    assert gh.meta() is None
+    assert not gh.labels and not gh.creations and not gh.nudged
+    assert not hasattr(gh, "inputs")
+
+
+def test_handle_accepts_allowlisted_preview_url(gh: FakeGitHub) -> None:
+    args = "--preview-url https://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app"
+    gh.comment["body"] = f"/ci recipe {args}"
+    assert rs.main(_handle_args(args)) == 0
+    assert gh.meta()["request"]["state"] == "queued"
+    assert gh.inputs["command_args"] == args
+    assert gh.reactions == ["rocket"] and "recipe-failure" in gh.labels
 
 
 def test_handle_validates_authorizes_registers_and_dispatches(gh, monkeypatch):
@@ -622,3 +729,25 @@ def test_run_probe_fails_when_server_exits_before_ready(monkeypatch: pytest.Monk
     )
     spec, _, _ = _spec()
     assert rs.run_probe(spec, tmp_path / "server.log", startup_timeout=5, poll_interval=0.05) == 1
+
+
+def test_probe_failure_prints_early_traceback_excerpt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = tmp_path / "failing_server.py"
+    script.write_text(
+        "import sys\n"
+        "print('Traceback (most recent call last):', flush=True)\n"
+        "print('  File \"engine.py\", line 1, in <module>', flush=True)\n"
+        "print('RuntimeError: early root cause', flush=True)\n"
+        "print('pad\\n' * 2000, flush=True)\n"
+        "sys.exit(3)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(rs, "_probe_server_argv", lambda spec, port: ([sys.executable, str(script)], os.environ.copy()))
+    spec, _, _ = _spec()
+    log_path = tmp_path / "smoke" / "vllm-serve.log"
+    assert rs.run_probe(spec, log_path, startup_timeout=10, poll_interval=0.05) == 1
+    assert "RuntimeError: early root cause" in capsys.readouterr().err
+    summary = log_path.with_name("probe-error.log").read_text(encoding="utf-8")
+    assert "early root cause" in summary and "Traceback (most recent call last):" in summary

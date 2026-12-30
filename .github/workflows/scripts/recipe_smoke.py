@@ -36,6 +36,8 @@ IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 PLACEHOLDER_RE = re.compile(r"\$(\w+)|\$\{(\w+)\}")
+TRACEBACK_RE = re.compile(r"Traceback \(most recent call last\):")
+ERROR_LOG_RE = re.compile(r"(?m)^.*\b(?:ERROR|CRITICAL|FATAL)\b.*$")
 OPTION_KEYS = {
     "--recipe": "recipe",
     "--preview-repo": "preview_repo",
@@ -57,6 +59,7 @@ MAX_TOKENS = 16
 CURL_TIMEOUT = 120
 STARTUP_TIMEOUT = 1800
 MAX_JSON_BYTES = 2_000_000
+ERROR_EXCERPT_CHARS = 4000
 
 
 class RecipeSmokeError(Exception):
@@ -135,6 +138,12 @@ def _check_preview_url(url: str, source: str) -> tuple[str, int]:
         port = parsed.port
     except ValueError as error:
         raise RecipeSmokeError(f"--preview-url is malformed ({error}).") from None
+    host = (parsed.hostname or "").lower()
+    match = PREVIEW_HOST_RE.fullmatch(host)
+    if match is None or match.group(1) != source:
+        raise RecipeSmokeError(
+            f"--preview-url must be a Recipes preview for source {source!r}; recipes.vllm.ai is rejected."
+        )
     if (
         parsed.scheme != "https"
         or parsed.path not in ("", "/")
@@ -145,12 +154,6 @@ def _check_preview_url(url: str, source: str) -> tuple[str, int]:
         or port is not None
     ):
         raise RecipeSmokeError("--preview-url must be an https origin without path/query/userinfo/port.")
-    host = (parsed.hostname or "").lower()
-    match = PREVIEW_HOST_RE.fullmatch(host)
-    if match is None or match.group(1) != source:
-        raise RecipeSmokeError(
-            f"--preview-url must be a Recipes preview for source {source!r}; recipes.vllm.ai is rejected."
-        )
     return f"https://{host}", int(match.group(2))
 
 
@@ -190,6 +193,22 @@ def _parse_args(raw: str) -> dict[str, Any]:
             raise RecipeSmokeError("--recipe-pr must be a positive integer.")
     if parsed["preview_repo"] and not REPO_RE.fullmatch(str(parsed["preview_repo"])):
         raise RecipeSmokeError(f"Invalid --preview-repo value {parsed['preview_repo']!r}; expected '<owner>/<repo>'.")
+    return parsed
+
+
+def _validate_request_args(raw: str, source: str, repo: str) -> dict[str, Any]:
+    """Reject invalid /ci recipe arguments before any PR state changes."""
+    parsed = _parse_args(raw)
+    if parsed["preview_url"]:
+        _, preview_pr = _check_preview_url(str(parsed["preview_url"]), source)
+        if parsed["recipe_pr"] is not None and preview_pr != parsed["recipe_pr"]:
+            raise RecipeSmokeError("--preview-url and --recipe-pr point at different preview PRs.")
+    else:
+        preview_repo = str(parsed["preview_repo"] or _env("RECIPES_PREVIEW_REPO") or repo)
+        if not REPO_RE.fullmatch(preview_repo):
+            raise RecipeSmokeError(f"Invalid preview repo: {preview_repo!r}.")
+        if preview_repo != repo and parsed["recipe_pr"] is None:
+            raise RecipeSmokeError("--preview-repo requires --recipe-pr <upstream PR>.")
     return parsed
 
 
@@ -527,8 +546,6 @@ def cmd_handle(flags: dict[str, str]) -> int:
         ) != args:
             raise RecipeSmokeError("Live /ci recipe command does not match the dispatch payload.")
         pull = _fetch_pull(repo, pr_number, token)
-        if len(args) > 512:
-            raise RecipeSmokeError("/ci recipe arguments are too long (max 512 characters).")
         if (user.get("login") or "").lower() != ((pull.get("user") or {}).get("login") or "").lower():
             permission = _gh("GET", f"/repos/{repo}/collaborators/{user['login']}/permission", token)[1] or {}
             role, legacy = (
@@ -537,6 +554,9 @@ def cmd_handle(flags: dict[str, str]) -> int:
             )
             if role not in ("triage", "write", "maintain", "admin") and legacy not in ("write", "admin"):
                 raise RecipeSmokeError("Only the PR author or users with triage+ permission can trigger `/ci recipe`.")
+        # Validate arguments and the preview URL before writing state, labels
+        # or dispatching Recipe-Smoke, so an invalid request has no side effects.
+        _validate_request_args(args, _source(), repo)
     except RecipeSmokeError as error:
         with contextlib.suppress(RecipeSmokeError):
             _comment(repo, pr_number, comment_id, token, f"`/ci recipe` rejected: {error}", "confused")
@@ -592,15 +612,14 @@ def cmd_resolve(flags: dict[str, str]) -> int:
     request_id = os.environ["REQUEST_ID"]
     if request_id != f"comment-{comment_id}":
         raise RecipeSmokeError(f"Invalid request id: {request_id!r}")
-    source, parsed = _source(), _parse_args(os.environ.get("COMMAND_ARGS", ""))
+    source = _source()
+    parsed = _validate_request_args(os.environ.get("COMMAND_ARGS", ""), source, repo)
     _registered_request(repo, token, pr_number, head_sha, request_id, comment_id)
     preview_repo = str(parsed["preview_repo"] or _env("RECIPES_PREVIEW_REPO") or repo)
     if not REPO_RE.fullmatch(preview_repo):
         raise RecipeSmokeError(f"Invalid preview repo: {preview_repo!r}.")
     if parsed["preview_url"]:
         preview_url, preview_pr = _check_preview_url(str(parsed["preview_url"]), source)
-        if parsed["recipe_pr"] is not None and preview_pr != parsed["recipe_pr"]:
-            raise RecipeSmokeError("--preview-url and --recipe-pr point at different preview PRs.")
     else:
         preview_pr = parsed["recipe_pr"] or pr_number
         if preview_repo != repo and parsed["recipe_pr"] is None:
@@ -648,12 +667,6 @@ def cmd_resolve(flags: dict[str, str]) -> int:
     spec, runner, chip = build_probe_spec(
         {"repo": repo, "pr_number": pr_number, "preview_source": source, **identity}, render
     )
-    meta["request"] = {**identity, "state": "prepared"}
-    visible = (
-        f"### /ci recipe smoke: ⏳ prepared\n- Request `{request_id}` · head `{head_sha}` · "
-        f"Recipe `{hf_id}` (`{hardware}` / `{variant}`), preview {preview_repo}#{preview_pr} commit `{preview_commit}`"
-    )
-    _write_state(repo, pr_number, token, meta, visible, state_id)
     outputs = {
         "spec_b64": base64.b64encode(
             json.dumps(spec, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -667,8 +680,23 @@ def cmd_resolve(flags: dict[str, str]) -> int:
         with open(flags["github-output"], "a", encoding="utf-8") as handle:
             for key, value in outputs.items():
                 handle.write(f"{key}={value}\n")
+    meta["request"] = {**identity, "state": "prepared"}
+    visible = (
+        f"### /ci recipe smoke: ⏳ prepared\n- Request `{request_id}` · head `{head_sha}` · "
+        f"Recipe `{hf_id}` (`{hardware}` / `{variant}`), preview {preview_repo}#{preview_pr} commit `{preview_commit}`"
+    )
+    _write_state(repo, pr_number, token, meta, visible, state_id)
     print(f"Resolved {hf_id} ({hardware}/{variant}) preview PR #{preview_pr} commit={preview_commit[:12]} -> {runner}.")
     return 0
+
+
+def _fallback_failure_error(request: dict[str, Any]) -> str:
+    previous = str(request.get("error") or "").strip()
+    if previous:
+        return previous
+    if request.get("state") == "queued":
+        return "Recipe-Smoke prepare failed before resolving the preview; see workflow logs"
+    return "Recipe-Smoke smoke probe failed; see workflow logs"
 
 
 def record_result(
@@ -685,6 +713,7 @@ def record_result(
     if result == "cancelled":
         print("Recipe-Smoke run was cancelled/superseded; leaving state unchanged.")
         return 0
+    error = (error or "").strip()
     state_id, meta = labels.fetch_recipe_state(repo, token, pr_number)
     request = (meta or {}).get("request") or {}
     if not meta or request.get("request_id") != request_id or request.get("comment_id") != comment_id:
@@ -700,6 +729,8 @@ def record_result(
         )
         _write_state(repo, pr_number, token, meta, visible, state_id)
         return 0
+    if result != "success" and not error:
+        error = _fallback_failure_error(request)
     # Identity comes only from the registered prepare step, never from report flags.
     fields = {
         key: request.get(key)
@@ -736,6 +767,26 @@ def record_result(
     _write_state(repo, pr_number, token, meta, visible, state_id)
     print(f"Recorded /ci recipe result {result} for request {request_id} scope={scope}.")
     return 0
+
+
+def _record_prepare_failure(error: str) -> None:
+    """Write a resolve failure to the PR state comment.
+
+    A failed GitHub Actions job does not export its outputs, so the always()
+    report job cannot rely on needs.prepare.outputs.error. Recording the real
+    error in the shared state comment here keeps it visible on the PR.
+    """
+    try:
+        repo, token = _repo(), _env("GH_TOKEN")
+        pr_number = int(os.environ["PR_NUMBER"])
+        comment_id = int(os.environ["COMMENT_ID"])
+        request_id = os.environ["REQUEST_ID"]
+    except (KeyError, ValueError, RecipeSmokeError):
+        return
+    with contextlib.suppress(
+        RecipeSmokeError, RuntimeError, ValueError, KeyError, TypeError, http.client.HTTPException, OSError
+    ):
+        record_result(repo, token, pr_number, request_id, comment_id, "failure", error=error)
 
 
 def cmd_report(flags: dict[str, str]) -> int:
@@ -835,6 +886,17 @@ def _stop(proc: subprocess.Popen) -> None:
             proc.wait(timeout=10)
 
 
+def log_error_excerpt(text: str, limit: int = ERROR_EXCERPT_CHARS) -> str:
+    """First traceback or ERROR excerpt, falling back to the log tail."""
+    positions = [
+        match.start() for pattern in (TRACEBACK_RE, ERROR_LOG_RE) if (match := pattern.search(text)) is not None
+    ]
+    if positions:
+        start = min(positions)
+        return text[start : start + limit].strip()
+    return text[-limit:].strip()
+
+
 def run_probe(
     spec: dict[str, Any],
     log_path: Path,
@@ -894,8 +956,20 @@ def run_probe(
             return 0
         except (RecipeSmokeError, subprocess.TimeoutExpired, OSError, KeyError, ValueError) as error:
             print(f"::error::{error}", file=sys.stderr, flush=True)
+            log_text = ""
             with contextlib.suppress(OSError):
-                print(log_path.read_text(encoding="utf-8", errors="replace")[-4000:], file=sys.stderr, flush=True)
+                log_text = log_path.read_text(encoding="utf-8", errors="replace")
+            excerpt = log_error_excerpt(log_text) if log_text else ""
+            tail = log_text[-ERROR_EXCERPT_CHARS:].strip() if log_text else ""
+            if excerpt:
+                print(f"--- error excerpt from {log_path} ---\n{excerpt}", file=sys.stderr, flush=True)
+            if tail and tail != excerpt:
+                print(f"--- last {len(tail)} chars of {log_path} ---\n{tail}", file=sys.stderr, flush=True)
+            with contextlib.suppress(OSError):
+                summary = [f"error: {error}"]
+                if excerpt:
+                    summary.append(f"error excerpt from {log_path}:\n{excerpt}")
+                log_path.with_name("probe-error.log").write_text("\n\n".join(summary) + "\n", encoding="utf-8")
             return 1
         finally:
             if proc is not None:
@@ -933,6 +1007,8 @@ def main(argv: list[str] | None = None) -> int:
             if token == "--github-output":
                 with open(argv[index + 1], "a", encoding="utf-8") as handle:
                     handle.write(f"error={str(error).replace(chr(10), ' ')[:500]}\n")
+        if argv and argv[0] == "resolve":
+            _record_prepare_failure(str(error))
         return 1
 
 
