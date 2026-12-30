@@ -747,7 +747,7 @@ class TestVllmMainLine:
         monkeypatch.setattr(cgs, "get_commit_statuses", Mock(return_value=(suites, True)))
         monkeypatch.setattr(cgs, "find_suite_runs", Mock(return_value=[]))
         monkeypatch.setattr(cgs, "read_pr_path_facts", Mock(return_value=source_facts()))
-        monkeypatch.setattr(cgs, "read_nightly_label", Mock(return_value=(False, False)))
+        monkeypatch.setattr(cgs, "read_failure_labels", Mock(return_value=(False, False, False)))
         monkeypatch.setattr(cgs, "verify_waiver", Mock(return_value=(waived, "")))
         monkeypatch.setattr(cgs, "run_codeowners_checks", Mock(return_value=(True, [], [])))
         monkeypatch.setattr(cgs, "read_codeowner_notices", Mock(return_value=([], [])))
