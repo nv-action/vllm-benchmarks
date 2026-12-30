@@ -77,7 +77,7 @@ class Progress:
 def pytest_configure(config):
     if "PYTEST_CURRENT_TEST" in os.environ:
         return
-    lane = "release" if os.environ.get("VLLM_VERSION") else "main"
+    lane = os.environ.get("MAIN2MAIN_UT_LANE") or ("release" if os.environ.get("VLLM_VERSION") else "main")
     kind = "ut" if os.environ.get("MAIN2MAIN_UT_LANE_REPORT") else "pytest"
     path = Path(__file__).resolve().parent.parent / "progress" / f"{kind}-{lane}-{os.getpid()}-{time.time_ns()}.log"
     try:

@@ -156,7 +156,76 @@ def run(root, fake, mode, lane):
     return (code, data)
 
 
+def full():
+    """Exercise the actual Tag gate, with no smoke, AI or baseline publication."""
+    import hashlib
+
+    root = Path.cwd()
+    work = Path(os.environ["MAIN2MAIN_WORKSPACE"])
+    out = root / "probe-results"
+    out.mkdir(exist_ok=True)
+    plugin = root / "plugin"
+    targets = ut_check._collect_cpu_ut_files(plugin)
+    # Both CPU jobs in upstream run 52098613535 selected this exact file set.
+    digest = hashlib.sha256("\n".join(sorted(targets)).encode()).hexdigest()
+    if len(targets) != 931 or digest != "a928e8d84693bf1f591178101e1a4f0632910162eb26b83ffc0cc5c47f3ebb2f":
+        raise RuntimeError(f"Unexpected CPU selection {len(targets)} {digest}")
+    result = ut_check.check_ut(
+        repo=plugin,
+        vllm_path=root / "upstream",
+        vllm_release_path=root / "target",
+        release_tag="0.36.0",
+        verified_commit="770a0d5eab903ce8c34f7fd24334cb190dabae94",
+        log_path=work / "ut_gate.log",
+        release_upgrade=True,
+    )
+    (work / "quality_gate.json").write_text(json.dumps(result), encoding="utf8")
+    lanes = result.get("lanes", [])
+    fields = (
+        "lane",
+        "version",
+        "override",
+        "vllm_file",
+        "plugin_file",
+        "workers",
+        "targets",
+        "collected",
+        "passed",
+        "skipped",
+        "failed",
+        "error",
+        "exit",
+        "elapsed_s",
+    )
+    summary = [{key: lane.get(key) for key in fields} for lane in lanes]
+    for row in summary:
+        print(f"[control] {json.dumps(row)}", flush=True)
+    (out / "full.txt").write_text(json.dumps(summary, indent=2), encoding="utf8")
+    if (
+        result.get("reduced")
+        or result.get("lanes_parallel") is not False
+        or result.get("harness_error")
+        or result.get("violations")
+        or [lane["lane"] for lane in lanes] != ["main", "release"]
+    ):
+        raise RuntimeError("Incomplete or failed full dual-version CPU run")
+    for lane in lanes:
+        if (
+            lane.get("problem")
+            or lane["exit"]
+            or lane["failed"]
+            or lane["error"]
+            or lane["not_run"]
+            or lane["workers"] != 8
+            or lane["targets"] != len(targets)
+            or not lane["passed"]
+        ):
+            raise RuntimeError(f"Failed CPU lane {lane['lane']}")
+
+
 def main():
+    if "--full" in sys.argv:
+        return full()
     root = Path.cwd()
     (root / "probe-results").mkdir()
     fake = ut_check._make_fake_npu_smi()

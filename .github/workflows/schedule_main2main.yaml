@@ -15,11 +15,16 @@
 #
 
 name: Main2Main
-run-name: ${{ inputs.ut_probe && 'PR 26556 CPU diagnosis' || inputs.control && 'PR 26556 control' || 'Tag validation' }} v0.35.0 to v0.36.0 (no publication)
+run-name: ${{ inputs.ut_full && 'PR 26556 full CPU UT' || inputs.ut_probe && 'PR 26556 CPU diagnosis' || inputs.control && 'PR 26556 control' || 'Tag validation' }} v0.35.0 to v0.36.0 (no publication)
 
 on:
   workflow_dispatch:
     inputs:
+      ut_full:
+        description: 'Run both complete CPU UT batches via the Tag flow. No AI, NPU or publication.'
+        required: false
+        default: false
+        type: boolean
       ut_probe:
         description: 'Only diagnose PR 26556 CPU test isolation. No AI, NPU or publication.'
         required: false
@@ -44,9 +49,9 @@ concurrency:
 
 jobs:
   probe-ut:
-    if: inputs.ut_probe && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
+    if: (inputs.ut_full || inputs.ut_probe) && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
     runs-on: linux-amd64-cpu-8-hk
-    timeout-minutes: 45
+    timeout-minutes: 85
     permissions:
       contents: read
     container:
@@ -70,7 +75,7 @@ jobs:
           FLOW_SHA: ${{ inputs.flow_sha }}
         run: |
           set -euo pipefail
-          test "$FLOW_SHA" = 7ae42baf4eb064cf5e42adb2516794567e5f16dc
+          test "$FLOW_SHA" = 8b18f17d3ff483b0a9b1dab863ececd6fe15e790
           apt-get update -y
           apt-get install -y python3-pip git wget net-tools gcc g++ cmake libnuma-dev curl gnupg2 zstd
           pip install uv
@@ -101,7 +106,7 @@ jobs:
         with:
           repository: zonggao7-art/main2main_flow
           persist-credentials: false
-          ref: 7ae42baf4eb064cf5e42adb2516794567e5f16dc
+          ref: 8b18f17d3ff483b0a9b1dab863ececd6fe15e790
           path: flow
       - name: Check pins and install CPU wheels
         run: |
@@ -115,14 +120,35 @@ jobs:
           test "$(git -C upstream rev-parse HEAD)" = "$(cat plugin/.github/vllm-main-verified.commit)"
           test "$(git -C target rev-parse HEAD)" = 770a0d5eab903ce8c34f7fd24334cb190dabae94
           test "$(cat plugin/.github/vllm-release-tag.commit)" = v0.36.0
-          test "$(git -C flow rev-parse HEAD)" = 7ae42baf4eb064cf5e42adb2516794567e5f16dc
+          test "$(git -C flow rev-parse HEAD)" = 8b18f17d3ff483b0a9b1dab863ececd6fe15e790
           (cd upstream && VLLM_TARGET_DEVICE=empty uv pip install .)
           pip uninstall -y triton
           cd plugin
           uv pip install -r requirements-dev.txt
           uv pip install --no-deps flash-linear-attention-npu-a3==26.11.0.dev20261210
           SOC_VERSION=ascend910b1 COMPILE_CUSTOM_KERNELS=0 uv pip install -e .
+      - name: Run full dual-version CPU UT through main2main
+        if: inputs.ut_full
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/tag-ut"
+          mkdir -p "$base"/{progress,observer,workspace}
+          cp .github/workflows/scripts/tag_{ut_probe,diagnostics,test_progress}.py "$base/observer/"
+          export PYTHONPATH="$PWD/flow:$base/observer"
+          export PYTEST_PLUGINS=tag_test_progress
+          export MAIN2MAIN_WORKSPACE="$base/workspace"
+          export MAIN2MAIN_UT_VENV="$base/venv"
+          python3 -u "$base/observer/tag_ut_probe.py" --full
+      - name: Retain sanitized diagnostics even on failed or interrupted tests
+        if: always() && inputs.ut_full
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/tag-ut"
+          if [[ -f "$base/observer/tag_diagnostics.py" ]]; then
+            python3 "$base/observer/tag_diagnostics.py" "$base" probe-results
+          fi
       - name: Confirm dual-version CPU isolation in the original collection order
+        if: inputs.ut_full != true
         run: |
           set -euo pipefail
           # Exposing all workflow scripts would shadow pytest-cov's coverage package.
@@ -145,7 +171,7 @@ jobs:
           retention-days: 7
 
   validate-tag:
-    if: inputs.ut_probe != true && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
+    if: inputs.ut_full != true && inputs.ut_probe != true && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
     runs-on: linux-aarch64-a3-800i-16
     timeout-minutes: 2880
     container:
@@ -171,7 +197,7 @@ jobs:
     env:
       FLOW_SHA: ${{ inputs.flow_sha }}
       # Pin the entire reviewed Flow tree for both modes.
-      FLOW_TREE: 97ecfb69b8f952bbc81ee5fd710f593fd25c66f7
+      FLOW_TREE: e8f3532ef0e1afd662ddf6ec0ba7fa79893f0b50
       PLUGIN_SHA: ${{ inputs.control && '0d740252405d5b3c2f70ff669f07bc1163c3bd35' || 'e09efc7b2b99a5199f7d7390d9d8f469297cfeaf' }}
       MAIN_PIN: ${{ inputs.control && 'a2bf3a188a584643c9e5ef558afa33badbae3959' || 'cd32c411e0366decdf6bfd28e821072977a9b4e2' }}
       OLD_TAG: v0.35.0
