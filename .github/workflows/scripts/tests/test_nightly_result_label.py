@@ -183,10 +183,16 @@ def test_ensure_label_recipe_failure_is_idempotent(monkeypatch) -> None:
 
     def github(path, token, method="GET", payload=None):
         calls.append((method, path, payload))
-        return (200, {"name": "recipe-failure"}, {}) if method == "GET" else (422, None, {})
+        return (201, {"name": "recipe-failure"}, {}) if len(calls) == 1 else (422, None, {})
 
     monkeypatch.setattr(nrl, "github", github)
     nrl.ensure_label("o/r", "tok", nrl.RECIPE_LABEL)
-    assert calls == [("GET", "/repos/o/r/labels/recipe-failure", None)]
+    assert calls == [
+        (
+            "POST",
+            "/repos/o/r/labels",
+            {"name": "recipe-failure", "color": "d73a4a", "description": nrl.LABEL_DESCRIPTIONS["recipe-failure"]},
+        )
+    ]
     nrl.ensure_label("o/r", "tok", nrl.RECIPE_LABEL)
-    assert len(calls) == 2
+    assert len(calls) == 2 and [call[0] for call in calls] == ["POST", "POST"]

@@ -1,27 +1,40 @@
 #!/usr/bin/env python3
-"""Register, resolve and report the lightweight /ci recipe preview smoke gate."""
+"""Handle, resolve, probe and report the lightweight /ci recipe preview smoke gate."""
 
 from __future__ import annotations
 
-import argparse
 import base64
-import hashlib
+import contextlib
 import http.client
 import json
 import os
 import re
 import shlex
+import signal
+import socket
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
 
+import nightly_recipe
 import nightly_result_label
-import recipe_common
 
 API_ROOT = "https://api.github.com"
 API_VERSION = "2022-11-28"
+RECIPE_LABEL = nightly_result_label.RECIPE_LABEL
+STATE_MARKER = nightly_result_label.STATE_MARKER
+STATE_META_PREFIX = nightly_result_label.STATE_META_PREFIX
+STATE_META_SUFFIX = nightly_result_label.STATE_META_SUFFIX
+BOT_LOGIN = nightly_result_label.BOT_LOGIN
+LABEL_COLOR = "d73a4a"
+LABEL_DESCRIPTION = (
+    "A PR-triggered /ci recipe run failed, is pending verification, or was cancelled, timed out, or failed to start."
+)
 PREVIEW_URL_TEMPLATE = "https://vllm-recipes-git-preview-{source}-pr-{pr}-inferact-inc.vercel.app"
 PREVIEW_HOST_RE = re.compile(
     r"^vllm-recipes-git-preview-([a-z0-9][a-z0-9-]*)-pr-([1-9][0-9]*)-inferact-inc\.vercel\.app$"
@@ -31,31 +44,9 @@ HF_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
 RECIPE_FILE_RE = re.compile(r"^recipes/(?:overlays|models)/([^/]+)/([^/]+)\.ya?ml$")
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
-ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-STATE_MARKER = "<!-- recipe-smoke-state:vllm-ascend -->"
-STATE_META_PREFIX = "<!-- recipe-smoke-meta:"
-STATE_META_SUFFIX = " -->"
-BOT_LOGIN = "github-actions[bot]"
-RECIPE_LABEL = "recipe-failure"
-LABEL_COLOR = "d73a4a"
-LABEL_DESCRIPTION = (
-    "A PR-triggered /ci recipe run failed, is pending verification, or was cancelled, timed out, or failed to start."
-)
-MAX_JSON_BYTES = 2_000_000
-MAX_COMMAND_ARGS = 512
-MAX_SPEC_CHARS = 48_000
-SMOKE_PROMPT = "你好"
-SMOKE_MAX_TOKENS = 16
-CURL_TIMEOUT = 120
-OPTION_KEYS = {
-    "--recipe": "recipe",
-    "--hardware": "hardware",
-    "--variant": "variant",
-    "--preview-url": "preview_url",
-    "--recipe-pr": "recipe_pr",
-}
+PLACEHOLDER_RE = re.compile(r"\$(\w+)|\$\{(\w+)\}")
+OPTION_KEYS = {"--recipe": "recipe", "--preview-url": "preview_url", "--recipe-pr": "recipe_pr"}
 HARDWARE_PREFERENCE = (
     "ascend_910b",
     "ascend_910c",
@@ -65,150 +56,33 @@ HARDWARE_PREFERENCE = (
     "ascend_950pr_8x",
 )
 RUNNER_FAMILIES = {
-    "ascend_910b": {
-        "chip": "a2",
-        "runners": {
-            1: "linux-aarch64-a2b3-1",
-            2: "linux-aarch64-a2b3-2",
-            4: "linux-aarch64-a2b3-4",
-            8: "linux-aarch64-a2b3-8",
-        },
-    },
-    "ascend_910c": {
-        "chip": "a3",
-        "runners": {
+    "ascend_910b": (
+        "a2",
+        {1: "linux-aarch64-a2b3-1", 2: "linux-aarch64-a2b3-2", 4: "linux-aarch64-a2b3-4", 8: "linux-aarch64-a2b3-8"},
+    ),
+    "ascend_910c": (
+        "a3",
+        {
             2: "linux-aarch64-a3-800i-2",
             4: "linux-aarch64-a3-800i-4",
             8: "linux-aarch64-a3-800i-8",
             16: "linux-aarch64-a3-800i-16",
         },
-    },
-    "ascend_950dt": {"chip": "a5", "runners": {2: "linux-aarch64-a5-fed-2", 8: "linux-aarch64-a5-8"}},
+    ),
+    "ascend_950dt": ("a5", {2: "linux-aarch64-a5-fed-2", 8: "linux-aarch64-a5-8"}),
 }
 for _name in ("ascend_950pr", "ascend_950dt_8x", "ascend_950pr_8x"):
     RUNNER_FAMILIES[_name] = RUNNER_FAMILIES["ascend_950dt"]
 
+PROMPT = "你好"
+MAX_TOKENS = 16
+CURL_TIMEOUT = 120
+STARTUP_TIMEOUT = 1800
+MAX_JSON_BYTES = 2_000_000
+
 
 class RecipeSmokeError(Exception):
     pass
-
-
-def validate_repo(repo: str) -> str:
-    if not REPO_RE.fullmatch(repo):
-        raise RecipeSmokeError(f"Invalid repository name: {repo!r}")
-    return repo
-
-
-def validate_sha(value: str, what: str = "SHA") -> str:
-    normalized = value.strip().lower()
-    if not SHA_RE.fullmatch(normalized):
-        raise RecipeSmokeError(f"Invalid {what}: {value!r}")
-    return normalized
-
-
-def validate_request_id(value: str) -> str:
-    if not REQUEST_ID_RE.fullmatch(value):
-        raise RecipeSmokeError(f"Invalid request id: {value!r}")
-    return value
-
-
-def normalize_hf_id(value: str) -> str:
-    hf_id = value.strip()
-    if not HF_ID_RE.fullmatch(hf_id) or ".." in hf_id.split("/"):
-        raise RecipeSmokeError(f"Invalid Recipe id {value!r}; expected '<org>/<model>'.")
-    return hf_id
-
-
-def preview_source() -> str:
-    source = (os.environ.get("RECIPES_PREVIEW_SOURCE") or "vllm-ascend").strip().lower()
-    if not SOURCE_RE.fullmatch(source):
-        raise RecipeSmokeError(f"Invalid RECIPES_PREVIEW_SOURCE: {source!r}")
-    return source
-
-
-def default_preview_url(source: str, preview_pr: int) -> str:
-    if preview_pr <= 0:
-        raise RecipeSmokeError(f"Invalid preview PR number: {preview_pr}")
-    return PREVIEW_URL_TEMPLATE.format(source=source, pr=preview_pr)
-
-
-def validate_preview_url(url: str, source: str) -> tuple[str, int]:
-    try:
-        parsed = urllib.parse.urlsplit(url.strip())
-        port = parsed.port
-    except ValueError as error:
-        raise RecipeSmokeError(f"--preview-url is malformed ({error}).") from None
-    if (
-        parsed.scheme != "https"
-        or parsed.path not in ("", "/")
-        or parsed.query
-        or parsed.fragment
-        or parsed.username
-        or parsed.password
-        or port is not None
-    ):
-        raise RecipeSmokeError("--preview-url must be an https origin without path, query, userinfo or port.")
-    host = (parsed.hostname or "").lower()
-    match = PREVIEW_HOST_RE.fullmatch(host)
-    if match is None or match.group(1) != source:
-        raise RecipeSmokeError(
-            f"--preview-url must be a Recipes PR preview for source {source!r}; production recipes.vllm.ai is rejected."
-        )
-    return f"https://{host}", int(match.group(2))
-
-
-def parse_command_args(raw: str) -> dict[str, Any]:
-    raw = (raw or "").strip()
-    if len(raw) > MAX_COMMAND_ARGS:
-        raise RecipeSmokeError(f"/ci recipe arguments are too long (max {MAX_COMMAND_ARGS}).")
-    try:
-        tokens = shlex.split(raw)
-    except ValueError as error:
-        raise RecipeSmokeError(f"Could not parse /ci recipe arguments: {error}") from None
-    if len(tokens) > 16:
-        raise RecipeSmokeError("Too many /ci recipe arguments.")
-    parsed: dict[str, Any] = {key: None for key in OPTION_KEYS.values()}
-    index = 0
-    while index < len(tokens):
-        flag, equals, inline = tokens[index].partition("=")
-        key = OPTION_KEYS.get(flag)
-        if key is None:
-            raise RecipeSmokeError(f"Unknown /ci recipe argument {flag!r}.")
-        if equals:
-            value = inline
-        else:
-            index += 1
-            value = tokens[index] if index < len(tokens) else ""
-        if not value or value.startswith("--"):
-            raise RecipeSmokeError(f"{flag} requires a value.")
-        if parsed[key] is not None:
-            raise RecipeSmokeError(f"{flag} was provided more than once.")
-        parsed[key] = value
-        index += 1
-    if parsed["recipe"] is not None:
-        parsed["recipe"] = normalize_hf_id(str(parsed["recipe"]))
-    if parsed["recipe_pr"] is not None:
-        try:
-            parsed["recipe_pr"] = int(str(parsed["recipe_pr"]))
-        except ValueError:
-            raise RecipeSmokeError(f"--recipe-pr must be a positive integer, got {parsed['recipe_pr']!r}.") from None
-        if parsed["recipe_pr"] <= 0:
-            raise RecipeSmokeError(f"--recipe-pr must be a positive integer, got {parsed['recipe_pr']}.")
-    for key in ("hardware", "variant"):
-        if parsed[key] is not None and not IDENTIFIER_RE.fullmatch(str(parsed[key])):
-            raise RecipeSmokeError(f"Invalid --{key} value {parsed[key]!r}.")
-    return parsed
-
-
-def recipe_ids_from_changed_files(files: list[dict[str, Any]]) -> list[str]:
-    ids = set()
-    for item in files:
-        if not isinstance(item, dict) or item.get("status") == "removed":
-            continue
-        match = RECIPE_FILE_RE.fullmatch(str(item.get("filename") or ""))
-        if match and not match.group(2).startswith("recipe-overlay-template"):
-            ids.add(normalize_hf_id(f"{match.group(1)}/{match.group(2)}"))
-    return sorted(ids)
 
 
 def _gh(method: str, path: str, token: str, payload: dict[str, Any] | None = None) -> tuple[int, Any]:
@@ -226,31 +100,145 @@ def _gh(method: str, path: str, token: str, payload: dict[str, Any] | None = Non
             raw = response.read()
             return response.status, json.loads(raw) if raw else None
     except urllib.error.HTTPError as error:
-        try:
+        with contextlib.suppress(json.JSONDecodeError):
             return error.code, json.loads(error.read() or b"null")
-        except json.JSONDecodeError:
-            return error.code, None
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        return error.code, None
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
         raise RecipeSmokeError(f"GitHub API {method} {path} failed: {error}") from None
 
 
 def _gh_ok(method: str, path: str, token: str, payload: dict[str, Any] | None = None) -> Any:
     status, data = _gh(method, path, token, payload)
     if status >= 300:
-        raise RecipeSmokeError(f"GitHub API {method} {path} failed with HTTP {status}.")
+        raise RecipeSmokeError(f"GitHub API {method} {path} returned HTTP {status}")
     return data
 
 
-def fetch_pr_files(repo: str, pr_number: int, token: str) -> list[dict[str, Any]]:
-    files: list[dict[str, Any]] = []
-    for page in range(1, 11):
-        batch = _gh_ok("GET", f"/repos/{repo}/pulls/{pr_number}/files?per_page=100&page={page}", token)
-        if not isinstance(batch, list):
-            raise RecipeSmokeError(f"Unexpected pull request file list for PR #{pr_number}.")
-        files.extend(item for item in batch if isinstance(item, dict))
-        if len(batch) < 100:
-            return files
-    raise RecipeSmokeError(f"PR #{pr_number} changes too many files to infer Recipes; pass --recipe <hf_id>.")
+def _flags(argv: list[str]) -> tuple[str, dict[str, str]]:
+    if not argv:
+        raise RecipeSmokeError("Missing subcommand.")
+    command, rest, parsed = argv[0], argv[1:], {}
+    for index in range(0, len(rest), 2):
+        if not rest[index].startswith("--") or index + 1 >= len(rest):
+            raise RecipeSmokeError(f"Invalid argument near {rest[index]!r}.")
+        parsed[rest[index][2:]] = rest[index + 1]
+    return command, parsed
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default).strip()
+
+
+def _sha(value: str, what: str = "SHA") -> str:
+    value = value.strip().lower()
+    if not SHA_RE.fullmatch(value):
+        raise RecipeSmokeError(f"Invalid {what}: {value!r}")
+    return value
+
+
+def _hf_id(value: str) -> str:
+    value = value.strip()
+    if not HF_ID_RE.fullmatch(value) or ".." in value.split("/"):
+        raise RecipeSmokeError(f"Invalid Recipe id {value!r}; expected '<org>/<model>'.")
+    return value
+
+
+def _repo() -> str:
+    repo = _env("GITHUB_REPOSITORY")
+    if not REPO_RE.fullmatch(repo):
+        raise RecipeSmokeError(f"Invalid GITHUB_REPOSITORY: {repo!r}")
+    if not _env("GH_TOKEN"):
+        raise RecipeSmokeError("GH_TOKEN is not set.")
+    return repo
+
+
+def _source() -> str:
+    source = (_env("RECIPES_PREVIEW_SOURCE") or "vllm-ascend").lower()
+    if not SOURCE_RE.fullmatch(source):
+        raise RecipeSmokeError(f"Invalid RECIPES_PREVIEW_SOURCE: {source!r}")
+    return source
+
+
+def _preview_url(source: str, pr_number: int) -> str:
+    if pr_number <= 0:
+        raise RecipeSmokeError(f"Invalid preview PR number: {pr_number}")
+    return PREVIEW_URL_TEMPLATE.format(source=source, pr=pr_number)
+
+
+def _check_preview_url(url: str, source: str) -> tuple[str, int]:
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+        port = parsed.port
+    except ValueError as error:
+        raise RecipeSmokeError(f"--preview-url is malformed ({error}).") from None
+    if parsed.scheme != "https" or parsed.path not in ("", "/"):
+        raise RecipeSmokeError("--preview-url must be an https origin without path/query/userinfo/port.")
+    if any((parsed.query, parsed.fragment, parsed.username, parsed.password, port)):
+        raise RecipeSmokeError("--preview-url must be an https origin without path/query/userinfo/port.")
+    host = (parsed.hostname or "").lower()
+    match = PREVIEW_HOST_RE.fullmatch(host)
+    if match is None or match.group(1) != source:
+        raise RecipeSmokeError(
+            f"--preview-url must be a Recipes preview for source {source!r}; recipes.vllm.ai is rejected."
+        )
+    return f"https://{host}", int(match.group(2))
+
+
+def _parse_args(raw: str) -> dict[str, Any]:
+    raw = (raw or "").strip()
+    if len(raw) > 512:
+        raise RecipeSmokeError("/ci recipe arguments are too long (max 512 characters).")
+    try:
+        tokens = shlex.split(raw)
+    except ValueError as error:
+        raise RecipeSmokeError(f"Could not parse /ci recipe arguments: {error}") from None
+    if len(tokens) > 16:
+        raise RecipeSmokeError("Too many /ci recipe arguments.")
+    parsed: dict[str, Any] = {key: None for key in OPTION_KEYS.values()}
+    index = 0
+    while index < len(tokens):
+        flag, equals, inline = tokens[index].partition("=")
+        if flag not in OPTION_KEYS:
+            raise RecipeSmokeError(f"Unknown /ci recipe argument {flag!r}.")
+        if not equals:
+            index += 1
+            inline = tokens[index] if index < len(tokens) and not tokens[index].startswith("--") else ""
+        if not inline:
+            raise RecipeSmokeError(f"{flag} requires a value.")
+        if parsed[OPTION_KEYS[flag]] is not None:
+            raise RecipeSmokeError(f"{flag} was provided more than once.")
+        parsed[OPTION_KEYS[flag]] = inline
+        index += 1
+    if parsed["recipe"]:
+        parsed["recipe"] = _hf_id(str(parsed["recipe"]))
+    if parsed["recipe_pr"]:
+        try:
+            parsed["recipe_pr"] = int(str(parsed["recipe_pr"]))
+        except ValueError:
+            raise RecipeSmokeError("--recipe-pr must be a positive integer.") from None
+        if parsed["recipe_pr"] <= 0:
+            raise RecipeSmokeError("--recipe-pr must be a positive integer.")
+    return parsed
+
+
+def _changed_recipes(files: list[dict[str, Any]]) -> list[str]:
+    ids = set()
+    for item in files:
+        if not isinstance(item, dict) or item.get("status") == "removed":
+            continue
+        match = RECIPE_FILE_RE.fullmatch(str(item.get("filename") or ""))
+        if match and not match.group(2).startswith("recipe-overlay-template"):
+            ids.add(_hf_id(f"{match.group(1)}/{match.group(2)}"))
+    return sorted(ids)
+
+
+def _fetch_pr_files(repo: str, pr_number: int, token: str) -> list[dict[str, Any]]:
+    batch = _gh_ok("GET", f"/repos/{repo}/pulls/{pr_number}/files?per_page=100", token)
+    if not isinstance(batch, list):
+        raise RecipeSmokeError(f"Unexpected file list for PR #{pr_number}.")
+    if len(batch) >= 100:
+        raise RecipeSmokeError(f"PR #{pr_number} changes too many files to infer Recipes; pass --recipe <hf_id>.")
+    return [item for item in batch if isinstance(item, dict)]
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -258,23 +246,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
 
 
-def fetch_json(url: str, timeout: int = 20) -> dict[str, Any]:
-    opener = urllib.request.build_opener(_NoRedirect)
+def _fetch_json(url: str) -> dict[str, Any]:
     request = urllib.request.Request(
         url, headers={"Accept": "application/json", "User-Agent": "vllm-ascend-recipe-smoke"}
     )
     try:
-        with opener.open(request, timeout=timeout) as response:
+        with urllib.request.build_opener(_NoRedirect).open(request, timeout=20) as response:
             if response.status != 200:
                 raise RecipeSmokeError(f"Recipe preview returned HTTP {response.status} for {url}.")
             if response.geturl() != url:
-                raise RecipeSmokeError(
-                    f"Recipe preview changed URL to {response.geturl()}; refusing redirect/origin change."
-                )
+                raise RecipeSmokeError("Recipe preview changed URL; redirects/origin changes are refused.")
             raw = response.read(MAX_JSON_BYTES + 1)
     except urllib.error.HTTPError as error:
         hint = "redirect; redirects are refused" if 300 <= error.code < 400 else "preview may not be ready"
-        raise RecipeSmokeError(f"Recipe preview returned HTTP {error.code} for {url} ({hint}).") from None
+        raise RecipeSmokeError(f"Recipe preview HTTP {error.code} for {url} ({hint}).") from None
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
         raise RecipeSmokeError(f"Could not fetch Recipe preview {url}: {error}") from None
     if len(raw) > MAX_JSON_BYTES:
@@ -288,175 +273,63 @@ def fetch_json(url: str, timeout: int = 20) -> dict[str, Any]:
     return data
 
 
-def metadata_url(preview_base: str, hf_id: str) -> str:
-    return f"{preview_base.rstrip('/')}/{urllib.parse.quote(hf_id, safe='/')}.json"
-
-
-def render_url(preview_base: str, hf_id: str, hardware: str, variant: str) -> str:
-    return recipe_common.recipe_url({"hf_id": hf_id, "hardware": hardware, "variant": variant}, site=preview_base)
-
-
-def _variant_catalog(
-    metadata: dict[str, Any], meta: dict[str, Any]
-) -> tuple[dict[str, list[str]], dict[str, str], dict[str, Any]]:
-    hardware_status: dict[str, Any] = dict(meta.get("hardware") or {}) if isinstance(meta.get("hardware"), dict) else {}
-    supported: dict[str, list[str]] = {}
-    if isinstance(meta.get("supported_variants"), dict):
-        for hw, names in meta["supported_variants"].items():
-            if isinstance(hw, str) and isinstance(names, list):
-                cleaned = [n for n in names if isinstance(n, str) and IDENTIFIER_RE.fullmatch(n)]
-                if cleaned:
-                    supported[hw] = cleaned
-    defaults = (
-        {
-            hw: v
-            for hw, v in (meta.get("default_variant") or {}).items()
-            if isinstance(hw, str) and isinstance(v, str) and IDENTIFIER_RE.fullmatch(v)
-        }
-        if isinstance(meta.get("default_variant"), dict)
-        else {}
-    )
-    derived: dict[str, list[str]] = {}
-    if isinstance(metadata.get("variants"), dict):
-        for name, spec in metadata["variants"].items():
-            if not (isinstance(name, str) and IDENTIFIER_RE.fullmatch(name) and isinstance(spec, dict)):
-                continue
-            hws: list[str] = []
-            if isinstance(spec.get("supported_hardware"), list):
-                hws += [h for h in spec["supported_hardware"] if isinstance(h, str)]
-            if isinstance(spec.get("hardware_overrides"), dict):
-                hws += [h for h in spec["hardware_overrides"] if isinstance(h, str)]
-            for hw in dict.fromkeys(hws):
-                derived.setdefault(hw, []).append(name)
-    for hw, names in derived.items():
-        if not supported.get(hw):
-            ordered = ["default"] if "default" in names else []
-            ordered += [n for n in names if n not in ordered]
-            supported[hw] = ordered
-    rec = metadata.get("recommended_command") if isinstance(metadata.get("recommended_command"), dict) else {}
-    for hw, names in supported.items():
-        hardware_status.setdefault(hw, "supported")
-        if hw not in defaults:
-            if rec.get("hardware") == hw and rec.get("variant") in names:
-                defaults[hw] = rec["variant"]
-            else:
-                defaults[hw] = "default" if "default" in names else names[0]
-    return supported, defaults, hardware_status
-
-
-def select_recipe_selection(
-    metadata: dict[str, Any], hf_id: str, requested_hardware: str | None, requested_variant: str | None
-) -> tuple[str, str]:
+def select_recipe_selection(metadata: dict[str, Any], hf_id: str) -> tuple[str, str]:
     if metadata.get("hf_id") != hf_id:
         raise RecipeSmokeError(f"Recipe preview metadata is for {metadata.get('hf_id')!r}, expected {hf_id!r}.")
     meta = metadata.get("meta")
     if not isinstance(meta, dict):
         raise RecipeSmokeError("Recipe preview metadata is missing 'meta'.")
-    supported, defaults, hardware_status = _variant_catalog(metadata, meta)
-    if not hardware_status:
-        raise RecipeSmokeError("Recipe preview metadata is missing hardware information.")
+    status = dict(meta["hardware"]) if isinstance(meta.get("hardware"), dict) else {}
+    supported = meta.get("supported_variants") if isinstance(meta.get("supported_variants"), dict) else {}
+    defaults = meta.get("default_variant") if isinstance(meta.get("default_variant"), dict) else {}
+    if not supported and isinstance(metadata.get("variants"), dict):
+        for name, spec in metadata["variants"].items():
+            for hardware_name in (spec.get("supported_hardware") or []) if isinstance(spec, dict) else []:
+                if hardware_name.startswith("ascend_") and status.get(hardware_name) in ("verified", "supported"):
+                    supported.setdefault(hardware_name, []).append(name)
+        for hardware_name, names in supported.items():
+            defaults.setdefault(hardware_name, "default" if "default" in names else names[0])
     available = [
-        hw
-        for hw in HARDWARE_PREFERENCE
-        if hardware_status.get(hw) in ("verified", "supported") and (supported.get(hw) or hw in defaults)
+        name
+        for name in HARDWARE_PREFERENCE
+        if status.get(name) in ("verified", "supported") and (supported.get(name) or name in defaults)
     ]
-    if requested_hardware:
-        if not requested_hardware.startswith("ascend_"):
-            raise RecipeSmokeError(f"/ci recipe only supports Ascend hardware, got {requested_hardware!r}.")
-        status = hardware_status.get(requested_hardware)
-        if status is None:
-            raise RecipeSmokeError(f"Recipe preview does not declare hardware {requested_hardware!r}.")
-        if status == "unsupported":
-            raise RecipeSmokeError(f"Recipe preview marks {requested_hardware!r} as unsupported.")
-        if not (supported.get(requested_hardware) or requested_hardware in defaults):
-            raise RecipeSmokeError(f"Recipe preview exposes no variants for hardware {requested_hardware!r}.")
-        hardware = requested_hardware
-    else:
-        if not available:
-            raise RecipeSmokeError("Recipe preview declares no supported Ascend hardware with variants.")
-        preferred = meta.get("default_hardware")
-        hardware = preferred if preferred in available else available[0]
-    if not IDENTIFIER_RE.fullmatch(hardware):
-        raise RecipeSmokeError(f"Invalid hardware identifier: {hardware!r}")
+    if not available:
+        raise RecipeSmokeError("Recipe preview declares no supported Ascend hardware with variants.")
+    hardware = meta.get("default_hardware") if meta.get("default_hardware") in available else available[0]
     variants = list(supported.get(hardware) or [])
-    if requested_variant:
-        if variants and requested_variant not in variants:
-            raise RecipeSmokeError(
-                f"Variant {requested_variant!r} is not offered for {hardware}; choices: {', '.join(variants)}."
-            )
-        if not variants and requested_variant != defaults.get(hardware):
-            raise RecipeSmokeError(f"Variant {requested_variant!r} is not listed for {hardware}.")
-        variant = requested_variant
-    else:
-        variant = defaults.get(hardware) or (
-            "default" if "default" in variants else (variants[0] if variants else "default")
-        )
-    if not isinstance(variant, str) or not IDENTIFIER_RE.fullmatch(variant):
-        raise RecipeSmokeError(f"Invalid variant identifier: {variant!r}")
+    variant = defaults.get(hardware) or ("default" if "default" in variants or not variants else variants[0])
+    if variants and variant not in variants:
+        variant = variants[0]
+    if not IDENTIFIER_RE.fullmatch(hardware) or not IDENTIFIER_RE.fullmatch(variant):
+        raise RecipeSmokeError("Invalid hardware or variant identifier.")
     return hardware, variant
 
 
-def _flag_values(argv: list[str], flags: tuple[str, ...]) -> list[str]:
-    wanted = {f.replace("_", "-") for f in flags}
-    values: list[str] = []
-    index = 0
-    while index < len(argv):
-        flag, eq, inline = (argv[index].replace("_", "-") if argv[index].startswith("--") else argv[index]).partition(
-            "="
-        )
-        if flag in wanted:
-            if eq:
-                value = inline
-            else:
-                if index + 1 >= len(argv) or argv[index + 1].startswith("--"):
-                    raise RecipeSmokeError(f"Recipe flag {flag} requires a value.")
-                index += 1
-                value = argv[index]
-            values.append(value)
-        index += 1
-    return values
-
-
-def _flag_int(argv: list[str], flags: tuple[str, ...]) -> int:
-    values = _flag_values(argv, flags)
-    if not values:
-        return 1
-    if len(set(values)) != 1:
-        raise RecipeSmokeError(f"Recipe launch sets conflicting values for {flags[0]}.")
-    try:
-        result = int(values[0])
-    except ValueError:
-        raise RecipeSmokeError(f"Recipe flag {flags[0]} must be an integer, got {values[0]!r}.") from None
-    if result <= 0:
-        raise RecipeSmokeError(f"Recipe flag {flags[0]} must be positive.")
-    return result
-
-
-REMOTE_FLAGS = (
-    "--data-parallel-address",
-    "--data-parallel-multi-port-external-lb",
-    "--data-parallel-start-rank",
-    "--node-rank",
-    "--headless",
-)
+def _int_flag(argv: list[str], names: tuple[str, ...]) -> int:
+    for index, arg in enumerate(argv):
+        flag, _, inline = arg.replace("_", "-").partition("=") if arg.startswith("--") else ("", "", "")
+        if flag in names:
+            value = inline or (argv[index + 1] if index + 1 < len(argv) else "")
+            try:
+                result = int(value)
+            except ValueError:
+                raise RecipeSmokeError(f"Recipe flag {flag} must be an integer.") from None
+            if result <= 0:
+                raise RecipeSmokeError(f"Recipe flag {flag} must be positive.")
+            return result
+    return 1
 
 
 def required_device_count(argv: list[str]) -> int:
     normalized = [a.replace("_", "-") if a.startswith("--") else a for a in argv]
-    for arg in normalized:
-        if any(arg == flag or arg.startswith(f"{flag}=") for flag in REMOTE_FLAGS):
-            raise RecipeSmokeError("Recipe launch uses a remote topology flag; /ci recipe is single-node only.")
-    has_dp = any(a == "--data-parallel-size" or a.startswith("--data-parallel-size=") for a in normalized)
-    has_local = any(
-        a == "--data-parallel-size-local" or a.startswith("--data-parallel-size-local=") for a in normalized
+    if any(a.startswith(("--data-parallel-address", "--node-rank", "--headless")) for a in normalized):
+        raise RecipeSmokeError("Recipe launch uses a remote topology flag; /ci recipe is single-node only.")
+    count = _int_flag(argv, ("--tensor-parallel-size",)) * _int_flag(
+        argv, ("--data-parallel-size-local", "--data-parallel-size")
     )
-    if has_dp and has_local:
-        raise RecipeSmokeError("Recipe launch sets both --data-parallel-size and --data-parallel-size-local.")
     return (
-        _flag_int(argv, ("--tensor-parallel-size",))
-        * _flag_int(argv, ("--data-parallel-size-local", "--data-parallel-size"))
-        * _flag_int(argv, ("--pipeline-parallel-size",))
-        * _flag_int(argv, ("--prefill-context-parallel-size",))
+        count * _int_flag(argv, ("--pipeline-parallel-size",)) * _int_flag(argv, ("--prefill-context-parallel-size",))
     )
 
 
@@ -464,12 +337,11 @@ def runner_for(hardware: str, required_npus: int) -> tuple[str, str]:
     family = RUNNER_FAMILIES.get(hardware)
     if family is None:
         raise RecipeSmokeError(f"/ci recipe does not support hardware {hardware!r}.")
-    for size in sorted(family["runners"]):
+    chip, runners = family
+    for size in sorted(runners):
         if size >= required_npus:
-            return family["runners"][size], family["chip"]
-    raise RecipeSmokeError(
-        f"Recipe needs {required_npus} NPUs on {hardware}, exceeding /ci recipe runner pools; use /ci nightly <case>."
-    )
+            return runners[size], chip
+    raise RecipeSmokeError(f"Recipe needs {required_npus} NPUs on {hardware}, exceeding /ci recipe runner pools.")
 
 
 def validate_render(render: dict[str, Any], hf_id: str, hardware: str, variant: str) -> list[str]:
@@ -480,10 +352,8 @@ def validate_render(render: dict[str, Any], hf_id: str, hardware: str, variant: 
             "/ci recipe supports only single_node Recipes; use /ci nightly <case> for PD/multi-node."
         )
     selection = render.get("selection")
-    if not isinstance(selection, dict):
-        raise RecipeSmokeError("Recipe preview is missing the selection object.")
-    if selection.get("adjusted") or selection.get("pd"):
-        raise RecipeSmokeError("Recipe preview adjusted selection or chose PD; refusing fallback configuration.")
+    if not isinstance(selection, dict) or selection.get("adjusted") or selection.get("pd"):
+        raise RecipeSmokeError("Recipe preview selection adjusted or chose PD; refusing fallback configuration.")
     if selection.get("hardware") != hardware or selection.get("variant") != variant:
         raise RecipeSmokeError("Recipe preview selection does not match requested hardware/variant.")
     argv, env = render.get("argv"), render.get("env")
@@ -491,72 +361,46 @@ def validate_render(render: dict[str, Any], hf_id: str, hardware: str, variant: 
         not isinstance(argv, list)
         or len(argv) < 3
         or argv[:2] != ["vllm", "serve"]
-        or not all(isinstance(arg, str) for arg in argv)
+        or not all(isinstance(a, str) and len(a) <= 8192 and "\n" not in a and "\x00" not in a for a in argv)
         or not isinstance(env, dict)
-        or not all(isinstance(value, str) for value in env.values())
+        or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())
     ):
         raise RecipeSmokeError("Malformed Recipe render launch.")
-    if len(argv) > 256 or any(len(a) > 8192 or any(c in a for c in "\x00\n\r") for a in argv):
-        raise RecipeSmokeError("Recipe launch contains invalid or overlong arguments.")
-    if not isinstance(env, dict) or len(env) > 128:
-        raise RecipeSmokeError("Recipe environment is invalid or too large.")
-    for key, value in env.items():
-        if not isinstance(key, str) or not ENV_KEY_RE.fullmatch(key) or not isinstance(value, str):
-            raise RecipeSmokeError(f"Recipe environment entry is invalid: {key!r}")
-        if len(value) > 4096 or any(c in value for c in "\x00\n\r"):
-            raise RecipeSmokeError(f"Recipe environment value for {key} is invalid or overlong.")
-    required_device_count(argv)
+    required = required_device_count(argv)
+    visible = env.get("ASCEND_RT_VISIBLE_DEVICES")
+    if isinstance(visible, str) and re.fullmatch(r"\d+(,\d+)*", visible.strip()) and len(visible.split(",")) < required:
+        raise RecipeSmokeError(f"ASCEND_RT_VISIBLE_DEVICES exposes fewer than the {required} NPUs this Recipe needs.")
     return argv
 
 
-def _commit_from(obj: Any, source: str) -> str | None:
+def _source_commit(obj: Any, source: str) -> str | None:
     if not isinstance(obj, dict):
         return None
     for key in ("preview_commit", "preview_sha", "commit", "revision", "git_sha"):
         value = obj.get(key)
         if isinstance(value, str) and SHA_RE.fullmatch(value.lower()):
             return value.lower()
-    preview = obj.get("preview")
-    if isinstance(preview, dict):
-        for key in ("sha", "commit", "revision"):
-            value = preview.get(key)
-            if isinstance(value, str) and SHA_RE.fullmatch(value.lower()):
-                return value.lower()
     source_obj = obj.get("source")
     if isinstance(source_obj, dict):
         for overlay in source_obj.get("overlays") or []:
-            if isinstance(overlay, dict) and overlay.get("source") == source:
-                value = overlay.get("sha")
-                if isinstance(value, str) and SHA_RE.fullmatch(value.lower()):
-                    return value.lower()
-        for key in ("sha", "commit", "revision"):
-            value = source_obj.get(key)
-            if isinstance(value, str) and SHA_RE.fullmatch(value.lower()):
-                return value.lower()
+            if isinstance(overlay, dict) and overlay.get("source") == source and isinstance(overlay.get("sha"), str):
+                if SHA_RE.fullmatch(overlay["sha"].lower()):
+                    return overlay["sha"].lower()
+        if isinstance(source_obj.get("sha"), str) and SHA_RE.fullmatch(source_obj["sha"].lower()):
+            return source_obj["sha"].lower()
+    preview = obj.get("preview")
+    if isinstance(preview, dict) and isinstance(preview.get("sha"), str) and SHA_RE.fullmatch(preview["sha"].lower()):
+        return preview["sha"].lower()
     return None
 
 
-def extract_preview_commit(metadata: dict[str, Any], render: dict[str, Any], source: str) -> str | None:
-    return _commit_from(render, source) or _commit_from(metadata, source)
-
-
-def sha_matches(candidate: str, expected: str) -> bool:
+def _sha_matches(candidate: str, expected: str) -> bool:
     candidate, expected = candidate.lower(), expected.lower()
     return (
         len(candidate) >= 7
         and len(expected) >= 7
         and (candidate.startswith(expected) or expected.startswith(candidate))
     )
-
-
-def preview_digest(metadata: dict[str, Any], render: dict[str, Any], source: str, preview_url: str) -> str:
-    raw = json.dumps(
-        {"metadata": metadata, "render": render, "source": source, "preview_url": preview_url},
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()
 
 
 def build_probe_spec(
@@ -570,18 +414,13 @@ def build_probe_spec(
     preview_pr: int,
     source: str,
     preview_commit: str,
-    digest: str,
     hf_id: str,
     hardware: str,
     variant: str,
     render: dict[str, Any],
 ) -> tuple[dict[str, Any], str, str]:
     argv = validate_render(render, hf_id, hardware, variant)
-    required = required_device_count(argv)
-    visible = (render.get("env") or {}).get("ASCEND_RT_VISIBLE_DEVICES")
-    if isinstance(visible, str) and re.fullmatch(r"\d+(,\d+)*", visible.strip()) and len(visible.split(",")) < required:
-        raise RecipeSmokeError(f"ASCEND_RT_VISIBLE_DEVICES exposes fewer than the {required} NPUs this Recipe needs.")
-    runner, chip = runner_for(hardware, required)
+    runner, chip = runner_for(hardware, required_device_count(argv))
     spec = {
         "repo": repo,
         "pr_number": pr_number,
@@ -592,25 +431,15 @@ def build_probe_spec(
         "preview_pr": preview_pr,
         "preview_source": source,
         "preview_commit": preview_commit,
-        "preview_digest": digest,
         "recipe_id": hf_id,
         "hardware": hardware,
         "variant": variant,
         "model": argv[2],
-        "serve_args": recipe_common.sit_server_args(argv[3:]),
+        "serve_args": nightly_recipe.sit_server_args(argv[3:]),
         "env": dict(render["env"]),
-        "smoke": {"prompt": SMOKE_PROMPT, "max_tokens": SMOKE_MAX_TOKENS, "curl_timeout_seconds": CURL_TIMEOUT},
+        "smoke": {"prompt": PROMPT, "max_tokens": MAX_TOKENS, "curl_timeout_seconds": CURL_TIMEOUT},
     }
     return spec, runner, chip
-
-
-def encode_spec(spec: dict[str, Any]) -> str:
-    encoded = base64.b64encode(json.dumps(spec, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).decode(
-        "ascii"
-    )
-    if len(encoded) > MAX_SPEC_CHARS:
-        raise RecipeSmokeError(f"Encoded Recipe smoke spec is too large ({len(encoded)} > {MAX_SPEC_CHARS}).")
-    return encoded
 
 
 def parse_state_comment(body: str) -> dict[str, Any] | None:
@@ -638,7 +467,7 @@ def state_comment_body(meta: dict[str, Any], visible: str) -> str:
     return "\n".join([STATE_MARKER, f"{STATE_META_PREFIX}{meta_line}{STATE_META_SUFFIX}", visible.rstrip()])
 
 
-def find_state_comment(repo: str, pr_number: int, token: str) -> dict[str, Any] | None:
+def _find_state(repo: str, pr_number: int, token: str) -> dict[str, Any] | None:
     for page in range(1, 11):
         comments = _gh_ok("GET", f"/repos/{repo}/issues/{pr_number}/comments?per_page=100&page={page}", token)
         if not isinstance(comments, list):
@@ -646,8 +475,7 @@ def find_state_comment(repo: str, pr_number: int, token: str) -> dict[str, Any] 
         for comment in comments:
             if not isinstance(comment, dict):
                 continue
-            user = comment.get("user") or {}
-            body = comment.get("body") or ""
+            user, body = comment.get("user") or {}, comment.get("body") or ""
             if body.startswith(STATE_MARKER) and user.get("login") == BOT_LOGIN and user.get("type") == "Bot":
                 meta = parse_state_comment(body)
                 if meta is not None:
@@ -657,7 +485,7 @@ def find_state_comment(repo: str, pr_number: int, token: str) -> dict[str, Any] 
     return None
 
 
-def write_state_comment(
+def _write_state(
     repo: str, pr_number: int, token: str, meta: dict[str, Any], visible: str, comment_id: int | None
 ) -> None:
     body = state_comment_body(meta, visible)
@@ -668,159 +496,188 @@ def write_state_comment(
 
 
 def ensure_label(repo: str, token: str, label: str = RECIPE_LABEL) -> None:
-    status, _ = _gh("GET", f"/repos/{repo}/labels/{urllib.parse.quote(label)}", token)
-    if status == 200:
-        return
-    if status != 404:
-        raise RecipeSmokeError(f"Reading label {label!r} returned HTTP {status}.")
     status, _ = _gh(
-        "POST",
-        f"/repos/{repo}/labels",
-        token,
-        {"name": label, "color": LABEL_COLOR, "description": LABEL_DESCRIPTION},
+        "POST", f"/repos/{repo}/labels", token, {"name": label, "color": LABEL_COLOR, "description": LABEL_DESCRIPTION}
     )
     if status not in (201, 422):
         raise RecipeSmokeError(
-            f"Creating label {label!r} returned HTTP {status}; a repository admin must "
-            "pre-create it or allow label management."
+            f"Creating label {label!r} returned HTTP {status}; pre-create it or allow label management."
         )
 
 
-def add_blocking_label(repo: str, pr_number: int, token: str) -> None:
-    ensure_label(repo, token, RECIPE_LABEL)
+def _add_recipe_label(repo: str, pr_number: int, token: str) -> None:
+    ensure_label(repo, token)
     status, _ = _gh("POST", f"/repos/{repo}/issues/{pr_number}/labels", token, {"labels": [RECIPE_LABEL]})
     if status not in (200, 201):
         raise RecipeSmokeError(f"Adding label {RECIPE_LABEL!r} returned HTTP {status}.")
 
 
-def nudge_gate(repo: str, token: str, pull: dict[str, Any]) -> None:
-    error = nightly_result_label.nudge_gate(repo, token, pull)
-    if error:
-        raise RecipeSmokeError(f"Could not request ci-gate re-evaluation: {error}")
-
-
-def command_env() -> tuple[str, str]:
-    return validate_repo(os.environ["GITHUB_REPOSITORY"]), os.environ["GH_TOKEN"]
-
-
-def fetch_pull(repo: str, pr_number: int, token: str) -> dict[str, Any]:
+def _fetch_pull(repo: str, pr_number: int, token: str) -> dict[str, Any]:
     pull = _gh_ok("GET", f"/repos/{repo}/pulls/{pr_number}", token)
-    if not isinstance(pull, dict):
-        raise RecipeSmokeError(f"Could not read pull request #{pr_number}.")
-    if pull.get("state") != "open":
-        raise RecipeSmokeError(f"Pull request #{pr_number} is not open.")
-    if (pull.get("base") or {}).get("ref") != "main":
-        raise RecipeSmokeError(
-            f"/ci recipe previews require a PR targeting main; got {(pull.get('base') or {}).get('ref')!r}."
-        )
+    if not isinstance(pull, dict) or pull.get("state") != "open" or (pull.get("base") or {}).get("ref") != "main":
+        raise RecipeSmokeError(f"Pull request #{pr_number} must be an open PR targeting main.")
     head = (pull.get("head") or {}).get("sha")
     if not isinstance(head, str) or not head:
         raise RecipeSmokeError(f"Pull request #{pr_number} has no head SHA.")
-    validate_sha(head, "PR head SHA")
+    _sha(head, "PR head SHA")
     return pull
 
 
-def _meta_for(existing: dict[str, Any] | None, repo: str, pr_number: int) -> dict[str, Any]:
-    meta = dict(existing or {})
+def _meta(base: dict[str, Any] | None, repo: str, pr_number: int) -> dict[str, Any]:
+    meta = dict(base or {})
     meta.update({"repo": repo, "pr_number": pr_number})
     meta.setdefault("request", {})
     meta.setdefault("scopes", {})
     return meta
 
 
-def _scope_key(hf_id: str | None, hardware: str | None, variant: str | None) -> str:
-    return f"{hf_id}|{hardware}|{variant}" if hf_id and hardware and variant else "_preflight"
+def _nudge(repo: str, token: str, pull: dict[str, Any]) -> None:
+    error = nightly_result_label.nudge_gate(repo, token, pull)
+    if error:
+        raise RecipeSmokeError(f"Could not request ci-gate re-evaluation: {error}")
 
 
-def cmd_register(args: argparse.Namespace) -> int:
-    repo, token = command_env()
-    pr_number, comment_id = int(args.pr_number), int(args.comment_id)
-    head_sha, request_id = validate_sha(args.head_sha, "requested head SHA"), validate_request_id(args.request_id)
-    pull = fetch_pull(repo, pr_number, token)
-    if (pull["head"]["sha"]).lower() != head_sha:
-        raise RecipeSmokeError(f"PR #{pr_number} head moved before registration; re-comment /ci recipe.")
-    existing = find_state_comment(repo, pr_number, token)
-    if existing and isinstance((existing["meta"].get("request") or {}).get("comment_id"), int):
-        if existing["meta"]["request"]["comment_id"] > comment_id:
-            print("A newer /ci recipe request is already registered; ignoring stale comment.")
-            return 0
-    meta = _meta_for(existing["meta"] if existing else None, repo, pr_number)
-    meta["request"] = {
-        "request_id": request_id,
-        "comment_id": comment_id,
-        "head_sha": head_sha,
-        "state": "queued",
-    }
+def _register(repo: str, token: str, pull: dict[str, Any], request_id: str, comment_id: int) -> None:
+    pr_number, head = int(pull["number"]), pull["head"]["sha"].lower()
+    existing = _find_state(repo, pr_number, token)
+    old_comment = ((existing or {}).get("meta", {}).get("request") or {}).get("comment_id")
+    if isinstance(old_comment, int) and old_comment > comment_id:
+        print("A newer /ci recipe request is already registered; ignoring stale comment.")
+        return
+    meta = _meta(existing["meta"] if existing else None, repo, pr_number)
+    meta["request"] = {"request_id": request_id, "comment_id": comment_id, "head_sha": head, "state": "queued"}
     visible = (
-        f"### /ci recipe smoke: ⏳ queued\n"
-        f"- Request `{request_id}` · head `{head_sha}`\n"
-        f"- Pending `{RECIPE_LABEL}` blocks merging until the fixed-image smoke probe succeeds."
+        f"### /ci recipe smoke: ⏳ queued\n- Request `{request_id}` · head `{head}`; "
+        f"pending `{RECIPE_LABEL}` blocks merging."
     )
-    write_state_comment(repo, pr_number, token, meta, visible, existing["comment_id"] if existing else None)
-    add_blocking_label(repo, pr_number, token)
-    nudge_gate(repo, token, pull)
-    print(f"Registered /ci recipe request {request_id} for PR #{pr_number} @ {head_sha[:12]}.")
+    _write_state(repo, pr_number, token, meta, visible, existing["comment_id"] if existing else None)
+    _add_recipe_label(repo, pr_number, token)
+    _nudge(repo, token, pull)
+
+
+def _comment(repo: str, pr_number: int, comment_id: int, token: str, body: str, reaction: str) -> None:
+    _gh_ok("POST", f"/repos/{repo}/issues/{pr_number}/comments", token, {"body": body})
+    with contextlib.suppress(RecipeSmokeError):
+        _gh("POST", f"/repos/{repo}/issues/comments/{comment_id}/reactions", token, {"content": reaction})
+
+
+def cmd_handle(flags: dict[str, str]) -> int:
+    repo, token = _repo(), _env("GH_TOKEN")
+    dispatch_token = _env("DISPATCH_TOKEN") or token
+    pr_number, comment_id = int(flags.get("pr", "0")), int(flags.get("comment", "0"))
+    actor, payload_repo, args = flags.get("actor", ""), flags.get("payload-repo", ""), flags.get("args", "").strip()
+    if payload_repo != repo or pr_number <= 0 or comment_id <= 0:
+        raise RecipeSmokeError("Dispatch payload does not match this repository/PR/comment.")
+    try:
+        comment = _gh_ok("GET", f"/repos/{repo}/issues/comments/{comment_id}", token)
+        user = comment.get("user") or {}
+        if (user.get("login") or "").lower() != actor.lower() or user.get("type") != "User":
+            raise RecipeSmokeError("Live comment author does not match the dispatch payload.")
+        words = next((line for line in (comment.get("body") or "").splitlines() if line.strip()), "").split()
+        if len(words) < 2 or words[0] != "/ci" or words[1].lower() != "recipe":
+            raise RecipeSmokeError("The triggering comment is not a `/ci recipe` command.")
+        pull = _fetch_pull(repo, pr_number, token)
+        if len(args) > 512:
+            raise RecipeSmokeError("/ci recipe arguments are too long (max 512 characters).")
+        if (user.get("login") or "").lower() != ((pull.get("user") or {}).get("login") or "").lower():
+            permission = _gh("GET", f"/repos/{repo}/collaborators/{user['login']}/permission", token)[1] or {}
+            role, legacy = (
+                str(permission.get("role_name") or "").lower(),
+                str(permission.get("permission") or "").lower(),
+            )
+            if role not in ("triage", "write", "maintain", "admin") and legacy not in ("write", "admin"):
+                raise RecipeSmokeError("Only the PR author or users with triage+ permission can trigger `/ci recipe`.")
+    except RecipeSmokeError as error:
+        with contextlib.suppress(RecipeSmokeError):
+            _comment(repo, pr_number, comment_id, token, f"`/ci recipe` rejected: {error}", "confused")
+        raise
+    request_id = f"comment-{comment_id}"
+    _register(repo, token, pull, request_id, comment_id)
+    inputs = {
+        "pr_number": str(pr_number),
+        "head_sha": pull["head"]["sha"],
+        "request_id": request_id,
+        "comment_id": str(comment_id),
+    }
+    if args:
+        inputs["command_args"] = args
+    status, _ = _gh(
+        "POST",
+        f"/repos/{repo}/actions/workflows/recipe_smoke.yaml/dispatches",
+        dispatch_token,
+        {"ref": "main", "inputs": inputs},
+    )
+    if status != 204:
+        with contextlib.suppress(RecipeSmokeError):
+            record_result(
+                repo, token, pr_number, request_id, comment_id, "failure", error=f"workflow dispatch HTTP {status}"
+            )
+        _comment(
+            repo,
+            pr_number,
+            comment_id,
+            token,
+            f"`/ci recipe` dispatch failed (HTTP {status}); `{RECIPE_LABEL}` stays blocking.",
+            "confused",
+        )
+        return 1
+    body = (
+        f"`/ci recipe` queued request `{request_id}` for commit `{pull['head']['sha'][:12]}`; "
+        f"`{RECIPE_LABEL}` stays pending."
+    )
+    _comment(repo, pr_number, comment_id, token, body, "rocket")
     return 0
 
 
-def cmd_resolve(args: argparse.Namespace) -> int:
-    repo, token = command_env()
+def cmd_resolve(flags: dict[str, str]) -> int:
+    repo, token = _repo(), _env("GH_TOKEN")
     pr_number, comment_id = int(os.environ["PR_NUMBER"]), int(os.environ["COMMENT_ID"])
-    head_sha, request_id = (
-        validate_sha(os.environ["HEAD_SHA"], "requested head SHA"),
-        validate_request_id(os.environ["REQUEST_ID"]),
-    )
-    source = preview_source()
-    parsed = parse_command_args(os.environ.get("COMMAND_ARGS", ""))
-    pull = fetch_pull(repo, pr_number, token)
+    head_sha = _sha(os.environ["HEAD_SHA"], "requested head SHA")
+    request_id = os.environ["REQUEST_ID"]
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", request_id):
+        raise RecipeSmokeError(f"Invalid request id: {request_id!r}")
+    source, parsed = _source(), _parse_args(os.environ.get("COMMAND_ARGS", ""))
+    pull = _fetch_pull(repo, pr_number, token)
     if pull["head"]["sha"].lower() != head_sha:
         raise RecipeSmokeError("PR head moved after the trigger; this request is stale. Re-comment /ci recipe.")
-    existing = find_state_comment(repo, pr_number, token)
+    existing = _find_state(repo, pr_number, token)
     if existing is None:
         raise RecipeSmokeError("No registered /ci recipe request exists; manual dispatches never affect the gate.")
-    meta = existing["meta"]
-    request = meta.get("request") or {}
+    meta, request = existing["meta"], (existing["meta"].get("request") or {})
     if request.get("request_id") != request_id:
         raise RecipeSmokeError(f"Request {request_id} was superseded by newer request {request.get('request_id')!r}.")
-
-    if parsed["preview_url"] is not None:
-        preview_url, preview_pr = validate_preview_url(str(parsed["preview_url"]), source)
+    if parsed["preview_url"]:
+        preview_url, preview_pr = _check_preview_url(str(parsed["preview_url"]), source)
         if parsed["recipe_pr"] is not None and preview_pr != parsed["recipe_pr"]:
             raise RecipeSmokeError("--preview-url and --recipe-pr point at different preview PRs.")
     else:
         preview_pr = parsed["recipe_pr"] or pr_number
-        preview_url = default_preview_url(source, preview_pr)
-
+        preview_url = _preview_url(source, preview_pr)
     hf_id = parsed["recipe"]
     if hf_id is None:
-        recipes = recipe_ids_from_changed_files(fetch_pr_files(repo, pr_number, token))
+        recipes = _changed_recipes(_fetch_pr_files(repo, pr_number, token))
         if not recipes:
-            raise RecipeSmokeError(
-                "PR changes no existing Recipe YAML; pass --recipe <hf_id> to test a preview Recipe."
-            )
+            raise RecipeSmokeError("PR changes no existing Recipe YAML; pass --recipe <hf_id>.")
         if len(recipes) > 1:
             raise RecipeSmokeError(
                 f"PR changes multiple Recipes ({', '.join(recipes)}); re-comment with --recipe <hf_id>."
             )
         hf_id = recipes[0]
-
-    metadata = fetch_json(metadata_url(preview_url, hf_id))
-    hardware, variant = select_recipe_selection(metadata, hf_id, parsed["hardware"], parsed["variant"])
-    render = fetch_json(render_url(preview_url, hf_id, hardware, variant))
-    meta_commit, render_commit = _commit_from(metadata, source), _commit_from(render, source)
-    if meta_commit and render_commit and not sha_matches(meta_commit, render_commit):
+    metadata = _fetch_json(f"{preview_url}/{urllib.parse.quote(hf_id, safe='/')}.json")
+    hardware, variant = select_recipe_selection(metadata, hf_id)
+    render = _fetch_json(
+        nightly_recipe.recipe_url({"hf_id": hf_id, "hardware": hardware, "variant": variant}, site=preview_url)
+    )
+    meta_commit, render_commit = _source_commit(metadata, source), _source_commit(render, source)
+    if meta_commit and render_commit and not _sha_matches(meta_commit, render_commit):
         raise RecipeSmokeError("Recipe preview changed between metadata and render reads; retry after it settles.")
     preview_commit = render_commit or meta_commit
     if not preview_commit:
+        raise RecipeSmokeError("Recipe preview does not expose its source commit SHA; cannot bind preview to PR head.")
+    if not _sha_matches(preview_commit, head_sha):
         raise RecipeSmokeError(
-            "Recipe preview does not expose its rendered source commit SHA; cannot bind preview to PR head."
+            f"Recipe preview is for {preview_commit[:12]}, but PR head is {head_sha[:12]}; wait for rebuild."
         )
-    if not sha_matches(preview_commit, head_sha):
-        raise RecipeSmokeError(
-            f"Recipe preview render is for commit {preview_commit[:12]}, but PR head is "
-            f"{head_sha[:12]}; wait for rebuild."
-        )
-    digest = preview_digest(metadata, render, source, preview_url)
     spec, runner, chip = build_probe_spec(
         repo=repo,
         pr_number=pr_number,
@@ -831,13 +688,11 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         preview_pr=preview_pr,
         source=source,
         preview_commit=preview_commit,
-        digest=digest,
         hf_id=hf_id,
         hardware=hardware,
         variant=variant,
         render=render,
     )
-    spec_b64 = encode_spec(spec)
     request.update(
         {
             "request_id": request_id,
@@ -850,175 +705,308 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             "preview_url": preview_url,
             "preview_pr": preview_pr,
             "preview_commit": preview_commit,
-            "preview_digest": digest,
         }
     )
     meta["request"] = request
     visible = (
-        f"### /ci recipe smoke: ⏳ prepared\n"
-        f"- Request `{request_id}` · head `{head_sha}`\n"
-        f"- Recipe `{hf_id}` (`{hardware}` / `{variant}`), preview PR #{preview_pr} commit `{preview_commit}`"
+        f"### /ci recipe smoke: ⏳ prepared\n- Request `{request_id}` · head `{head_sha}` · "
+        f"Recipe `{hf_id}` (`{hardware}` / `{variant}`)"
     )
-    write_state_comment(repo, pr_number, token, meta, visible, existing["comment_id"])
+    _write_state(repo, pr_number, token, meta, visible, existing["comment_id"])
     outputs = {
-        "spec_b64": spec_b64,
-        "head_sha": head_sha,
-        "request_id": request_id,
-        "hf_id": hf_id,
-        "hardware": hardware,
-        "variant": variant,
-        "preview_url": preview_url,
-        "preview_pr": str(preview_pr),
-        "preview_commit": preview_commit,
-        "preview_digest": digest,
+        "spec_b64": base64.b64encode(
+            json.dumps(spec, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).decode("ascii"),
         "runner": runner,
         "chip": chip,
     }
-    if args.github_output:
-        with open(args.github_output, "a", encoding="utf-8") as handle:
+    if len(outputs["spec_b64"]) > 48_000:
+        raise RecipeSmokeError("Encoded Recipe smoke spec is too large.")
+    if flags.get("github-output"):
+        with open(flags["github-output"], "a", encoding="utf-8") as handle:
             for key, value in outputs.items():
-                if "\n" in value or "\r" in value:
-                    raise RecipeSmokeError(f"Refusing to write multiline output {key}.")
                 handle.write(f"{key}={value}\n")
     print(f"Resolved {hf_id} ({hardware}/{variant}) preview PR #{preview_pr} commit={preview_commit[:12]} -> {runner}.")
     return 0
 
 
-def cmd_report(args: argparse.Namespace) -> int:
-    repo, token = command_env()
-    pr_number, comment_id, request_id = args.pr_number, int(args.comment_id), validate_request_id(args.request_id)
-    if args.result == "cancelled":
+def record_result(
+    repo: str,
+    token: str,
+    pr_number: int,
+    request_id: str,
+    comment_id: int,
+    result: str,
+    *,
+    head_sha: str = "",
+    hf_id: str = "",
+    hardware: str = "",
+    variant: str = "",
+    preview_url: str = "",
+    preview_pr: int = 0,
+    preview_commit: str = "",
+    run_url: str = "",
+    error: str = "",
+) -> int:
+    if result == "cancelled":
         print("Recipe-Smoke run was cancelled/superseded; leaving state unchanged.")
         return 0
-    pull = fetch_pull(repo, pr_number, token)
-    existing = find_state_comment(repo, pr_number, token)
+    pull, existing = _fetch_pull(repo, pr_number, token), _find_state(repo, pr_number, token)
     if existing is None:
         print("No registered /ci recipe request; ignoring unregistered run result.")
         return 0
-    meta = _meta_for(existing["meta"], repo, pr_number)
-    request = meta.get("request") or {}
-    if request.get("request_id") != request_id:
+    meta, request = _meta(existing["meta"], repo, pr_number), (existing["meta"].get("request") or {})
+    old_comment = request.get("comment_id")
+    if request.get("request_id") != request_id or (isinstance(old_comment, int) and old_comment > comment_id):
         print(f"Report for request {request_id} is stale; skipping.")
         return 0
-    if isinstance(request.get("comment_id"), int) and request["comment_id"] > comment_id:
-        print("Report belongs to an older trigger comment; skipping.")
-        return 0
-    head_sha = validate_sha(args.head_sha or str(request.get("head_sha") or ""), "request head SHA")
+    head = _sha(head_sha or str(request.get("head_sha") or ""), "request head SHA")
     live_head = ((pull.get("head") or {}).get("sha") or "").lower()
-    if live_head and live_head != head_sha:
+    if live_head and live_head != head:
         request.update({"state": "stale", "error": f"PR head advanced to {live_head[:12]}; retrigger /ci recipe."})
         meta["request"] = request
         visible = (
-            f"### /ci recipe smoke: ⚠️ stale request\n"
-            f"- Request `{request_id}` tested `{head_sha[:12]}` but PR head is `{live_head[:12]}`; "
-            f"re-comment `/ci recipe` on the new head."
+            f"### /ci recipe smoke: ⚠️ stale request\n- Request `{request_id}` tested `{head[:12]}`, "
+            f"PR head `{live_head[:12]}`."
         )
-        write_state_comment(repo, pr_number, token, meta, visible, existing["comment_id"])
+        _write_state(repo, pr_number, token, meta, visible, existing["comment_id"])
         return 0
-
-    result, error = args.result, args.error or ""
-    if result == "success" and (not args.hf_id or not args.hardware or not args.variant or not args.preview_digest):
-        result, error = "failure", error or "smoke result is missing recipe/preview identity"
-    scope = _scope_key(args.hf_id or None, args.hardware or None, args.variant or None)
-    scope_data = {
-        "status": "success" if result == "success" else "failure",
-        "request_id": request_id,
-        "head_sha": head_sha,
-        "recipe_id": args.hf_id or None,
-        "hardware": args.hardware or None,
-        "variant": args.variant or None,
-        "preview_url": args.preview_url or "",
-        "preview_pr": args.preview_pr or None,
-        "preview_commit": args.preview_commit or None,
-        "preview_digest": args.preview_digest or "",
-        "run_url": args.run_url or "",
+    fields = {
+        "hf_id": hf_id or str(request.get("recipe_id") or ""),
+        "hardware": hardware or str(request.get("hardware") or ""),
+        "variant": variant or str(request.get("variant") or ""),
+        "preview_url": preview_url or str(request.get("preview_url") or ""),
+        "preview_commit": preview_commit or str(request.get("preview_commit") or ""),
+        "preview_pr": preview_pr or int(request.get("preview_pr") or 0),
     }
+    complete = all((fields["hf_id"], fields["hardware"], fields["variant"], fields["preview_commit"]))
+    if result == "success" and not complete:
+        result, error = "failure", error or "smoke result is missing recipe/preview identity"
+    scope = f"{fields['hf_id']}|{fields['hardware']}|{fields['variant']}" if complete else "_preflight"
+    meta["scopes"][scope] = {"status": "success" if result == "success" else "failure", "head_sha": head, **fields}
     if result != "success":
-        scope_data["error"] = error
-    meta["scopes"][scope] = scope_data
+        meta["scopes"][scope]["error"] = error
     if result == "success":
         meta["scopes"].pop("_preflight", None)
-    request.update({"state": result, "error": error, "run_url": args.run_url or ""})
-    for key in ("recipe_id", "hardware", "variant", "preview_url", "preview_pr", "preview_commit", "preview_digest"):
-        value = (
-            getattr(args, key if key != "recipe_id" else "hf_id") if key != "preview_pr" else (args.preview_pr or None)
-        )
-        if value:
-            request[key] = value
+    request.update({"state": result, "error": error, "run_url": run_url})
+    for key, label in (("hf_id", "recipe_id"), ("hardware", "hardware"), ("variant", "variant")):
+        request[label] = fields[key] or request.get(label)
+    for key in ("preview_url", "preview_commit"):
+        if fields[key]:
+            request[key] = fields[key]
+    if fields["preview_pr"]:
+        request["preview_pr"] = fields["preview_pr"]
     meta["request"] = request
     failed = sorted(k for k, v in meta["scopes"].items() if isinstance(v, dict) and v.get("status") == "failure")
-    lines = [
-        f"### /ci recipe smoke: {'✅ passed' if result == 'success' else '❌ failed'}",
-        f"- Request `{request_id}` · head `{head_sha}` · Recipe `{args.hf_id or 'unknown'}` "
-        f"(`{args.hardware or 'unknown'}` / `{args.variant or 'unknown'}`)",
-        f"- Preview {args.preview_url or 'unknown'} "
-        f"(PR #{args.preview_pr or '?'}, commit `{args.preview_commit or 'unknown'}`) "
-        f"· run {args.run_url or 'unknown'}",
-    ]
-    if result == "success":
-        lines.append(
-            f"- `{RECIPE_LABEL}` is cleared only if this request's scope has no failures; "
-            "`nightly-failure` is independent."
-        )
-    else:
-        lines.append(f"- Failure: {error or 'unknown'}")
-        lines.append(f"- `{RECIPE_LABEL}` blocks until a later `/ci recipe` run for the same commit succeeds.")
+    state_word = "✅ passed" if result == "success" else "❌ failed"
+    detail = (
+        f"- Request `{request_id}` · head `{head}` · Recipe `{fields['hf_id'] or 'unknown'}` "
+        f"(`{fields['hardware'] or 'unknown'}` / `{fields['variant'] or 'unknown'}`)"
+    )
+    if result != "success":
+        detail += f" · failure: {error or 'unknown'}; `{RECIPE_LABEL}` blocks until a later run passes"
     if failed:
-        lines.append(f"- Unresolved scoped failures: {', '.join(f'`{k}`' for k in failed)}")
-    write_state_comment(repo, pr_number, token, meta, "\n".join(lines), existing["comment_id"])
+        detail += f" · unresolved: {', '.join(failed)}"
+    visible = (
+        f"### /ci recipe smoke: {state_word}\n{detail}\n"
+        f"- Bound to preview commit `{fields['preview_commit'] or 'unknown'}`; `nightly-failure` is independent."
+    )
+    _write_state(repo, pr_number, token, meta, visible, existing["comment_id"])
     print(f"Recorded /ci recipe result {result} for request {request_id} scope={scope}.")
     return 0
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
-    register = sub.add_parser("register")
-    register.add_argument("--pr-number", type=int, required=True)
-    register.add_argument("--head-sha", required=True)
-    register.add_argument("--request-id", required=True)
-    register.add_argument("--comment-id", type=int, required=True)
-    register.set_defaults(func=cmd_register)
-    resolve = sub.add_parser("resolve")
-    resolve.add_argument("--github-output")
-    resolve.set_defaults(func=cmd_resolve)
-    report = sub.add_parser("report")
-    report.add_argument("--pr-number", type=int, required=True)
-    report.add_argument("--request-id", required=True)
-    report.add_argument("--comment-id", type=int, required=True)
-    report.add_argument("--result", choices=("success", "failure", "cancelled", "skipped"), required=True)
-    report.add_argument("--head-sha", default="")
-    report.add_argument("--hf-id", default="")
-    report.add_argument("--hardware", default="")
-    report.add_argument("--variant", default="")
-    report.add_argument("--preview-url", default="")
-    report.add_argument("--preview-pr", type=int, default=0)
-    report.add_argument("--preview-commit", default="")
-    report.add_argument("--preview-digest", default="")
-    report.add_argument("--run-url", default="")
-    report.add_argument("--error", default="")
-    report.set_defaults(func=cmd_report)
-    return parser
+def cmd_report(flags: dict[str, str]) -> int:
+    return record_result(
+        _repo(),
+        _env("GH_TOKEN"),
+        int(flags.get("pr-number", "0")),
+        flags.get("request-id", ""),
+        int(flags.get("comment-id", "0")),
+        flags.get("result", ""),
+        head_sha=flags.get("head-sha", ""),
+        hf_id=flags.get("hf-id", ""),
+        hardware=flags.get("hardware", ""),
+        variant=flags.get("variant", ""),
+        preview_url=flags.get("preview-url", ""),
+        preview_pr=int(flags.get("preview-pr") or 0),
+        preview_commit=flags.get("preview-commit", ""),
+        run_url=flags.get("run-url", ""),
+        error=flags.get("error", ""),
+    )
 
 
-def _write_error_output(args: argparse.Namespace, message: str) -> None:
-    path = getattr(args, "github_output", None)
-    if path:
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(f"error={message.replace(chr(10), ' ')[:500]}\n")
+def _probe_server_argv(spec: dict[str, Any], port: int) -> tuple[list[str], dict[str, str]]:
+    raw_env = spec.get("env") or {}
+    if not isinstance(raw_env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw_env.items()):
+        raise RecipeSmokeError("Smoke spec env must map strings to strings.")
+    env = nightly_recipe.expand_env_references(raw_env)
+    env["SERVER_PORT"] = str(port)
+    serve_args = spec.get("serve_args")
+    if not isinstance(serve_args, list) or not all(isinstance(a, str) for a in serve_args):
+        raise RecipeSmokeError("Smoke spec serve_args must be a list of strings.")
+    argv = ["vllm", "serve", str(spec["model"])]
+    argv += [PLACEHOLDER_RE.sub(lambda m: str(env.get(m.group(1) or m.group(2), m.group(0))), a) for a in serve_args]
+    if "--port" not in argv:
+        argv += ["--port", str(port)]
+    process_env = os.environ.copy()
+    process_env["VLLM_WORKER_MULTIPROC_METHOD"] = process_env.get("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+    process_env.update(env)
+    return argv, process_env
+
+
+def _wait_health(proc: subprocess.Popen, port: int, timeout: float, poll_interval: float) -> None:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline, last = time.monotonic() + timeout, ""
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RecipeSmokeError(f"vllm serve exited before /health became ready (exit {proc.returncode}).")
+        try:
+            with opener.open(urllib.request.Request(f"http://127.0.0.1:{port}/health"), timeout=5) as resp:
+                if resp.status == 200:
+                    return
+                last = f"HTTP {resp.status}"
+        except urllib.error.HTTPError as error:
+            last = f"HTTP {error.code}"
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            last = str(error)
+        time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+    raise RecipeSmokeError(f"/health did not return HTTP 200 within {timeout}s (last: {last}).")
+
+
+def validate_smoke_response(stdout: str) -> str:
+    body, sep, status_text = stdout.rpartition("\n")
+    if not sep:
+        raise RecipeSmokeError(f"curl smoke request produced no HTTP status: {stdout[:500]}")
+    try:
+        status = int(status_text.strip())
+    except ValueError:
+        raise RecipeSmokeError(f"curl smoke request produced an invalid HTTP status: {status_text!r}") from None
+    if status != 200:
+        raise RecipeSmokeError(f"curl smoke request failed with HTTP {status}: {body[:500]}")
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError:
+        raise RecipeSmokeError(f"curl smoke response is not a JSON object: {body[:500]}") from None
+    if not isinstance(payload, dict):
+        raise RecipeSmokeError(f"curl smoke response is not a JSON object: {body[:500]}")
+    for choice in payload.get("choices") or []:
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if isinstance(message, dict):
+            for key in ("content", "reasoning_content", "reasoning"):
+                if isinstance(message.get(key), str) and message[key].strip():
+                    return message[key].strip()
+        if isinstance(choice, dict) and isinstance(choice.get("text"), str) and choice["text"].strip():
+            return choice["text"].strip()
+    raise RecipeSmokeError(f"curl smoke response returned empty text: {body[:500]}")
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "posix":
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        else:
+            proc.terminate()
+        proc.wait(timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        with contextlib.suppress(OSError):
+            proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+            proc.wait(timeout=10)
+
+
+def run_probe(
+    spec: dict[str, Any],
+    log_path: Path,
+    startup_timeout: float = STARTUP_TIMEOUT,
+    poll_interval: float = 2.0,
+    curl_timeout: int = CURL_TIMEOUT,
+) -> int:
+    started, proc = time.monotonic(), None
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("w", encoding="utf-8", errors="replace") as log_file:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = int(sock.getsockname()[1])
+            argv, env = _probe_server_argv(spec, port)
+            print(f"Starting Recipe server on {port}.", flush=True)
+            proc = subprocess.Popen(argv, env=env, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True)
+            _wait_health(proc, port, startup_timeout, poll_interval)
+            smoke = spec.get("smoke") or {}
+            payload = {
+                "model": str(spec["model"]),
+                "messages": [{"role": "user", "content": str(smoke.get("prompt") or PROMPT)}],
+                "max_tokens": int(smoke.get("max_tokens") or MAX_TOKENS),
+                "stream": False,
+            }
+            timeout = int(smoke.get("curl_timeout_seconds") or curl_timeout)
+            command = [
+                "curl",
+                "--silent",
+                "--show-error",
+                "--noproxy",
+                "*",
+                "--max-time",
+                str(timeout),
+                "--write-out",
+                "\n%{http_code}",
+                "-H",
+                "Content-Type: application/json",
+                "-H",
+                "Authorization: Bearer token-abc123",
+                "--data-binary",
+                json.dumps(payload, ensure_ascii=False),
+                f"http://127.0.0.1:{port}/v1/chat/completions",
+            ]
+            completed = subprocess.run(command, capture_output=True, timeout=timeout + 15, check=False)
+            stdout = completed.stdout.decode("utf-8", errors="replace")
+            stderr = completed.stderr.decode("utf-8", errors="replace")
+            if completed.returncode != 0:
+                raise RecipeSmokeError(
+                    f"curl smoke request failed (exit {completed.returncode}): {stderr.strip() or stdout[:500]}"
+                )
+            text = validate_smoke_response(stdout)
+            print(
+                f"Recipe smoke request succeeded (HTTP 200, {len(text)} chars, {time.monotonic() - started:.1f}s).",
+                flush=True,
+            )
+            return 0
+        except (RecipeSmokeError, subprocess.TimeoutExpired, OSError, KeyError, ValueError) as error:
+            print(f"::error::{error}", file=sys.stderr, flush=True)
+            with contextlib.suppress(OSError):
+                print(log_path.read_text(encoding="utf-8", errors="replace")[-4000:], file=sys.stderr, flush=True)
+            return 1
+        finally:
+            if proc is not None:
+                _stop(proc)
+
+
+def cmd_probe(flags: dict[str, str]) -> int:
+    spec = json.loads(Path(flags.get("spec-file", "")).read_text(encoding="utf-8"))
+    if not isinstance(spec, dict):
+        raise RecipeSmokeError("Recipe smoke spec is not a JSON object.")
+    return run_probe(spec, Path(flags.get("log-file", "")))
+
+
+COMMANDS = {"handle": cmd_handle, "resolve": cmd_resolve, "probe": cmd_probe, "report": cmd_report}
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    argv = list(sys.argv[1:] if argv is None else argv)
     try:
-        return int(args.func(args))
-    except RecipeSmokeError as error:
+        command, flags = _flags(argv)
+        if command not in COMMANDS:
+            raise RecipeSmokeError(f"Unknown subcommand {command!r}.")
+        return int(COMMANDS[command](flags))
+    except (RecipeSmokeError, OSError, KeyError, ValueError, TypeError, json.JSONDecodeError) as error:
         print(f"::error::{error}", file=sys.stderr)
-        _write_error_output(args, str(error))
-        return 1
-    except (OSError, KeyError, ValueError, TypeError, AttributeError, json.JSONDecodeError) as error:
-        print(f"::error::{error}", file=sys.stderr)
-        _write_error_output(args, str(error))
+        for index, token in enumerate(argv[:-1]):
+            if token == "--github-output":
+                with open(argv[index + 1], "a", encoding="utf-8") as handle:
+                    handle.write(f"error={str(error).replace(chr(10), ' ')[:500]}\n")
         return 1
 
 

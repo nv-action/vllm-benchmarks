@@ -3,6 +3,8 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import os
+import sys
 import urllib.error
 from pathlib import Path
 from typing import Any
@@ -57,20 +59,33 @@ def _render(**overrides: Any) -> dict[str, Any]:
 
 
 class FakeGitHub:
-    def __init__(self, files: list[dict[str, Any]] | None = None):
-        self.files = files or [{"status": "modified", "filename": "recipes/overlays/Qwen/Qwen3.8-27B.yaml"}]
-        self.pull = {"number": 42, "state": "open", "base": {"ref": "main"}, "head": {"sha": HEAD}}
+    def __init__(self):
+        self.pull = {
+            "number": 42,
+            "state": "open",
+            "base": {"ref": "main"},
+            "head": {"sha": HEAD},
+            "user": {"login": "author"},
+        }
         self.comments: list[dict[str, Any]] = []
+        self.issue_comments: list[str] = []
         self.labels: set[str] = set()
         self.nudged: list[int] = []
+        self.reactions: list[str] = []
+        self.permission: dict[str, Any] = {"role_name": "triage"}
+        self.dispatch_status = 204
         self._next_id = 500
 
     def request(self, method: str, path: str, token: str, payload: dict[str, Any] | None = None):
         base = "/repos/o/r"
         if method == "GET" and path == f"{base}/pulls/42":
             return 200, self.pull
+        if method == "GET" and path == f"{base}/issues/comments/7":
+            return 200, {"id": 7, "body": "/ci recipe", "user": {"login": "author", "type": "User"}}
+        if method == "GET" and path.startswith(f"{base}/collaborators/"):
+            return 200, self.permission
         if method == "GET" and path.startswith(f"{base}/pulls/42/files"):
-            return 200, self.files
+            return 200, [{"status": "modified", "filename": "recipes/overlays/Qwen/Qwen3.8-27B.yaml"}]
         if method == "GET" and path.startswith(f"{base}/issues/42/comments"):
             return 200, list(self.comments)
         if method == "POST" and path == f"{base}/issues/42/comments":
@@ -81,6 +96,7 @@ class FakeGitHub:
             }
             self._next_id += 1
             self.comments.append(comment)
+            self.issue_comments.append(payload["body"])
             return 201, comment
         if method == "PATCH" and path.startswith(f"{base}/issues/comments/"):
             cid = int(path.rsplit("/", 1)[1])
@@ -89,21 +105,26 @@ class FakeGitHub:
                     comment["body"] = payload["body"]
                     return 200, comment
             return 404, None
-        if method == "GET" and path.startswith(f"{base}/labels/"):
-            name = path.rsplit("/", 1)[1]
-            return (200, {"name": name}) if name in self.labels else (404, None)
         if method == "POST" and path == f"{base}/labels":
+            if payload["name"] in self.labels:
+                return 422, {"message": "already_exists"}
             self.labels.add(payload["name"])
             return 201, payload
         if method == "POST" and path == f"{base}/issues/42/labels":
             self.labels.update(payload["labels"])
             return 200, []
+        if method == "POST" and path == f"{base}/issues/comments/7/reactions":
+            self.reactions.append(payload["content"])
+            return 201, {}
+        if method == "POST" and path == f"{base}/actions/workflows/recipe_smoke.yaml/dispatches":
+            self.inputs = payload.get("inputs")
+            return self.dispatch_status, None
         raise AssertionError(f"unexpected GitHub call {method} {path}")
 
     def json(self, method: str, path: str, token: str, payload: dict[str, Any] | None = None):
         status, data = self.request(method, path, token, payload)
         if status >= 300:
-            raise rs.RecipeSmokeError(f"GitHub API {method} {path} failed with HTTP {status}.")
+            raise rs.RecipeSmokeError(f"GitHub API {method} {path} returned HTTP {status}")
         return data
 
     def meta(self) -> dict[str, Any] | None:
@@ -120,7 +141,7 @@ def gh(monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
     monkeypatch.setenv("GH_TOKEN", "tok")
     monkeypatch.setattr(rs, "_gh", fake.request)
     monkeypatch.setattr(rs, "_gh_ok", fake.json)
-    monkeypatch.setattr(rs, "nudge_gate", lambda repo, token, pull: fake.nudged.append(int(pull["number"])))
+    monkeypatch.setattr(rs, "_nudge", lambda repo, token, pull: fake.nudged.append(int(pull["number"])))
     return fake
 
 
@@ -133,39 +154,8 @@ def _env(monkeypatch: pytest.MonkeyPatch, args: str = "", *, head: str = HEAD) -
     monkeypatch.delenv("RECIPES_PREVIEW_SOURCE", raising=False)
 
 
-def _register(fake: FakeGitHub) -> None:
-    assert (
-        rs.main(["register", "--pr-number", "42", "--head-sha", HEAD, "--request-id", "comment-7", "--comment-id", "7"])
-        == 0
-    )
-
-
-def _write_state(fake: FakeGitHub, meta: dict[str, Any]) -> None:
-    fake.comments.append(
-        {
-            "id": 700,
-            "body": rs.state_comment_body(meta, "state"),
-            "user": {"login": "github-actions[bot]", "type": "Bot"},
-        }
-    )
-
-
-def _state(**request_overrides: Any) -> dict[str, Any]:
-    request = {
-        "request_id": "comment-7",
-        "comment_id": 7,
-        "head_sha": HEAD,
-        "state": "prepared",
-        "recipe_id": HF_ID,
-        "hardware": "ascend_910b",
-        "variant": "ascend_w8a8",
-        "preview_url": rs.default_preview_url("vllm-ascend", 42),
-        "preview_pr": 42,
-        "preview_commit": HEAD,
-        "preview_digest": "d" * 64,
-    }
-    request.update(request_overrides)
-    return {"repo": "o/r", "pr_number": 42, "request": request, "scopes": {}}
+def _register(gh: FakeGitHub) -> None:
+    rs._register("o/r", "tok", gh.pull, "comment-7", 7)
 
 
 @pytest.mark.parametrize(
@@ -182,88 +172,51 @@ def _state(**request_overrides: Any) -> dict[str, Any]:
 )
 def test_parse_command_args_rejects_bad_input(raw: str, needle: str) -> None:
     with pytest.raises(rs.RecipeSmokeError, match=needle):
-        rs.parse_command_args(raw)
+        rs._parse_args(raw)
 
 
 def test_parse_command_args_accepts_options() -> None:
-    parsed = rs.parse_command_args(
-        "--recipe Qwen/Qwen3.8-27B --hardware=ascend_910b --variant ascend_w8a8 --recipe-pr 99 "
+    parsed = rs._parse_args(
+        "--recipe Qwen/Qwen3.8-27B --recipe-pr 99 "
         "--preview-url https://vllm-recipes-git-preview-vllm-ascend-pr-99-inferact-inc.vercel.app"
     )
-    assert parsed == {
-        "recipe": HF_ID,
-        "hardware": "ascend_910b",
-        "variant": "ascend_w8a8",
-        "recipe_pr": 99,
-        "preview_url": "https://vllm-recipes-git-preview-vllm-ascend-pr-99-inferact-inc.vercel.app",
-    }
+    assert parsed["recipe"] == HF_ID and parsed["recipe_pr"] == 99
 
 
 def test_recipe_file_discovery_rename_removal_and_pagination(monkeypatch: pytest.MonkeyPatch) -> None:
     files = [
-        {
-            "status": "renamed",
-            "filename": "recipes/overlays/Qwen/Qwen3.8-27B.yaml",
-            "previous_filename": "recipes/overlays/Qwen/old.yaml",
-        },
+        {"status": "renamed", "filename": "recipes/overlays/Qwen/Qwen3.8-27B.yaml"},
         {"status": "removed", "filename": "recipes/overlays/Qwen/Removed.yaml"},
         {"status": "modified", "filename": "recipes/models/OpenGVLab/InternVL3_5-38B.yaml"},
         {"status": "modified", "filename": "recipes/recipe-overlay-template.yaml"},
     ]
-    assert rs.recipe_ids_from_changed_files(files) == ["OpenGVLab/InternVL3_5-38B", HF_ID]
-    assert (
-        rs.recipe_ids_from_changed_files([{"status": "removed", "filename": "recipes/overlays/Qwen/Removed.yaml"}])
-        == []
-    )
+    assert rs._changed_recipes(files) == ["OpenGVLab/InternVL3_5-38B", HF_ID]
     full_page = [{"status": "modified", "filename": f"recipes/overlays/Qwen/M{i}.yaml"} for i in range(100)]
     monkeypatch.setattr(rs, "_gh_ok", lambda *a, **k: full_page)
     with pytest.raises(rs.RecipeSmokeError, match="too many files"):
-        rs.fetch_pr_files("o/r", 42, "tok")
+        rs._fetch_pr_files("o/r", 42, "tok")
 
 
 def test_preview_url_validation_rejects_production_other_source_and_paths() -> None:
-    base = rs.default_preview_url("vllm-ascend", 42)
-    other = rs.default_preview_url("vllm-ascend", 99)
-    assert rs.validate_preview_url(other, "vllm-ascend") == (other, 99)
+    base = rs._preview_url("vllm-ascend", 42)
+    other = rs._preview_url("vllm-ascend", 99)
+    assert rs._check_preview_url(other, "vllm-ascend") == (other, 99)
     for url, needle in [
         (base.replace("https://", "http://"), "https origin"),
-        ("https://recipes.vllm.ai", "Recipes PR preview"),
-        (base.replace("vllm-ascend", "other"), "Recipes PR preview"),
+        ("https://recipes.vllm.ai", "Recipes preview"),
+        (base.replace("vllm-ascend", "other"), "Recipes preview"),
         (base + "/model.json", "https origin"),
         (base.replace("https://", "https://u:p@"), "https origin"),
         (base + ":abc", "malformed"),
-        (base + ":99999", "malformed"),
     ]:
         with pytest.raises(rs.RecipeSmokeError, match=needle):
-            rs.validate_preview_url(url, "vllm-ascend")
+            rs._check_preview_url(url, "vllm-ascend")
 
 
-def test_select_recipe_selection_new_and_old_schema() -> None:
-    assert rs.select_recipe_selection(_metadata(), HF_ID, None, None) == ("ascend_910b", "ascend_w8a8")
-    assert rs.select_recipe_selection(_metadata(), HF_ID, "ascend_910c", None) == ("ascend_910c", "ascend_w8a8")
-    for hw, var, needle in [
-        ("ascend_950dt", None, "unsupported"),
-        ("ascend_910b", "bad", "not offered"),
-        ("ascend_910x", None, "does not declare"),
-        ("h100", None, "only supports Ascend"),
-    ]:
-        with pytest.raises(rs.RecipeSmokeError, match=needle):
-            rs.select_recipe_selection(_metadata(), HF_ID, hw, var)
-    old = {
-        "hf_id": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
-        "meta": {"hardware": {"ascend_910c": "verified"}, "default_hardware": "ascend_910c"},
-        "recommended_command": {"hardware": "ascend_910c", "variant": "default"},
-        "variants": {
-            "bf16_generic": {"supported_hardware": ["h100"]},
-            "default": {"supported_hardware": ["ascend_910c"], "hardware_overrides": {"ascend_910c": {}}},
-            "bf16": {"supported_hardware": ["ascend_910c"]},
-        },
-    }
-    old_id = "Qwen/Qwen3-Coder-30B-A3B-Instruct"
-    assert rs.select_recipe_selection(old, old_id, None, None) == ("ascend_910c", "default")
-    assert rs.select_recipe_selection(old, old_id, "ascend_910c", "bf16") == ("ascend_910c", "bf16")
-    with pytest.raises(rs.RecipeSmokeError, match="not offered"):
-        rs.select_recipe_selection(old, old_id, "ascend_910c", "bf16_generic")
+def test_select_recipe_selection_defaults_to_supported_ascend_hardware() -> None:
+    assert rs.select_recipe_selection(_metadata(), HF_ID) == ("ascend_910b", "ascend_w8a8")
+    with pytest.raises(rs.RecipeSmokeError, match="no supported Ascend"):
+        rs.select_recipe_selection({"hf_id": HF_ID, "meta": {"hardware": {"ascend_910b": "unsupported"}}}, HF_ID)
 
 
 def test_probe_spec_keeps_raw_env_and_validates_render() -> None:
@@ -273,11 +226,10 @@ def test_probe_spec_keeps_raw_env_and_validates_render() -> None:
         head_sha=HEAD,
         request_id="comment-7",
         comment_id=7,
-        preview_url=rs.default_preview_url("vllm-ascend", 42),
+        preview_url=rs._preview_url("vllm-ascend", 42),
         preview_pr=42,
         source="vllm-ascend",
         preview_commit=HEAD,
-        digest="d" * 64,
         hf_id=HF_ID,
         hardware="ascend_910b",
         variant="ascend_w8a8",
@@ -290,47 +242,25 @@ def test_probe_spec_keeps_raw_env_and_validates_render() -> None:
     assert rs.required_device_count(["vllm", "serve", "M", "--tensor_parallel_size", "4"]) == 4
     assert rs.runner_for("ascend_950dt", 4) == ("linux-aarch64-a5-8", "a5")
     for overrides, needle in [
-        ({"selection": {"hardware": "ascend_910b", "variant": "ascend_w8a8", "adjusted": ["tp"]}}, "adjusted"),
+        ({"selection": {"hardware": "ascend_910b", "variant": "ascend_w8a8", "adjusted": ["tp"]}}, "selection"),
         ({"deploy_type": "pd_cluster", "node_count": 2}, "single_node"),
         ({"argv": ["vllm", "serve", "M", "--data-parallel-address", "x"]}, "remote topology"),
-        (
-            {"argv": ["vllm", "serve", "M", "--data-parallel-size", "2", "--data-parallel-size-local", "2"]},
-            "both --data-parallel-size",
-        ),
         ({"argv": ["vllm", "serve"]}, "Malformed"),
-        ({"argv": ["vllm", "serve", "M", "--tensor-parallel-size"]}, "requires a value"),
+        ({"argv": ["vllm", "serve", "M", "--tensor-parallel-size"]}, "must be an integer"),
         ({"env": {"ASCEND_RT_VISIBLE_DEVICES": "0,1"}}, "fewer than"),
     ]:
-        render = _render(**overrides)
         with pytest.raises(rs.RecipeSmokeError, match=needle):
-            if overrides.get("env"):
-                rs.build_probe_spec(
-                    repo="o/r",
-                    pr_number=42,
-                    head_sha=HEAD,
-                    request_id="comment-7",
-                    comment_id=7,
-                    preview_url=rs.default_preview_url("vllm-ascend", 42),
-                    preview_pr=42,
-                    source="vllm-ascend",
-                    preview_commit=HEAD,
-                    digest="d" * 64,
-                    hf_id=HF_ID,
-                    hardware="ascend_910b",
-                    variant="ascend_w8a8",
-                    render=render,
-                )
-            else:
-                rs.validate_render(render, HF_ID, "ascend_910b", "ascend_w8a8")
+            rs.validate_render(_render(**overrides), HF_ID, "ascend_910b", "ascend_w8a8")
     with pytest.raises(rs.RecipeSmokeError, match="exceed"):
         rs.runner_for("ascend_910b", 16)
 
 
 def test_preview_fetch_rejects_redirects_url_changes_and_http_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     base = "https://vllm-recipes-git-preview-vllm-ascend-pr-42-inferact-inc.vercel.app"
-    render = _render()
-    assert rs.extract_preview_commit(_metadata(), render, "vllm-ascend") == HEAD
-    assert rs.sha_matches(HEAD[:12], HEAD) and not rs.sha_matches(OLD[:12], HEAD)
+    assert rs._source_commit(_metadata(), "vllm-ascend") is None
+    assert rs._source_commit(_render(), "vllm-ascend") == HEAD
+    assert rs._source_commit({"source": {"sha": HEAD}}, "vllm-ascend") == HEAD
+    assert rs._sha_matches(HEAD[:12], HEAD) and not rs._sha_matches(OLD[:12], HEAD)
 
     class Opener:
         def __init__(self, mode: str):
@@ -359,163 +289,52 @@ def test_preview_fetch_rejects_redirects_url_changes_and_http_errors(monkeypatch
     for mode, needle in [("redirect", "redirects are refused"), ("http", "Could not fetch"), ("change", "changed URL")]:
         monkeypatch.setattr(rs.urllib.request, "build_opener", lambda *a, m=mode, **k: Opener(m))
         with pytest.raises(rs.RecipeSmokeError, match=needle):
-            rs.fetch_json(base + "/Qwen/Qwen3.8-27B.json")
+            rs._fetch_json(base + "/Qwen/Qwen3.8-27B.json")
 
 
 def test_register_resolve_report_and_state_binding(
     gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _register(gh)
-    meta = gh.meta()
-    assert meta["request"]["state"] == "queued" and "recipe-failure" in gh.labels and gh.nudged == [42]
-    fetched: list[str] = []
-
-    def fake_fetch(url: str, timeout: int = 20) -> dict[str, Any]:
-        fetched.append(url)
-        return _metadata() if url.endswith(f"/{HF_ID}.json") else _render()
-
-    monkeypatch.setattr(rs, "fetch_json", fake_fetch)
+    assert gh.meta()["request"]["state"] == "queued" and "recipe-failure" in gh.labels and gh.nudged == [42]
+    monkeypatch.setattr(rs, "_fetch_json", lambda url: _metadata() if url.endswith(f"/{HF_ID}.json") else _render())
     _env(monkeypatch)
     output = tmp_path / "out.txt"
     assert rs.main(["resolve", "--github-output", str(output)]) == 0
     outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines() if "=" in line)
     spec = json.loads(base64.b64decode(outputs["spec_b64"]))
-    assert spec["preview_pr"] == 42 and spec["preview_commit"] == HEAD and spec["head_sha"] == HEAD
-    assert spec["env"]["LD_LIBRARY_PATH"] == "/opt/custom:$LD_LIBRARY_PATH"
+    assert set(outputs) == {"spec_b64", "runner", "chip"} and spec["preview_commit"] == HEAD
     assert gh.meta()["request"]["state"] == "prepared"
-    assert all(url.startswith(rs.default_preview_url("vllm-ascend", 42)) for url in fetched)
 
-    # Another PR's preview can be used explicitly.
     _env(monkeypatch, "--recipe-pr 99")
-    assert rs.main(["resolve", "--github-output", str(tmp_path / "out2.txt")]) == 0
-    assert "preview_pr=99" in (tmp_path / "out2.txt").read_text(encoding="utf-8")
+    out2 = tmp_path / "out2.txt"
+    assert rs.main(["resolve", "--github-output", str(out2)]) == 0
+    assert gh.meta()["request"]["preview_pr"] == 99 and "runner=" in out2.read_text(encoding="utf-8")
 
-    # report failure records scoped failure; other scope success keeps it sticky.
-    base = [
-        "report",
-        "--pr-number",
-        "42",
-        "--request-id",
-        "comment-7",
-        "--comment-id",
-        "7",
-        "--head-sha",
-        HEAD,
-        "--preview-url",
-        rs.default_preview_url("vllm-ascend", 42),
-        "--preview-pr",
-        "42",
-        "--preview-digest",
-        "a" * 64,
-        "--run-url",
-        "https://example/run/1",
-    ]
+    base = ["report", "--pr-number", "42", "--request-id", "comment-7", "--comment-id", "7", "--head-sha", HEAD]
     before = gh.comments[0]["body"]
     assert rs.main([*base, "--result", "cancelled"]) == 0 and gh.comments[0]["body"] == before
-    assert (
-        rs.main(
-            [
-                *base,
-                "--result",
-                "failure",
-                "--hf-id",
-                HF_ID,
-                "--hardware",
-                "ascend_910b",
-                "--variant",
-                "ascend_w8a8",
-                "--error",
-                "boom",
-            ]
-        )
-        == 0
-    )
+    assert rs.main([*base, "--result", "failure", "--error", "boom"]) == 0
     meta = gh.meta()
-    assert meta["request"]["state"] == "failure" and f"{HF_ID}|ascend_910b|ascend_w8a8" in meta["scopes"]
+    assert meta["request"]["state"] == "failure" and meta["request"]["recipe_id"] == HF_ID
     assert "recipe-failure" in gh.comments[0]["body"]
 
     meta["request"].update({"request_id": "comment-8", "comment_id": 8, "state": "prepared"})
     gh.comments[0]["body"] = rs.state_comment_body(meta, "state")
     assert (
         rs.main(
-            [
-                "report",
-                "--pr-number",
-                "42",
-                "--request-id",
-                "comment-8",
-                "--comment-id",
-                "8",
-                "--head-sha",
-                HEAD,
-                "--result",
-                "success",
-                "--hf-id",
-                "Qwen/Qwen3.5-27B",
-                "--hardware",
-                "ascend_910b",
-                "--variant",
-                "ascend_w8a8",
-                "--preview-url",
-                rs.default_preview_url("vllm-ascend", 42),
-                "--preview-pr",
-                "42",
-                "--preview-digest",
-                "b" * 64,
-            ]
+            ["report", "--pr-number", "42", "--request-id", "comment-8", "--comment-id", "8", "--result", "success"]
         )
         == 0
     )
-    meta = gh.meta()
-    assert meta["scopes"][f"{HF_ID}|ascend_910b|ascend_w8a8"]["status"] == "failure"
-    assert meta["scopes"]["Qwen/Qwen3.5-27B|ascend_910b|ascend_w8a8"]["status"] == "success"
-    assert "Unresolved scoped failures" in gh.comments[0]["body"]
+    assert gh.meta()["scopes"][f"{HF_ID}|ascend_910b|ascend_w8a8"]["status"] == "success"
+    assert rs.main([*base, "--result", "failure"]) == 0
+    assert "stale" not in gh.meta()["request"]["state"]
 
-    # Old request id is ignored; moved PR head marks the request stale without clearing.
-    before = gh.comments[0]["body"]
-    assert (
-        rs.main(
-            [
-                "report",
-                "--pr-number",
-                "42",
-                "--request-id",
-                "comment-7",
-                "--comment-id",
-                "7",
-                "--head-sha",
-                HEAD,
-                "--result",
-                "failure",
-            ]
-        )
-        == 0
-        and gh.comments[0]["body"] == before
-    )
     gh.pull["head"]["sha"] = OLD
     assert (
         rs.main(
-            [
-                "report",
-                "--pr-number",
-                "42",
-                "--request-id",
-                "comment-8",
-                "--comment-id",
-                "8",
-                "--head-sha",
-                HEAD,
-                "--result",
-                "success",
-                "--hf-id",
-                "Qwen/Qwen3.5-27B",
-                "--hardware",
-                "ascend_910b",
-                "--variant",
-                "ascend_w8a8",
-                "--preview-digest",
-                "b" * 64,
-            ]
+            ["report", "--pr-number", "42", "--request-id", "comment-8", "--comment-id", "8", "--result", "success"]
         )
         == 0
     )
@@ -526,7 +345,7 @@ def test_resolve_rejects_stale_or_missing_preview_and_unregistered_dispatch(
     gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _env(monkeypatch)
-    assert rs.main(["resolve"]) == 1  # unregistered
+    assert rs.main(["resolve"]) == 1
     _register(gh)
     for render, meta_override, needle in [
         (_render(source={"overlays": [{"source": "vllm-ascend", "sha": OLD}]}), None, "wait for rebuild"),
@@ -536,9 +355,7 @@ def test_resolve_rejects_stale_or_missing_preview_and_unregistered_dispatch(
         meta = _metadata()
         if meta_override:
             meta.update(meta_override)
-        monkeypatch.setattr(
-            rs, "fetch_json", lambda url, timeout=20, m=meta, r=render: m if url.endswith(f"/{HF_ID}.json") else r
-        )
+        monkeypatch.setattr(rs, "_fetch_json", lambda url, m=meta, r=render: m if url.endswith(f"/{HF_ID}.json") else r)
         _env(monkeypatch)
         assert rs.main(["resolve"]) == 1
     _env(monkeypatch, "--preview-url https://recipes.vllm.ai")
@@ -548,50 +365,191 @@ def test_resolve_rejects_stale_or_missing_preview_and_unregistered_dispatch(
         "--recipe Qwen/Qwen3.8-27B --recipe-pr 99 --preview-url https://vllm-recipes-git-preview-vllm-ascend-pr-100-inferact-inc.vercel.app",
     )
     assert rs.main(["resolve"]) == 1
-    # Generic exceptions also write an error output for the PR comment.
     _env(monkeypatch)
-    monkeypatch.setattr(rs, "fetch_json", lambda *a, **k: (_ for _ in ()).throw(ValueError("bad preview")))
+    monkeypatch.setattr(rs, "_fetch_json", lambda *a, **k: (_ for _ in ()).throw(ValueError("bad preview")))
     out = tmp_path / "err.txt"
     assert rs.main(["resolve", "--github-output", str(out)]) == 1 and "error=bad preview" in out.read_text(
         encoding="utf-8"
     )
 
 
+def test_handle_validates_authorizes_registers_and_dispatches(gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DISPATCH_TOKEN", "pat")
+    assert (
+        rs.main(["handle", "--pr", "42", "--comment", "7", "--actor", "author", "--payload-repo", "o/r", "--args", ""])
+        == 0
+    )
+    assert gh.meta()["request"]["state"] == "queued" and gh.inputs["request_id"] == "comment-7"
+    assert "recipe-failure" in gh.labels and gh.reactions == ["rocket"] and gh.issue_comments
+    gh.dispatch_status = 500
+    gh.pull["head"]["sha"] = HEAD
+    assert (
+        rs.main(["handle", "--pr", "42", "--comment", "7", "--actor", "author", "--payload-repo", "o/r", "--args", ""])
+        == 1
+    )
+    assert gh.meta()["request"]["state"] == "failure" and gh.reactions[-1] == "confused"
+    gh.pull["user"] = {"login": "someone-else"}
+    gh.permission = {"role_name": "read"}
+    assert (
+        rs.main(["handle", "--pr", "42", "--comment", "7", "--actor", "author", "--payload-repo", "o/r", "--args", ""])
+        == 1
+    )
+    assert any("rejected" in body for body in gh.issue_comments)
+
+
 def test_recipe_failure_label_creation_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[str, str, dict[str, Any] | None]] = []
+    calls: list[tuple[str, str, str, dict[str, Any] | None]] = []
 
     def fake(method: str, path: str, token: str, payload: dict[str, Any] | None = None):
-        calls.append((method, path, payload))
-        return (404, None) if method == "GET" else (422, None)
+        calls.append((method, path, token, payload))
+        return (200, None) if path.endswith("/issues/42/labels") else (422, None)
 
     monkeypatch.setattr(rs, "_gh", fake)
     rs.ensure_label("o/r", "tok", rs.RECIPE_LABEL)
-    assert calls[0][1] == "/repos/o/r/labels/recipe-failure"
-    assert calls[1][0] == "POST" and calls[1][2]["name"] == "recipe-failure"
-    monkeypatch.setattr(rs, "_gh", lambda *a, **k: (200, {"name": "recipe-failure"}))
-    rs.ensure_label("o/r", "tok", rs.RECIPE_LABEL)
-
-
-def test_dispatch_failed_records_blocking_state(gh: FakeGitHub) -> None:
-    _register(gh)
-    assert (
-        rs.main(
-            [
-                "report",
-                "--pr-number",
-                "42",
-                "--request-id",
-                "comment-7",
-                "--comment-id",
-                "7",
-                "--result",
-                "failure",
-                "--error",
-                "dispatch down",
-            ]
+    assert calls == [
+        (
+            "POST",
+            "/repos/o/r/labels",
+            "tok",
+            {"name": "recipe-failure", "color": "d73a4a", "description": rs.LABEL_DESCRIPTION},
         )
-        == 0
+    ]
+    rs.ensure_label("o/r", "tok", rs.RECIPE_LABEL)
+    assert len(calls) == 2
+
+
+def test_curl_command_and_response_validation() -> None:
+    assert (
+        rs.validate_smoke_response(
+            json.dumps({"choices": [{"message": {"content": "你好！"}}]}, ensure_ascii=False) + "\n200"
+        )
+        == "你好！"
     )
-    meta = gh.meta()
-    assert meta["request"]["state"] == "failure" and meta["scopes"]["_preflight"]["status"] == "failure"
-    assert "recipe-failure" in gh.comments[0]["body"] and gh.nudged == [42]
+    assert (
+        rs.validate_smoke_response(
+            json.dumps({"choices": [{"message": {"content": "", "reasoning_content": "thinking"}}]}) + "\n200"
+        )
+        == "thinking"
+    )
+    for stdout, needle in [
+        ("oops", "no HTTP status"),
+        ("err\n500", "HTTP 500"),
+        (json.dumps({"choices": [{"message": {"content": " "}}]}) + "\n200", "empty text"),
+        ("not-json\n200", "not a JSON object"),
+    ]:
+        with pytest.raises(rs.RecipeSmokeError, match=needle):
+            rs.validate_smoke_response(stdout)
+
+
+def test_probe_expands_npu_env_only_on_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/usr/local/Ascend/driver/lib64")
+    monkeypatch.setenv("LD_PRELOAD", "/usr/lib/libjemalloc.so.2")
+    spec, _, _ = rs.build_probe_spec(
+        repo="o/r",
+        pr_number=42,
+        head_sha=HEAD,
+        request_id="comment-7",
+        comment_id=7,
+        preview_url=rs._preview_url("vllm-ascend", 42),
+        preview_pr=42,
+        source="vllm-ascend",
+        preview_commit=HEAD,
+        hf_id=HF_ID,
+        hardware="ascend_910b",
+        variant="ascend_w8a8",
+        render=_render(
+            env={
+                "LD_LIBRARY_PATH": "$LD_LIBRARY_PATH:/usr/local/lib",
+                "LD_PRELOAD": "/opt/keep.so:$LD_PRELOAD",
+                "HCCL_BUFFSIZE": "512",
+            }
+        ),
+    )
+    argv, env = rs._probe_server_argv(spec, 18080)
+    assert env["LD_LIBRARY_PATH"] == "/usr/local/Ascend/driver/lib64:/usr/local/lib"
+    assert env["LD_PRELOAD"] == "/opt/keep.so:/usr/lib/libjemalloc.so.2"
+    assert env["HCCL_BUFFSIZE"] == "512" and env["SERVER_PORT"] == "18080" and argv[-2:] == ["--port", "18080"]
+
+
+SERVER = r"""
+import http.server, json, socketserver, sys
+port, count_file, mode = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+state = {"health": 0, "chat": 0}
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        state["health"] += 1
+        code = 503 if self.path == "/health" and state["health"] <= 2 else 200
+        self.send_response(code); self.end_headers()
+    def do_POST(self):
+        state["chat"] += 1
+        open(count_file, "w").write(str(state["chat"]))
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if mode == "http500":
+            self.send_response(500); self.end_headers(); self.wfile.write(b"err"); return
+        text = "" if mode == "empty" else "你好！"
+        data = json.dumps({"choices": [{"message": {"content": text}}]}, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+with socketserver.TCPServer(("127.0.0.1", port), H) as srv:
+    srv.serve_forever()
+"""
+
+
+@pytest.mark.parametrize(("mode", "ok"), [("ok", True), ("empty", False), ("http500", False)])
+def test_run_probe_counts_exactly_one_request_and_retries_503(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str, ok: bool
+) -> None:
+    script = tmp_path / "server.py"
+    script.write_text(SERVER, encoding="utf-8")
+    count_file = tmp_path / "count.txt"
+    monkeypatch.setattr(
+        rs,
+        "_probe_server_argv",
+        lambda spec, port: ([sys.executable, str(script), str(port), str(count_file), mode], os.environ.copy()),
+    )
+    spec, _, _ = rs.build_probe_spec(
+        repo="o/r",
+        pr_number=42,
+        head_sha=HEAD,
+        request_id="comment-7",
+        comment_id=7,
+        preview_url=rs._preview_url("vllm-ascend", 42),
+        preview_pr=42,
+        source="vllm-ascend",
+        preview_commit=HEAD,
+        hf_id=HF_ID,
+        hardware="ascend_910b",
+        variant="ascend_w8a8",
+        render=_render(),
+    )
+    rc = rs.run_probe(spec, tmp_path / "server.log", startup_timeout=15, poll_interval=0.05, curl_timeout=10)
+    assert rc == (0 if ok else 1)
+    if ok:
+        assert count_file.read_text() == "1"
+    else:
+        assert count_file.read_text() == "1"
+
+
+def test_run_probe_fails_when_server_exits_before_ready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(
+        rs, "_probe_server_argv", lambda spec, port: ([sys.executable, "-c", "raise SystemExit(3)"], os.environ.copy())
+    )
+    spec, _, _ = rs.build_probe_spec(
+        repo="o/r",
+        pr_number=42,
+        head_sha=HEAD,
+        request_id="comment-7",
+        comment_id=7,
+        preview_url=rs._preview_url("vllm-ascend", 42),
+        preview_pr=42,
+        source="vllm-ascend",
+        preview_commit=HEAD,
+        hf_id=HF_ID,
+        hardware="ascend_910b",
+        variant="ascend_w8a8",
+        render=_render(),
+    )
+    assert rs.run_probe(spec, tmp_path / "server.log", startup_timeout=5, poll_interval=0.05) == 1

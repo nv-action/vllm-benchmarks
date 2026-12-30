@@ -49,7 +49,6 @@ def test_failure_label_writers_share_one_serialization_group() -> None:
 
 def test_recipe_smoke_uses_trusted_probe_and_verdict_jobs() -> None:
     text = _read("recipe_smoke.yaml")
-    assert "recipe_smoke_probe.py" in text
-    assert "Verify smoke evidence fails closed" in text
+    assert "recipe_smoke.py probe" in text
     assert "Fail unless prepare and smoke succeeded" in text
     assert "test_single_node.py" not in text
