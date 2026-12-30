@@ -74,18 +74,33 @@ class FakeGitHub:
         self.reactions: list[str] = []
         self.permission: dict[str, Any] = {"role_name": "triage"}
         self.dispatch_status = 204
+        self.files = [{"status": "modified", "filename": "recipes/overlays/Qwen/Qwen3.8-27B.yaml", "sha": "s1"}]
+        self.remote_files = [{"status": "modified", "filename": "recipes/overlays/Qwen/Qwen3.8-27B.yaml", "sha": "s1"}]
+        self.remote_head = "c" * 40
+        self.pulls: dict[int, dict[str, Any]] = {42: self.pull, 99: {**self.pull, "head": {"sha": HEAD}}}
+        self.remote_requires_public_read = True
         self._next_id = 500
 
     def request(self, method: str, path: str, token: str, payload: dict[str, Any] | None = None):
         base = "/repos/o/r"
-        if method == "GET" and path == f"{base}/pulls/42":
-            return 200, self.pull
+        prefix = f"{base}/pulls/"
+        if method == "GET" and path.startswith(prefix) and path[len(prefix) :].isdigit():
+            number = int(path[len(prefix) :])
+            return (200, self.pulls[number]) if number in self.pulls else (404, None)
         if method == "GET" and path == f"{base}/issues/comments/7":
             return 200, {"id": 7, "body": "/ci recipe", "user": {"login": "author", "type": "User"}}
         if method == "GET" and path.startswith(f"{base}/collaborators/"):
             return 200, self.permission
-        if method == "GET" and path.startswith(f"{base}/pulls/42/files"):
-            return 200, [{"status": "modified", "filename": "recipes/overlays/Qwen/Qwen3.8-27B.yaml"}]
+        if method == "GET" and path.startswith(prefix) and "/files" in path:
+            number = int(path[len(prefix) :].split("/", 1)[0])
+            return (200, self.files) if number in self.pulls else (404, None)
+        remote_prefix = "/repos/vllm-project/vllm-ascend/pulls/99"
+        if method == "GET" and (path == remote_prefix or path.startswith(remote_prefix + "/files")):
+            if self.remote_requires_public_read and token:
+                return 404, None
+            if path == remote_prefix:
+                return 200, {"number": 99, "state": "open", "head": {"sha": self.remote_head}}
+            return 200, self.remote_files
         if method == "GET" and path.startswith(f"{base}/issues/42/comments"):
             return 200, list(self.comments)
         if method == "POST" and path == f"{base}/issues/42/comments":
@@ -152,6 +167,9 @@ def _env(monkeypatch: pytest.MonkeyPatch, args: str = "", *, head: str = HEAD) -
     monkeypatch.setenv("COMMENT_ID", "7")
     monkeypatch.setenv("COMMAND_ARGS", args)
     monkeypatch.delenv("RECIPES_PREVIEW_SOURCE", raising=False)
+    monkeypatch.delenv("RECIPES_PREVIEW_REPO", raising=False)
+    monkeypatch.setenv("RECIPES_PREVIEW_WAIT_SECONDS", "0")
+    monkeypatch.setenv("RECIPES_PREVIEW_POLL_SECONDS", "0")
 
 
 def _register(gh: FakeGitHub) -> None:
@@ -167,6 +185,7 @@ def _register(gh: FakeGitHub) -> None:
         ("--recipe ../bad", "Invalid Recipe id"),
         ("--recipe-pr 0", "positive integer"),
         ("--recipe-pr abc", "positive integer"),
+        ("--preview-repo bad", "Invalid --preview-repo"),
         ("x" * 513, "too long"),
     ],
 )
@@ -177,10 +196,11 @@ def test_parse_command_args_rejects_bad_input(raw: str, needle: str) -> None:
 
 def test_parse_command_args_accepts_options() -> None:
     parsed = rs._parse_args(
-        "--recipe Qwen/Qwen3.8-27B --recipe-pr 99 "
+        "--recipe Qwen/Qwen3.8-27B --recipe-pr 99 --preview-repo vllm-project/vllm-ascend "
         "--preview-url https://vllm-recipes-git-preview-vllm-ascend-pr-99-inferact-inc.vercel.app"
     )
     assert parsed["recipe"] == HF_ID and parsed["recipe_pr"] == 99
+    assert parsed["preview_repo"] == "vllm-project/vllm-ascend"
 
 
 def test_recipe_file_discovery_rename_removal_and_pagination(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -371,6 +391,66 @@ def test_resolve_rejects_stale_or_missing_preview_and_unregistered_dispatch(
     assert rs.main(["resolve", "--github-output", str(out)]) == 1 and "error=bad preview" in out.read_text(
         encoding="utf-8"
     )
+
+
+def _cross_repo_fetch(monkeypatch: pytest.MonkeyPatch, render_commits: list[str], metadata_failures: int = 0):
+    calls = {"metadata": 0, "render": 0}
+
+    def fetch(url: str) -> dict[str, Any]:
+        if url.endswith(f"/{HF_ID}.json"):
+            calls["metadata"] += 1
+            if calls["metadata"] <= metadata_failures:
+                raise rs.RecipeSmokeError("Recipe preview HTTP 404")
+            return _metadata()
+        calls["render"] += 1
+        commit = render_commits[min(calls["render"] - 1, len(render_commits) - 1)]
+        return _render(source={"overlays": [{"source": "vllm-ascend", "sha": commit}]})
+
+    monkeypatch.setattr(rs, "_fetch_json", fetch)
+    return calls
+
+
+def test_cross_repo_preview_binds_upstream_head_and_waits_for_ready(
+    gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _register(gh)
+    _env(monkeypatch, "--preview-repo vllm-project/vllm-ascend --recipe-pr 99")
+    monkeypatch.setenv("RECIPES_PREVIEW_WAIT_SECONDS", "30")
+    monkeypatch.setenv("RECIPES_PREVIEW_POLL_SECONDS", "0")
+    monkeypatch.setattr(rs.time, "sleep", lambda seconds: None)
+    calls = _cross_repo_fetch(monkeypatch, [OLD, gh.remote_head], metadata_failures=1)
+    output = tmp_path / "cross.txt"
+    assert rs.main(["resolve", "--github-output", str(output)]) == 0
+    lines = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines() if "=" in line)
+    spec = json.loads(base64.b64decode(lines["spec_b64"]))
+    assert spec["head_sha"] == HEAD and spec["preview_commit"] == gh.remote_head
+    request = gh.meta()["request"]
+    assert request["preview_repo"] == "vllm-project/vllm-ascend" and request["preview_pr"] == 99
+    assert request["preview_commit"] == gh.remote_head and request["head_sha"] == HEAD
+    assert calls["metadata"] >= 2 and calls["render"] >= 2
+
+
+def test_cross_repo_preview_rejects_recipe_mismatch(
+    gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _register(gh)
+    gh.remote_files = [{"status": "modified", "filename": "recipes/overlays/Qwen/Qwen3.8-27B.yaml", "sha": "other"}]
+    _env(monkeypatch, "--preview-repo vllm-project/vllm-ascend --recipe-pr 99")
+    _cross_repo_fetch(monkeypatch, [gh.remote_head])
+    output = tmp_path / "mismatch.txt"
+    assert rs.main(["resolve", "--github-output", str(output)]) == 1
+    assert "do not match mirror" in output.read_text(encoding="utf-8")
+
+
+def test_preview_wait_times_out_and_fails_closed(
+    gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _register(gh)
+    _env(monkeypatch, "--preview-repo vllm-project/vllm-ascend --recipe-pr 99")
+    _cross_repo_fetch(monkeypatch, [gh.remote_head], metadata_failures=99)
+    output = tmp_path / "timeout.txt"
+    assert rs.main(["resolve", "--github-output", str(output)]) == 1
+    assert "not ready within" in output.read_text(encoding="utf-8")
 
 
 def test_handle_validates_authorizes_registers_and_dispatches(gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:

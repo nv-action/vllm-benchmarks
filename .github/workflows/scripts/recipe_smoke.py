@@ -46,7 +46,12 @@ IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 PLACEHOLDER_RE = re.compile(r"\$(\w+)|\$\{(\w+)\}")
-OPTION_KEYS = {"--recipe": "recipe", "--preview-url": "preview_url", "--recipe-pr": "recipe_pr"}
+OPTION_KEYS = {
+    "--recipe": "recipe",
+    "--preview-repo": "preview_repo",
+    "--preview-url": "preview_url",
+    "--recipe-pr": "recipe_pr",
+}
 HARDWARE_PREFERENCE = (
     "ascend_910b",
     "ascend_910c",
@@ -87,11 +92,9 @@ class RecipeSmokeError(Exception):
 
 def _gh(method: str, path: str, token: str, payload: dict[str, Any] | None = None) -> tuple[int, Any]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
-        "X-GitHub-Api-Version": API_VERSION,
-    }
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": API_VERSION}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     if data is not None:
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(f"{API_ROOT}{path}", data=data, headers=headers, method=method)
@@ -218,6 +221,8 @@ def _parse_args(raw: str) -> dict[str, Any]:
             raise RecipeSmokeError("--recipe-pr must be a positive integer.") from None
         if parsed["recipe_pr"] <= 0:
             raise RecipeSmokeError("--recipe-pr must be a positive integer.")
+    if parsed["preview_repo"] and not REPO_RE.fullmatch(str(parsed["preview_repo"])):
+        raise RecipeSmokeError(f"Invalid --preview-repo value {parsed['preview_repo']!r}; expected '<owner>/<repo>'.")
     return parsed
 
 
@@ -239,6 +244,75 @@ def _fetch_pr_files(repo: str, pr_number: int, token: str) -> list[dict[str, Any
     if len(batch) >= 100:
         raise RecipeSmokeError(f"PR #{pr_number} changes too many files to infer Recipes; pass --recipe <hf_id>.")
     return [item for item in batch if isinstance(item, dict)]
+
+
+def _preview_files(repo: str, pr_number: int, token: str) -> list[dict[str, Any]]:
+    path = f"/repos/{repo}/pulls/{pr_number}/files?per_page=100"
+    status, batch = _gh("GET", path, token)
+    if status in (401, 403, 404) and token:
+        status, batch = _gh("GET", path, "")
+    if status != 200 or not isinstance(batch, list):
+        raise RecipeSmokeError(f"Could not read files for preview PR {repo}#{pr_number} (HTTP {status}).")
+    if len(batch) >= 100:
+        raise RecipeSmokeError(f"Preview PR {repo}#{pr_number} changes too many files to compare.")
+    return [item for item in batch if isinstance(item, dict)]
+
+
+def _recipe_fingerprint(files: list[dict[str, Any]]) -> dict[str, tuple[Any, Any]]:
+    result = {}
+    for item in files:
+        match = RECIPE_FILE_RE.fullmatch(str(item.get("filename") or ""))
+        if match and not match.group(2).startswith("recipe-overlay-template"):
+            result[str(item.get("filename"))] = (item.get("status"), item.get("sha"))
+    return result
+
+
+def _preview_head(repo: str, pr_number: int, token: str) -> str:
+    path = f"/repos/{repo}/pulls/{pr_number}"
+    status, pull = _gh("GET", path, token)
+    if status in (401, 403, 404) and token:
+        status, pull = _gh("GET", path, "")
+    if status != 200 or not isinstance(pull, dict):
+        raise RecipeSmokeError(f"Could not read preview PR {repo}#{pr_number} (HTTP {status}).")
+    if pull.get("state") != "open":
+        raise RecipeSmokeError(f"Preview PR {repo}#{pr_number} is not open.")
+    head = (pull.get("head") or {}).get("sha")
+    if not isinstance(head, str) or not head:
+        raise RecipeSmokeError(f"Preview PR {repo}#{pr_number} has no head SHA.")
+    return _sha(head, "preview PR head SHA")
+
+
+def _wait_preview(
+    preview_base: str, hf_id: str, expected_commit: str, source: str
+) -> tuple[dict[str, Any], dict[str, Any], str, str, str]:
+    wait_seconds = float(_env("RECIPES_PREVIEW_WAIT_SECONDS") or "900")
+    poll_seconds = float(_env("RECIPES_PREVIEW_POLL_SECONDS") or "20")
+    deadline, last = time.monotonic() + wait_seconds, ""
+    metadata_url = f"{preview_base}/{urllib.parse.quote(hf_id, safe='/')}.json"
+    while True:
+        try:
+            metadata = _fetch_json(metadata_url)
+            hardware, variant = select_recipe_selection(metadata, hf_id)
+            render = _fetch_json(
+                nightly_recipe.recipe_url({"hf_id": hf_id, "hardware": hardware, "variant": variant}, site=preview_base)
+            )
+            meta_commit, render_commit = _source_commit(metadata, source), _source_commit(render, source)
+            if meta_commit and render_commit and not _sha_matches(meta_commit, render_commit):
+                raise RecipeSmokeError("Recipe preview changed between metadata and render reads.")
+            preview_commit = render_commit or meta_commit
+            if not preview_commit:
+                raise RecipeSmokeError("Recipe preview does not expose its source commit SHA.")
+            if not _sha_matches(preview_commit, expected_commit):
+                raise RecipeSmokeError(
+                    f"Recipe preview commit {preview_commit[:12]} does not match expected {expected_commit[:12]}."
+                )
+            return metadata, render, hardware, variant, preview_commit
+        except RecipeSmokeError as error:
+            last = str(error)
+            if time.monotonic() >= deadline:
+                raise RecipeSmokeError(f"Recipe preview not ready within {wait_seconds:g}s: {last}") from None
+            print(f"Waiting for Recipe preview ({last}); retry in {poll_seconds:g}s.", flush=True)
+            time.sleep(min(poll_seconds, max(0.0, deadline - time.monotonic())))
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -646,16 +720,38 @@ def cmd_resolve(flags: dict[str, str]) -> int:
     meta, request = existing["meta"], (existing["meta"].get("request") or {})
     if request.get("request_id") != request_id:
         raise RecipeSmokeError(f"Request {request_id} was superseded by newer request {request.get('request_id')!r}.")
+    preview_repo = str(parsed["preview_repo"] or _env("RECIPES_PREVIEW_REPO") or repo)
+    if not REPO_RE.fullmatch(preview_repo):
+        raise RecipeSmokeError(f"Invalid preview repo: {preview_repo!r}.")
     if parsed["preview_url"]:
         preview_url, preview_pr = _check_preview_url(str(parsed["preview_url"]), source)
         if parsed["recipe_pr"] is not None and preview_pr != parsed["recipe_pr"]:
             raise RecipeSmokeError("--preview-url and --recipe-pr point at different preview PRs.")
     else:
         preview_pr = parsed["recipe_pr"] or pr_number
+        if preview_repo != repo and parsed["recipe_pr"] is None:
+            raise RecipeSmokeError("--preview-repo requires --recipe-pr <upstream PR>.")
         preview_url = _preview_url(source, preview_pr)
+        _check_preview_url(preview_url, source)
+    mirror = preview_repo != repo
+    current_files: list[dict[str, Any]] | None = None
+    if mirror:
+        current_files = _fetch_pr_files(repo, pr_number, token)
+        preview_files = _preview_files(preview_repo, preview_pr, token)
+        if not _recipe_fingerprint(current_files) or _recipe_fingerprint(current_files) != _recipe_fingerprint(
+            preview_files
+        ):
+            raise RecipeSmokeError(
+                f"Recipe changes in {repo}#{pr_number} do not match mirror {preview_repo}#{preview_pr}; "
+                "sync both PRs and retry /ci recipe."
+            )
+    expected_commit = (
+        head_sha if preview_repo == repo and preview_pr == pr_number else _preview_head(preview_repo, preview_pr, token)
+    )
     hf_id = parsed["recipe"]
     if hf_id is None:
-        recipes = _changed_recipes(_fetch_pr_files(repo, pr_number, token))
+        files = current_files if current_files is not None else _fetch_pr_files(repo, pr_number, token)
+        recipes = _changed_recipes(files)
         if not recipes:
             raise RecipeSmokeError("PR changes no existing Recipe YAML; pass --recipe <hf_id>.")
         if len(recipes) > 1:
@@ -663,21 +759,7 @@ def cmd_resolve(flags: dict[str, str]) -> int:
                 f"PR changes multiple Recipes ({', '.join(recipes)}); re-comment with --recipe <hf_id>."
             )
         hf_id = recipes[0]
-    metadata = _fetch_json(f"{preview_url}/{urllib.parse.quote(hf_id, safe='/')}.json")
-    hardware, variant = select_recipe_selection(metadata, hf_id)
-    render = _fetch_json(
-        nightly_recipe.recipe_url({"hf_id": hf_id, "hardware": hardware, "variant": variant}, site=preview_url)
-    )
-    meta_commit, render_commit = _source_commit(metadata, source), _source_commit(render, source)
-    if meta_commit and render_commit and not _sha_matches(meta_commit, render_commit):
-        raise RecipeSmokeError("Recipe preview changed between metadata and render reads; retry after it settles.")
-    preview_commit = render_commit or meta_commit
-    if not preview_commit:
-        raise RecipeSmokeError("Recipe preview does not expose its source commit SHA; cannot bind preview to PR head.")
-    if not _sha_matches(preview_commit, head_sha):
-        raise RecipeSmokeError(
-            f"Recipe preview is for {preview_commit[:12]}, but PR head is {head_sha[:12]}; wait for rebuild."
-        )
+    metadata, render, hardware, variant, preview_commit = _wait_preview(preview_url, hf_id, expected_commit, source)
     spec, runner, chip = build_probe_spec(
         repo=repo,
         pr_number=pr_number,
@@ -702,6 +784,7 @@ def cmd_resolve(flags: dict[str, str]) -> int:
             "recipe_id": hf_id,
             "hardware": hardware,
             "variant": variant,
+            "preview_repo": preview_repo,
             "preview_url": preview_url,
             "preview_pr": preview_pr,
             "preview_commit": preview_commit,
@@ -710,7 +793,7 @@ def cmd_resolve(flags: dict[str, str]) -> int:
     meta["request"] = request
     visible = (
         f"### /ci recipe smoke: ⏳ prepared\n- Request `{request_id}` · head `{head_sha}` · "
-        f"Recipe `{hf_id}` (`{hardware}` / `{variant}`)"
+        f"Recipe `{hf_id}` (`{hardware}` / `{variant}`), preview {preview_repo}#{preview_pr} commit `{preview_commit}`"
     )
     _write_state(repo, pr_number, token, meta, visible, existing["comment_id"])
     outputs = {
@@ -742,6 +825,7 @@ def record_result(
     hf_id: str = "",
     hardware: str = "",
     variant: str = "",
+    preview_repo: str = "",
     preview_url: str = "",
     preview_pr: int = 0,
     preview_commit: str = "",
@@ -775,6 +859,7 @@ def record_result(
         "hf_id": hf_id or str(request.get("recipe_id") or ""),
         "hardware": hardware or str(request.get("hardware") or ""),
         "variant": variant or str(request.get("variant") or ""),
+        "preview_repo": preview_repo or str(request.get("preview_repo") or ""),
         "preview_url": preview_url or str(request.get("preview_url") or ""),
         "preview_commit": preview_commit or str(request.get("preview_commit") or ""),
         "preview_pr": preview_pr or int(request.get("preview_pr") or 0),
@@ -791,7 +876,7 @@ def record_result(
     request.update({"state": result, "error": error, "run_url": run_url})
     for key, label in (("hf_id", "recipe_id"), ("hardware", "hardware"), ("variant", "variant")):
         request[label] = fields[key] or request.get(label)
-    for key in ("preview_url", "preview_commit"):
+    for key in ("preview_url", "preview_commit", "preview_repo"):
         if fields[key]:
             request[key] = fields[key]
     if fields["preview_pr"]:
@@ -803,6 +888,8 @@ def record_result(
         f"- Request `{request_id}` · head `{head}` · Recipe `{fields['hf_id'] or 'unknown'}` "
         f"(`{fields['hardware'] or 'unknown'}` / `{fields['variant'] or 'unknown'}`)"
     )
+    if fields["preview_repo"]:
+        detail += f" · preview `{fields['preview_repo']}#{fields['preview_pr']}`"
     if result != "success":
         detail += f" · failure: {error or 'unknown'}; `{RECIPE_LABEL}` blocks until a later run passes"
     if failed:
@@ -828,6 +915,7 @@ def cmd_report(flags: dict[str, str]) -> int:
         hf_id=flags.get("hf-id", ""),
         hardware=flags.get("hardware", ""),
         variant=flags.get("variant", ""),
+        preview_repo=flags.get("preview-repo", ""),
         preview_url=flags.get("preview-url", ""),
         preview_pr=int(flags.get("preview-pr") or 0),
         preview_commit=flags.get("preview-commit", ""),

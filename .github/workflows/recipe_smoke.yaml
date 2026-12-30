@@ -42,7 +42,7 @@ jobs:
     runs-on: linux-amd64-cpu-1-hk
     container:
       image: swr.ap-southeast-1.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend/vllm-ascend-ci:lite-tools
-    timeout-minutes: 10
+    timeout-minutes: 20
     outputs:
       spec_b64: ${{ steps.resolve.outputs.spec_b64 }}
       runner: ${{ steps.resolve.outputs.runner }}
@@ -64,6 +64,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           RECIPES_PREVIEW_SOURCE: ${{ vars.RECIPES_PREVIEW_SOURCE || 'vllm-ascend' }}
+          RECIPES_PREVIEW_REPO: ${{ vars.RECIPES_PREVIEW_REPO || '' }}
+          RECIPES_PREVIEW_WAIT_SECONDS: ${{ vars.RECIPES_PREVIEW_WAIT_SECONDS || '900' }}
+          RECIPES_PREVIEW_POLL_SECONDS: ${{ vars.RECIPES_PREVIEW_POLL_SECONDS || '20' }}
           PR_NUMBER: ${{ inputs.pr_number }}
           HEAD_SHA: ${{ inputs.head_sha }}
           REQUEST_ID: ${{ inputs.request_id }}

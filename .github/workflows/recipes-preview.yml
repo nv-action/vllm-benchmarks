@@ -7,6 +7,9 @@ name: Recipes Preview
 # pull_request_target allows fork PRs to use the dispatch App. Never check out
 # or run PR code here. Only a fixed source name and a validated PR number leave
 # this workflow. Keep the App key in the main-only recipes-preview environment.
+# A repository without this dispatch permission can create a matching draft
+# test PR upstream and borrow its preview with /ci recipe --preview-repo
+# <owner/repo> --recipe-pr <N>; no repository-specific condition is hardcoded.
 
 on:
   pull_request_target:

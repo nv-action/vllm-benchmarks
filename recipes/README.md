@@ -146,9 +146,34 @@ once triggered, the handler registers the request and keeps the gate pending
 until a passing probe for the current head/scope clears it. Failures block
 merging through the independent `recipe-failure` / `ci-gate` convention
 (`nightly-failure` remains maintained by Nightly and blocks independently),
-while an untriggered PR is not blocked. Wait for the preview deployment to finish
-before triggering it; use `--recipe-pr <PR>` (or `--preview-url`) when testing
-a preview built for another PR. See
+while an untriggered PR is not blocked. The CPU prepare job polls the preview
+(metadata/render and expected commit) with
+`RECIPES_PREVIEW_WAIT_SECONDS` (default `900`) and
+`RECIPES_PREVIEW_POLL_SECONDS` (default `20`), so waiting does not hold an NPU
+slot; timeout fails closed and can be retried with `/ci recipe`.  Use
+`--recipe-pr <PR>` (or `--preview-url`) when testing a preview built for
+another PR, and `--preview-repo <owner/repo> --recipe-pr <PR>` when a repository
+without upstream preview-dispatch permission borrows an upstream mirror PR's
+preview (default preview repo can be set with repository variable
+`RECIPES_PREVIEW_REPO`). The mirror/upstream PR must contain the same Recipe
+file changes (filename/status/blob SHA); mismatch fails closed with a sync
+hint.
+
+If the test repository cannot dispatch `vllm-project/recipes` preview builds,
+create a matching draft test PR upstream and let the existing upstream preview
+workflow build it:
+
+```bash
+gh pr create -R vllm-project/vllm-ascend --draft \
+  --title "[test] <description>" \
+  --body "Test PR for upstream Recipes Preview"
+```
+
+Include the same Recipe change in both PRs and satisfy the upstream preview
+trigger conditions, then trigger
+`/ci recipe --preview-repo vllm-project/vllm-ascend --recipe-pr <N>` in the
+test PR. Once validated, move the complete change to the upstream PR and merge
+it upstream. See
 [`/ci recipe`](../docs/source/community/slash-commands.md#ci-recipe)
 for the optional arguments and current single-node scope.
 

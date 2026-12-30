@@ -7,6 +7,9 @@ name: Recipes Preview Comment
 # Do not filter paths: those changes also require cleanup.
 # Enable all comment entry points with the repository Actions variable
 # RECIPES_PREVIEW_ENABLED=true, shared with preview dispatch.
+# Test repositories without preview dispatch can link/borrow an upstream mirror
+# test PR's preview via /ci recipe --preview-repo/--recipe-pr; this workflow
+# stays repository-agnostic.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, closed]
