@@ -15,11 +15,15 @@
 #
 
 name: Main2Main
-run-name: ${{ inputs.a2_probe && 'PR 26556 A2 offline cache check' || inputs.static_imports && 'PR 26556 static and import checks' || inputs.ut_full && 'PR 26556 full CPU UT' || inputs.ut_probe && 'PR 26556 CPU diagnosis' || inputs.control && 'PR 26556 control' || 'Tag validation' }} v0.35.0 to v0.36.0 (no publication)
+run-name: ${{ inputs.a2_eight && 'PR 26556 A2 eight groups' || inputs.a2_probe && 'PR 26556 A2 offline cache check' || inputs.static_imports && 'PR 26556 static and import checks' || inputs.ut_full && 'PR 26556 full CPU UT' || inputs.ut_probe && 'PR 26556 CPU diagnosis' || inputs.control && 'PR 26556 control' || 'Tag validation' }} v0.35.0 to v0.36.0 (no publication)
 
 on:
   workflow_dispatch:
     inputs:
+      a2_eight:
+        description: 'Run the eight PR 26556 single-card suites on A2 with control enabled.'
+        type: boolean
+        default: false
       static_imports:
         description: 'PR control only. Run static checks, both import probes and the two remaining main A3 suites.'
         type: boolean
@@ -60,8 +64,192 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  a2-eight:
+    if: inputs.a2_eight && inputs.control && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
+    runs-on: linux-aarch64-a2-1
+    timeout-minutes: 210
+    permissions:
+      contents: read
+    container:
+      image: swr.cn-north-12.myhuaweicloud.com/atlas_inference/cann:9.3.0_20261222201300-910b-ubuntu22.04-py3.12
+      env:
+        VLLM_LOGGING_LEVEL: ERROR
+        VLLM_USE_MODELSCOPE: True
+        HF_HUB_OFFLINE: 1
+        MAX_JOBS: 4
+        UV_EXTRA_INDEX_URL: "https://repo.huaweicloud.com/ascend/repos/pypi https://repo.huaweicloud.com/ascend/repos/pypi/nightly https://download.pytorch.org/whl/cpu/"
+        UV_INDEX_STRATEGY: unsafe-best-match
+        UV_HTTP_TIMEOUT: 120
+        UV_NO_CACHE: 1
+        UV_SYSTEM_PYTHON: 1
+    defaults:
+      run:
+        shell: bash -el {0}
+    env:
+      PLUGIN_SHA: 0d740252405d5b3c2f70ff669f07bc1163c3bd35
+      MAIN_PIN: a2bf3a188a584643c9e5ef558afa33badbae3959
+      RUNS_ON_S3_BUCKET_CACHE: ascend-ci-cache-hk
+      RUNS_ON_S3_BUCKET_ENDPOINT: https://obs.ap-southeast-1.myhuaweicloud.com
+      RUNS_ON_S3_FORCE_PATH_STYLE: "false"
+      AWS_S3_FORCE_PATH_STYLE: "false"
+      AWS_REGION: ap-southeast-1
+    steps:
+      - name: Check A2 device and install prerequisites
+        run: |
+          set -eo pipefail
+          npu-smi info | grep -Ei '910B|A2'
+          apt-get update -y
+          apt-get install -y python3-pip git vim wget net-tools gcc g++ cmake libnuma-dev curl gnupg2 zstd \
+            libibverbs1 ibverbs-providers librdmacm1 libnuma1
+          ldconfig
+          pip install uv
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/checkout@v7
+        with:
+          repository: vllm-project/vllm
+          ref: ${{ env.MAIN_PIN }}
+          path: vllm-empty
+          persist-credentials: false
+      - name: Install pinned vLLM
+        working-directory: vllm-empty
+        run: |
+          set -eo pipefail
+          git config --global --add safe.directory "$PWD"
+          test "$(git rev-parse HEAD)" = "$MAIN_PIN"
+          VLLM_TARGET_DEVICE=empty uv pip install .
+          pip uninstall -y triton
+      - uses: actions/checkout@v7
+        with:
+          repository: vllm-project/vllm-ascend
+          ref: refs/pull/26556/head
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify PR tree, pins and build inputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PLUGIN_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = 864e197ed919a7b91c49d73374789df324c8c7fc
+          test "$(cat .github/vllm-main-verified.commit)" = "$MAIN_PIN"
+          test "$(cat .github/vllm-release-tag.commit)" = v0.36.0
+          git diff --quiet HEAD --
+          git ls-files -s -- csrc setup.py CMakeLists.txt cmake | sha256sum | \
+            grep -q '^be845d0ccd4bb577fdbcb0bbf4fdb974bcfe4367f2edd667410c374dbefcad0a '
+      - name: Restore the A2 build from the official CI key
+        id: csrc
+        uses: runs-on/cache/restore@v5
+        with:
+          path: |
+            vllm_ascend/_cann_ops_custom
+            vllm_ascend/*.so
+            vllm_ascend/lib
+            vllm_ascend/include
+          key: vllm-ascend-build-v2-ARM64-9.3.0_20261222201300-910b-ubuntu22.04-py3.12-be845d0ccd4bb577fdbcb0bbf4fdb974bcfe4367f2edd667410c374dbefcad0a
+          fail-on-cache-miss: false
+      - name: Install the PR and verify A2 kernels
+        env:
+          CSRC_CACHE_HIT: ${{ steps.csrc.outputs.cache-hit }}
+          MAX_JOBS: '23'
+        run: |
+          set -eo pipefail
+          pip install uc-manager
+          uv pip install -r requirements-dev.txt
+          uv pip install 'mooncake-transfer-engine-npu===0.3.14.post1'
+          uv pip install --force-reinstall --no-deps 'triton-ascend===3.6.0+dev20261215'
+          if [[ "$CSRC_CACHE_HIT" == true ]]; then
+            COMPILE_CUSTOM_KERNELS=0 uv pip install -e .
+          else
+            uv pip install -e . --no-build-isolation
+          fi
+          uv pip install --no-deps flash-linear-attention-npu-a2==26.11.0.dev20261210
+          python3 -c "import fla_npu.ops.ascendc"
+          uv pip install --no-deps flashinfer-ascend-a2===0.1.0b4
+          python3 - <<'PY'
+          import torch, vllm_ascend.vllm_ascend_C
+          for name in ("chunk_gated_delta_rule_fwd_h_vllm", "chunk_fwd_o_vllm"):
+              assert hasattr(torch.ops._C_ascend, name), name
+          PY
+      - name: Prepare independent test reports
+        id: ready
+        run: |
+          set -euo pipefail
+          git diff --quiet HEAD --
+          mkdir -p "$GITHUB_WORKSPACE/a2-results"
+          cat > "$GITHUB_WORKSPACE/a2-results/run-a2-target.sh" <<'BASH'
+          set -eo pipefail
+          init_ascend() { . /usr/local/Ascend/ascend-toolkit/set_env.sh; }
+          init_ascend
+          export VLLM_WORKER_MULTIPROC_METHOD=spawn
+          export ENABLE_COVERAGE=false
+          report="$GITHUB_WORKSPACE/a2-results/${1##*/}"
+          report="${report%%.py*}"
+          export PYTEST_ADDOPTS="--junitxml=$report.xml"
+          export RUNNER_TEMP="/tmp/a2-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$RUNNER_TEMP"
+          .github/workflows/scripts/run_selected_tests.sh a2 1 with-device "tests/e2e/pull_request/one_card/$1" 2>&1 | tee "$report.log"
+          python3 - "$report.xml" "$2" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          skipped = [c.get("name") for c in cases if c.find("skipped") is not None]
+          assert len(cases) == int(sys.argv[2]), (sys.argv[1], len(cases))
+          assert not any(c.find("failure") is not None or c.find("error") is not None for c in cases)
+          assert not skipped or (sys.argv[1].endswith("/test_vlm.xml") and skipped == ["test_multimodal_vl[hunyuan-vl]"]), skipped
+          print("Verified", len(cases), "test cases. Skipped:", skipped)
+          PY
+          BASH
+      - name: A2 1/8 - OLMoE LoRA
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 35
+        run: bash "$GITHUB_WORKSPACE/a2-results/run-a2-target.sh" lora/test_olmoe_lora.py 1
+      - name: A2 2/8 - Qwen3 multi-LoRA
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 35
+        run: bash "$GITHUB_WORKSPACE/a2-results/run-a2-target.sh" lora/test_qwen3_multi_loras.py 2
+      - name: A2 3/8 - Llama 3.1 EAGLE
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 35
+        run: bash "$GITHUB_WORKSPACE/a2-results/run-a2-target.sh" model_runner_v2/test_llama3_1_8b_eagle.py::test_eagle_spec_decoding 3
+      - name: A2 4/8 - Qwen classification
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 35
+        run: bash "$GITHUB_WORKSPACE/a2-results/run-a2-target.sh" pooling/test_classification.py 1
+      - name: A2 5/8 - Qwen3 8B W8A8
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 35
+        run: bash "$GITHUB_WORKSPACE/a2-results/run-a2-target.sh" test_qwen3_8b_w8a8.py 1
+      - name: A2 6/8 - MLA precision
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 35
+        run: bash "$GITHUB_WORKSPACE/a2-results/run-a2-target.sh" test_mla_precision.py 11
+      - name: A2 7/8 - SFA precision
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 35
+        run: bash "$GITHUB_WORKSPACE/a2-results/run-a2-target.sh" test_sfa_v1_precision.py 66
+      - name: A2 8/8 - VLM and audio
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 35
+        run: bash "$GITHUB_WORKSPACE/a2-results/run-a2-target.sh" test_vlm.py 4
+      - name: Confirm all eight reports and unchanged source
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PLUGIN_SHA"
+          git diff --quiet HEAD --
+          test "$(find "$GITHUB_WORKSPACE/a2-results" -name '*.xml' | wc -l)" = 8
+      - name: Upload A2 test results
+        if: ${{ always() && steps.ready.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr26556-a2-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            a2-results/*.xml
+            a2-results/*.log
+          if-no-files-found: error
+          retention-days: 7
+
   probe-a2:
-    if: inputs.a2_probe && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
+    if: inputs.a2_eight != true && inputs.a2_probe && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
     runs-on: ${{ inputs.a2_b3 && 'linux-aarch64-a2b3-1' || 'linux-aarch64-a2-1' }}
     timeout-minutes: 12
     permissions: {}
@@ -114,7 +302,7 @@ jobs:
           PY
 
   probe-ut:
-    if: inputs.a2_probe != true && (inputs.ut_full || inputs.ut_probe) && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
+    if: inputs.a2_eight != true && inputs.a2_probe != true && (inputs.ut_full || inputs.ut_probe) && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
     runs-on: linux-amd64-cpu-8-hk
     timeout-minutes: 120
     permissions:
@@ -237,7 +425,7 @@ jobs:
           retention-days: 7
 
   validate-tag:
-    if: inputs.a2_probe != true && inputs.ut_full != true && inputs.ut_probe != true && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
+    if: inputs.a2_eight != true && inputs.a2_probe != true && inputs.ut_full != true && inputs.ut_probe != true && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
     runs-on: linux-aarch64-a3-800i-16
     timeout-minutes: 2880
     container:
