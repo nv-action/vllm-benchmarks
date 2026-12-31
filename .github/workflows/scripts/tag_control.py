@@ -206,14 +206,15 @@ def hardware(workspace, upstream, lane, focused):
         os.environ.setdefault("ASCEND_RT_VISIBLE_DEVICES", ",".join(map(str, free)))
     batches = [(cases, False)]
     if pool == "a3" and not release and not focused:
-        # Both fusion tests bind MASTER_PORT=12345 even on different devices.
-        # Run EPLB on idle cards first to isolate its worker startup failure.
-        isolated = [
-            "tests/e2e/pull_request/four_card/test_qwen3_mrv2_eplb.py",
-            ONE_CARD + "compile/test_norm_quant_fusion.py",
-            ONE_CARD + "compile/test_graphex_qknorm_rope_fusion.py",
-        ]
-        require(set(isolated) <= set(cases), "Missing isolated A3 selectors")
+        # Two DPVllmRunner suites failed at worker startup on a reused A3
+        # window. Run all such suites without co-tenants for this PR control.
+        # Both fusion tests also bind MASTER_PORT=12345 on the same host.
+        sources = {case: (plugin / case.split("::")[0]).read_text(encoding="utf-8") for case in cases}
+        dp = [case for case, source in sources.items() if "DPVllmRunner(" in source]
+        fixed_port = [case for case, source in sources.items() if '"MASTER_PORT": "12345"' in source]
+        isolated = dp + fixed_port
+        require(len(dp) == 4 and len(fixed_port) == 2 and len(set(isolated)) == 6, "Unexpected A3 resource groups")
+        print(f"[control] isolated selectors: {isolated}")
         batches = [(isolated, True), ([case for case in cases if case not in isolated], False)]
 
     suites = {}
