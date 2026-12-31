@@ -174,6 +174,8 @@ def gh(monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
     fake = FakeGitHub()
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
     monkeypatch.setattr(rs.labels, "github", fake.github)
     monkeypatch.delenv("DISPATCH_TOKEN", raising=False)
     return fake
@@ -333,6 +335,8 @@ def test_register_resolve_report_and_state_binding(
 ) -> None:
     _register(gh)
     assert gh.meta()["request"]["state"] == "queued" and "recipe-failure" in gh.labels and gh.nudged == [42]
+    assert "> [!NOTE]\n> **🤖 vLLM Ascend Bot** · `/ci recipe` queued" in gh.comments[0]["body"]
+    monkeypatch.setenv("GITHUB_RUN_ID", "222")
     monkeypatch.setattr(rs, "_fetch_json", lambda url: _metadata() if url.endswith(f"/{HF_ID}.json") else _render())
     _env(monkeypatch)
     output = tmp_path / "out.txt"
@@ -341,6 +345,10 @@ def test_register_resolve_report_and_state_binding(
     spec = json.loads(base64.b64decode(outputs["spec_b64"]))
     assert set(outputs) == {"spec_b64", "runner", "chip"} and spec["preview_commit"] == HEAD
     assert gh.meta()["request"]["state"] == "prepared"
+    visible = gh.comments[0]["body"].split("\n", 2)[2]
+    assert "`/ci recipe` prepared" in visible
+    assert f"`{HF_ID}` · `ascend_910b` / `ascend_w8a8`" in visible
+    assert "[View workflow run](https://github.com/o/r/actions/runs/222)" in visible
 
     _env(monkeypatch, "--recipe-pr 99")
     out2 = tmp_path / "out2.txt"
@@ -348,17 +356,26 @@ def test_register_resolve_report_and_state_binding(
     assert gh.meta()["request"]["preview_pr"] == 99 and "runner=" in out2.read_text(encoding="utf-8")
 
     base = ["report", "--pr-number", "42", "--request-id", "comment-7", "--comment-id", "7"]
+    run = "https://github.com/o/r/actions/runs/222"
+    base += ["--run-url", run]
     before = gh.comments[0]["body"]
     assert rs.main([*base, "--result", "cancelled"]) == 0 and gh.comments[0]["body"] == before
     assert rs.main([*base, "--result", "failure", "--error", "boom"]) == 0
     meta = gh.meta()
     assert meta["request"]["state"] == "failure" and meta["request"]["recipe_id"] == HF_ID
     assert "recipe-failure" in gh.comments[0]["body"]
+    failure = gh.comments[0]["body"].split("\n", 2)[2]
+    assert "[!CAUTION]" in failure and "`/ci recipe` failed" in failure
+    assert "**Reason**: ` boom `" in failure and f"[View workflow run]({run})" in failure
 
     meta["request"].update({"request_id": "comment-8", "comment_id": 8, "state": "prepared"})
     gh.comments[0]["body"] = rs.state_comment_body(meta, "state")
     success = ["report", "--pr-number", "42", "--request-id", "comment-8", "--comment-id", "8", "--result", "success"]
+    success += ["--run-url", "https://github.com/o/r/actions/runs/333"]
     assert rs.main(success) == 0
+    passed = gh.comments[0]["body"].split("\n", 2)[2]
+    assert "[!TIP]" in passed and "`/ci recipe` passed" in passed
+    assert "[View workflow run](https://github.com/o/r/actions/runs/333)" in passed and run not in passed
     assert gh.meta()["scopes"][f"{HF_ID}|ascend_910b|ascend_w8a8"]["status"] == "success"
     assert rs.main([*base, "--result", "failure"]) == 0
     assert gh.meta()["request"]["state"] == "success"
@@ -366,6 +383,7 @@ def test_register_resolve_report_and_state_binding(
     gh.pull["head"]["sha"] = OLD
     assert rs.main(success) == 0
     assert gh.meta()["request"]["state"] == "stale"
+    assert "[!WARNING]" in gh.comments[0]["body"] and "`/ci recipe` stale" in gh.comments[0]["body"]
 
 
 def test_resolve_rejects_stale_or_missing_preview_and_unregistered_dispatch(
@@ -492,6 +510,7 @@ def test_resolve_failure_is_recorded_and_reported_when_outputs_are_missing(
     gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _register(gh)
+    monkeypatch.setenv("GITHUB_RUN_ID", "444")
     gh.remote_files[0]["sha"] = "other"
     _env(monkeypatch, "--preview-repo vllm-project/vllm-ascend --recipe-pr 99")
     _cross_repo_fetch(monkeypatch, [gh.remote_head])
@@ -503,12 +522,18 @@ def test_resolve_failure_is_recorded_and_reported_when_outputs_are_missing(
     assert gh.meta()["scopes"]["_preflight"]["status"] == "failure"
     assert real_error in gh.meta()["request"]["error"]
     assert real_error in gh.comments[0]["body"]
+    link = "[View workflow run](https://github.com/o/r/actions/runs/444)"
+    assert link in gh.comments[0]["body"]
 
     # A failed prepare job exports no outputs, so report receives an empty error.
     base = ["report", "--pr-number", "42", "--request-id", "comment-7", "--comment-id", "7"]
-    assert rs.main([*base, "--result", "failure", "--error", ""]) == 0
+    assert (
+        rs.main([*base, "--result", "failure", "--error", "", "--run-url", "https://github.com/o/r/actions/runs/444"])
+        == 0
+    )
     assert real_error in gh.meta()["request"]["error"]
-    assert real_error in gh.comments[0]["body"]
+    visible = gh.comments[0]["body"].split("\n", 2)[2]
+    assert real_error in visible and link in visible
     assert "smoke probe failed" not in gh.comments[0]["body"]
 
 
@@ -524,6 +549,38 @@ def test_report_falls_back_to_smoke_or_prepare_error(gh: FakeGitHub, monkeypatch
     assert rs.main([*base, "--result", "failure", "--error", ""]) == 0
     assert "smoke probe failed" in gh.meta()["request"]["error"]
     assert "smoke probe failed" in gh.comments[0]["body"]
+
+
+def test_alert_updates_legacy_state_without_losing_other_failures(gh):
+    _register(gh)
+    meta = gh.meta()
+    meta["request"].update(state="prepared", recipe_id=HF_ID, hardware="a2", variant="v", preview_commit=HEAD)
+    meta["scopes"]["other|a3|v"] = {"status": "failure"}
+    gh.comments[0]["body"] = (
+        "<!-- recipe-smoke-state:vllm-ascend -->\n"
+        f"<!-- recipe-smoke-meta:{json.dumps(meta)} -->\n### /ci recipe smoke: ⏳ prepared"
+    )
+    assert rs.record_result("o/r", "tok", 42, "comment-7", 7, "success") == 0
+    marker, metadata, visible = gh.comments[0]["body"].split("\n", 2)
+    assert marker == "<!-- recipe-smoke-state:vllm-ascend -->"
+    assert metadata.startswith("<!-- recipe-smoke-meta:") and metadata.endswith(" -->")
+    assert gh.meta()["request"]["state"] == "success" and len(gh.comments) == 1
+    assert "[!WARNING]" in visible and "passed for this scope" in visible and "other|a3|v" in visible
+    assert "recipe-failure" in visible and "[View workflow run]" not in visible
+
+
+def test_alert_keeps_untrusted_errors_in_one_row_and_omits_foreign_run(gh):
+    body = rs._recipe_alert(
+        "o/r",
+        42,
+        "CAUTION",
+        "failed",
+        {},
+        error="bad `value`\n> [!TIP]",
+        run_url="https://github.com/other/repo/actions/runs/111",
+    )
+    assert "> - **Reason**: `` bad `value` > [!TIP] ``" in body
+    assert "View workflow run" not in body and "[PR checks](https://github.com/o/r/pull/42/checks)" in body
 
 
 HANDLE = ["handle", "--pr", "42", "--comment", "7", "--actor", "author", "--payload-repo", "o/r", "--args", ""]
@@ -568,6 +625,8 @@ def test_handle_rejects_invalid_args_without_side_effects(gh: FakeGitHub, args: 
     gh.comment["body"] = f"/ci recipe {args}"
     assert rs.main(_handle_args(args)) == 1
     assert len(gh.issue_comments) == 1 and "rejected" in gh.issue_comments[0] and needle in gh.issue_comments[0]
+    assert "[!CAUTION]" in gh.issue_comments[0] and "**Reason**" in gh.issue_comments[0]
+    assert "View workflow run" not in gh.issue_comments[0]
     assert gh.reactions == ["confused"]
     assert gh.meta() is None
     assert not gh.labels and not gh.creations and not gh.nudged
@@ -584,13 +643,21 @@ def test_handle_accepts_allowlisted_preview_url(gh: FakeGitHub) -> None:
 
 
 def test_handle_validates_authorizes_registers_and_dispatches(gh, monkeypatch):
+    monkeypatch.setenv("GITHUB_RUN_ID", "111")
     monkeypatch.setenv("DISPATCH_TOKEN", "pat")
     assert rs.main(HANDLE) == 0
     assert gh.meta()["request"]["state"] == "queued" and gh.inputs["request_id"] == "comment-7"
     assert "recipe-failure" in gh.labels and gh.reactions == ["rocket"] and gh.issue_comments
+    accepted = gh.issue_comments[-1]
+    assert accepted.startswith("***\n> [!NOTE]\n> **🤖 vLLM Ascend Bot** · `/ci recipe` accepted")
+    assert f"**Commit**: `{HEAD}`" in accepted and "**Scopes**: single-node Recipe smoke" in accepted
+    assert "**Progress**: [View command run](https://github.com/o/r/actions/runs/111)" in accepted
+    assert "[PR checks](https://github.com/o/r/pull/42/checks)" in accepted and "View workflow run" not in accepted
     gh.dispatch_status = 500
     assert rs.main(HANDLE) == 1
     assert gh.meta()["request"]["state"] == "failure" and gh.reactions[-1] == "confused"
+    assert "dispatch failed" in gh.issue_comments[-1] and "HTTP 500" in gh.issue_comments[-1]
+    assert "View workflow run" not in gh.issue_comments[-1] and "View workflow run" not in gh.comments[0]["body"]
     expected = {
         "name": "recipe-failure",
         "color": "d73a4a",
@@ -600,7 +667,7 @@ def test_handle_validates_authorizes_registers_and_dispatches(gh, monkeypatch):
     gh.pull["user"] = {"login": "someone-else"}
     gh.permission = {"role_name": "read"}
     assert rs.main(HANDLE) == 1
-    assert any("rejected" in body for body in gh.issue_comments)
+    assert "`/ci recipe` permission denied" in gh.issue_comments[-1] and "[!CAUTION]" in gh.issue_comments[-1]
 
 
 @pytest.mark.parametrize(
@@ -615,6 +682,7 @@ def test_handle_requires_matching_live_comment(gh, change):
     gh.comment.update(change)
     assert rs.main(HANDLE) == 1
     assert not gh.labels and not hasattr(gh, "inputs")
+    assert "rejected" in gh.issue_comments[-1] and "**Commit**" not in gh.issue_comments[-1]
 
 
 def test_older_comment_is_not_dispatched(gh):

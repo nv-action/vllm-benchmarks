@@ -191,7 +191,10 @@ Registration sets `recipe-failure` and requests a fresh `ci-gate` verdict. Dispa
 Preparation errors are echoed on the bot state comment. Failed smoke runs upload `/tmp/recipe-smoke` (serve and probe logs) as a `recipe-smoke-logs-*` artifact kept for 7 days, and the job log shows the first `Traceback`/`ERROR` excerpt in addition to the log tail.
 After fixing the issue or pushing a new commit, re-comment for each failed Recipe, hardware and variant combination.
 Only a matching current request and head with no outstanding failures clears this label. Nightly maintains `nightly-failure` independently.
-Check the bot comment for the tested commit and wait for `ci-gate` to update.
+The bot's **accepted** reply links to the command run and PR checks. The separate state comment
+shows the registered commit and request ID. After preview resolution, **View workflow run** opens
+the actual Recipe-Smoke run. Check **Scopes** for the model, hardware and variant and **Reason**
+for failures. A pass for one scope can leave other scopes blocked. Wait for `ci-gate` to update.
 See the [Recipe setup guide](../../../recipes/README.md) for mirror PRs, polling variables and bot permissions.
 
 ### /ci presmoke
