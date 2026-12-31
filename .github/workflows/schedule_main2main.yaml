@@ -15,11 +15,15 @@
 #
 
 name: Main2Main
-run-name: ${{ inputs.ut_full && 'PR 26556 full CPU UT' || inputs.ut_probe && 'PR 26556 CPU diagnosis' || inputs.control && 'PR 26556 control' || 'Tag validation' }} v0.35.0 to v0.36.0 (no publication)
+run-name: ${{ inputs.a2_probe && 'PR 26556 A2 offline cache check' || inputs.ut_full && 'PR 26556 full CPU UT' || inputs.ut_probe && 'PR 26556 CPU diagnosis' || inputs.control && 'PR 26556 control' || 'Tag validation' }} v0.35.0 to v0.36.0 (no publication)
 
 on:
   workflow_dispatch:
     inputs:
+      a2_probe:
+        description: 'Check single-card A2 availability and offline model metadata. No model downloads.'
+        type: boolean
+        default: false
       ut_full:
         description: 'Run both complete CPU UT batches via the Tag flow. No AI, NPU or publication.'
         required: false
@@ -48,8 +52,61 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  probe-a2:
+    if: inputs.a2_probe && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
+    runs-on: linux-aarch64-a2-1
+    timeout-minutes: 12
+    permissions: {}
+    container:
+      image: swr.cn-north-12.myhuaweicloud.com/atlas_inference/cann:9.3.0_20261222201300-910b-ubuntu22.04-py3.12
+      env:
+        HF_HUB_OFFLINE: 1
+        VLLM_USE_MODELSCOPE: True
+    steps:
+      - name: Verify A2 device and offline dependencies for the eight single-card suites
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          npu-smi info | grep -Ei '910B|A2' >/dev/null
+          echo "Single-card A2 device visible"
+          python3 -m pip install --disable-pip-version-check -q 'modelscope==1.37.1' huggingface_hub
+          python3 - <<'PY'
+          from pathlib import Path
+          from modelscope import snapshot_download as ms
+          from huggingface_hub import snapshot_download as hf
+
+          missing = []
+          def check(loader, repo, marker="config.json"):
+              try:
+                  root = Path(loader(repo_id=repo, local_files_only=True))
+                  if (root / marker).is_file():
+                      print("CACHED", repo)
+                      return
+              except (ValueError, OSError, RuntimeError):
+                  pass
+              missing.append(repo)
+              print("MISSING", repo)
+
+          for repo in (
+              "allenai/OLMoE-1B-7B-0125-Instruct", "Qwen/Qwen3-0.6B",
+              "LLM-Research/Meta-Llama-3.1-8B-Instruct", "vllm-ascend/EAGLE-LLaMA3.1-Instruct-8B",
+              "Howeee/Qwen2.5-1.5B-apeach", "vllm-ascend/Qwen3-8B-W8A8",
+              "RedHatAI/Qwen3-8B-speculator.eagle3", "deepseek-ai/DeepSeek-V2",
+              "deepseek-ai/DeepSeek-V3.2-Exp", "Qwen/Qwen2-Audio-7B-Instruct",
+              "openai-mirror/whisper-large-v3-turbo",
+          ):
+              check(ms, repo)
+          check(ms, "vllm-ascend/olmoe-instruct-text2sql-spider", "adapter_config.json")
+          # test_multi_loras_with_tp_sync selects Hugging Face explicitly.
+          check(hf, "Qwen/Qwen3-0.6B")
+          for who in ("Alice", "Bob"):
+              check(hf, "charent/self_cognition_" + who, "adapter_config.json")
+          if missing:
+              raise SystemExit(f"{len(missing)} offline metadata checks failed")
+          PY
+
   probe-ut:
-    if: (inputs.ut_full || inputs.ut_probe) && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
+    if: inputs.a2_probe != true && (inputs.ut_full || inputs.ut_probe) && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
     runs-on: linux-amd64-cpu-8-hk
     timeout-minutes: 120
     permissions:
@@ -172,7 +229,7 @@ jobs:
           retention-days: 7
 
   validate-tag:
-    if: inputs.ut_full != true && inputs.ut_probe != true && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
+    if: inputs.a2_probe != true && inputs.ut_full != true && inputs.ut_probe != true && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
     runs-on: linux-aarch64-a3-800i-16
     timeout-minutes: 2880
     container:
