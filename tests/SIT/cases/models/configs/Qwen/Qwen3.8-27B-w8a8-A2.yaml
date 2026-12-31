@@ -8,6 +8,7 @@ recipe:
   deploy_type: single_node
 
 _envs: &envs
+  # Verify Recipe cache inheritance after PR #549
   VLLM_CACHE_ROOT: "/tmp/vllm_cache"
   PYTORCH_NPU_ALLOC_CONF: "expandable_segments:True"
   OMP_NUM_THREADS: "1"
