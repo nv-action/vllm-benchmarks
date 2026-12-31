@@ -328,7 +328,7 @@ jobs:
           FLOW_SHA: ${{ inputs.flow_sha }}
         run: |
           set -euo pipefail
-          test "$FLOW_SHA" = b218b937306fab1ebd2cbbf65f051a49747f63d8
+          test "$FLOW_SHA" = c2d8175be9f9ef21836850e1be308773d0e341cf
           apt-get update -y
           apt-get install -y python3-pip git wget net-tools gcc g++ cmake libnuma-dev curl gnupg2 zstd
           pip install uv
@@ -359,7 +359,7 @@ jobs:
         with:
           repository: zonggao7-art/main2main_flow
           persist-credentials: false
-          ref: b218b937306fab1ebd2cbbf65f051a49747f63d8
+          ref: c2d8175be9f9ef21836850e1be308773d0e341cf
           path: flow
       - name: Check pins and install CPU wheels
         run: |
@@ -373,7 +373,7 @@ jobs:
           test "$(git -C upstream rev-parse HEAD)" = "$(cat plugin/.github/vllm-main-verified.commit)"
           test "$(git -C target rev-parse HEAD)" = 770a0d5eab903ce8c34f7fd24334cb190dabae94
           test "$(cat plugin/.github/vllm-release-tag.commit)" = v0.36.0
-          test "$(git -C flow rev-parse HEAD)" = b218b937306fab1ebd2cbbf65f051a49747f63d8
+          test "$(git -C flow rev-parse HEAD)" = c2d8175be9f9ef21836850e1be308773d0e341cf
           (cd upstream && VLLM_TARGET_DEVICE=empty uv pip install .)
           pip uninstall -y triton
           cd plugin
@@ -457,7 +457,7 @@ jobs:
       CONTROL_POOL: ${{ matrix.pool }}
       CHECK_STATIC_IMPORTS: ${{ inputs.static_imports }}
       # Pin the entire reviewed Flow tree for both modes.
-      FLOW_TREE: 9acf04f8b696826873d853792fc7de07325db40b
+      FLOW_TREE: d1f59f919424facb9e46367e65295c26cd0554cd
       PLUGIN_SHA: ${{ inputs.control && '0d740252405d5b3c2f70ff669f07bc1163c3bd35' || 'e09efc7b2b99a5199f7d7390d9d8f469297cfeaf' }}
       MAIN_PIN: ${{ inputs.control && 'a2bf3a188a584643c9e5ef558afa33badbae3959' || 'cd32c411e0366decdf6bfd28e821072977a9b4e2' }}
       OLD_TAG: v0.35.0

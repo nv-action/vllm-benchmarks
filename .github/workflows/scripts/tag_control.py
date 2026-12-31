@@ -204,46 +204,19 @@ def hardware(workspace, upstream, lane, focused):
         free, total = detect_free_npu_chips()
         require(free and total, "No free NPU")
         os.environ.setdefault("ASCEND_RT_VISIBLE_DEVICES", ",".join(map(str, free)))
-    batches = [(cases, False)]
-    if pool == "a3" and not release and not focused:
-        # Two DPVllmRunner suites failed at worker startup on a reused A3
-        # window. Run all such suites without co-tenants for this PR control.
-        # Both fusion tests also bind MASTER_PORT=12345 on the same host.
-        sources = {case: (plugin / case.split("::")[0]).read_text(encoding="utf-8") for case in cases}
-        dp = [case for case, source in sources.items() if "DPVllmRunner(" in source]
-        fixed_port = [case for case, source in sources.items() if '"MASTER_PORT": "12345"' in source]
-        isolated = dp + fixed_port
-        require(len(dp) == 4 and len(fixed_port) == 2 and len(set(isolated)) == 6, "Unexpected A3 resource groups")
-        print(f"[control] isolated selectors: {isolated}")
-        batches = [(isolated, True), ([case for case in cases if case not in isolated], False)]
-
-    suites = {}
-    complete = True
-    for number, (batch, serial) in enumerate(batches, 1):
-        result = run_tests(
-            vllm_path=str(upstream),
-            vllm_commit=MAIN,
-            ascend_path=str(plugin),
-            ascend_commit=BASE,
-            step_id="final-quality-gate-release-smoke" if release else "gate-e2e",
-            test_cases=batch,
-            sequential=serial,
-            round_number=number,
-            test_timeouts=None if release else flow._resolve_test_timeouts(),
-            log_dir=str(workspace / "quality_gate"),
-            skip_setup=True,
-            use_vllm_source=not release,
-        )
-        reported = result.get("suite_results", {})
-        print(f"[control] {pool} {lane} batch={number} serial={serial} reported={len(reported)}/{len(batch)}")
-        if (
-            not result.get("can_commit")
-            or result.get("device_skipped")
-            or set(reported) != set(batch)
-            or suites.keys() & reported.keys()
-        ):
-            complete = False
-        suites.update(reported)
+    result = run_tests(
+        vllm_path=str(upstream),
+        vllm_commit=MAIN,
+        ascend_path=str(plugin),
+        ascend_commit=BASE,
+        step_id="final-quality-gate-release-smoke" if release else "gate-e2e",
+        test_cases=cases,
+        test_timeouts=None if release else flow._resolve_test_timeouts(),
+        log_dir=str(workspace / "quality_gate"),
+        skip_setup=True,
+        use_vllm_source=not release,
+    )
+    suites = result.get("suite_results", {})
     failed = [
         name
         for name in cases
@@ -251,7 +224,7 @@ def hardware(workspace, upstream, lane, focused):
     ]
     print(f"[control] {lane} expected={len(cases)} reported={len(suites)} failed or missing={len(failed)}")
     require(
-        complete and set(suites) == set(cases) and not failed,
+        result.get("can_commit") and set(suites) == set(cases) and not result.get("device_skipped") and not failed,
         f"{lane} failed or missing suites: {failed}",
     )
     if pool == "a2":
