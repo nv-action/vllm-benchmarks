@@ -349,7 +349,6 @@ jobs:
             secret_access_key=os.environ['OBS_SECRET_KEY'],
             server=os.environ['OBS_ENDPOINT'],
             timeout=300,
-            max_retry=5,
         )
         # The runner sits behind a squid proxy, which aborts a single large PUT
         # mid-stream (SSL EOF observed in CI logs). Use multipart upload instead:
