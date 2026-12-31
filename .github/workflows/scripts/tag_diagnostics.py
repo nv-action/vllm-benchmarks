@@ -114,6 +114,14 @@ def structured(obj):
     return obj
 
 
+_WORKER_ERROR = re.compile(
+    r"\b(?:Free memory on device|NPU out of memory|EADDRINUSE|HCCL_E_\w+|"
+    r"(?:Runtime|Value|OutOfMemory|DistNetwork|Connection|Timeout|OS)Error:|"
+    r"Worker failed to start|Device is busy|ERR[0-9]{5})",
+    re.I,
+)
+
+
 def excerpts(path, private=False):
     with path.open(encoding="utf-8", errors="replace") as stream:
         for number, line in enumerate(stream, 1):
@@ -121,7 +129,7 @@ def excerpts(path, private=False):
             text = re.sub(r"^\[\d\d:\d\d:\d\d(?:\.\d+)?\]\s*", "", text)
             if not text or text.startswith(("+", "-", ">", "{", "diff ")):
                 continue
-            if _STATUS.search(text) or (not private and _FAILURE.search(text)):
+            if _STATUS.search(text) or (not private and (_FAILURE.search(text) or _WORKER_ERROR.search(text))):
                 yield f"{number}: {redact(text)}"
 
 

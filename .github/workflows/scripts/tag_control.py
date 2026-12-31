@@ -204,19 +204,45 @@ def hardware(workspace, upstream, lane, focused):
         free, total = detect_free_npu_chips()
         require(free and total, "No free NPU")
         os.environ.setdefault("ASCEND_RT_VISIBLE_DEVICES", ",".join(map(str, free)))
-    result = run_tests(
-        vllm_path=str(upstream),
-        vllm_commit=MAIN,
-        ascend_path=str(plugin),
-        ascend_commit=BASE,
-        step_id="final-quality-gate-release-smoke" if release else "gate-e2e",
-        test_cases=cases,
-        test_timeouts=None if release else flow._resolve_test_timeouts(),
-        log_dir=str(workspace / "quality_gate"),
-        skip_setup=True,
-        use_vllm_source=not release,
-    )
-    suites = result.get("suite_results", {})
+    batches = [(cases, False)]
+    if pool == "a3" and not release and not focused:
+        # Both fusion tests bind MASTER_PORT=12345 even on different devices.
+        # Run EPLB on idle cards first to isolate its worker startup failure.
+        isolated = [
+            "tests/e2e/pull_request/four_card/test_qwen3_mrv2_eplb.py",
+            ONE_CARD + "compile/test_norm_quant_fusion.py",
+            ONE_CARD + "compile/test_graphex_qknorm_rope_fusion.py",
+        ]
+        require(set(isolated) <= set(cases), "Missing isolated A3 selectors")
+        batches = [(isolated, True), ([case for case in cases if case not in isolated], False)]
+
+    suites = {}
+    complete = True
+    for number, (batch, serial) in enumerate(batches, 1):
+        result = run_tests(
+            vllm_path=str(upstream),
+            vllm_commit=MAIN,
+            ascend_path=str(plugin),
+            ascend_commit=BASE,
+            step_id="final-quality-gate-release-smoke" if release else "gate-e2e",
+            test_cases=batch,
+            sequential=serial,
+            round_number=number,
+            test_timeouts=None if release else flow._resolve_test_timeouts(),
+            log_dir=str(workspace / "quality_gate"),
+            skip_setup=True,
+            use_vllm_source=not release,
+        )
+        reported = result.get("suite_results", {})
+        print(f"[control] {pool} {lane} batch={number} serial={serial} reported={len(reported)}/{len(batch)}")
+        if (
+            not result.get("can_commit")
+            or result.get("device_skipped")
+            or set(reported) != set(batch)
+            or suites.keys() & reported.keys()
+        ):
+            complete = False
+        suites.update(reported)
     failed = [
         name
         for name in cases
@@ -224,7 +250,7 @@ def hardware(workspace, upstream, lane, focused):
     ]
     print(f"[control] {lane} expected={len(cases)} reported={len(suites)} failed or missing={len(failed)}")
     require(
-        result.get("can_commit") and set(suites) == set(cases) and not result.get("device_skipped") and not failed,
+        complete and set(suites) == set(cases) and not failed,
         f"{lane} failed or missing suites: {failed}",
     )
     if pool == "a2":
