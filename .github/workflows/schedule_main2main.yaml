@@ -426,10 +426,14 @@ jobs:
 
   validate-tag:
     if: inputs.a2_eight != true && inputs.a2_probe != true && inputs.ut_full != true && inputs.ut_probe != true && github.repository == 'nv-action/vllm-benchmarks' && github.ref == 'refs/heads/test/tag-upgrade'
-    runs-on: linux-aarch64-a3-800i-16
+    strategy:
+      fail-fast: false
+      matrix:
+        pool: ${{ fromJSON(inputs.control && !inputs.static_imports && '["a3","a2"]' || '["a3"]') }}
+    runs-on: ${{ matrix.pool == 'a2' && 'linux-aarch64-a2-1' || 'linux-aarch64-a3-800i-16' }}
     timeout-minutes: 2880
     container:
-      image: swr.cn-north-12.myhuaweicloud.com/atlas_inference/cann:9.3.0_20261217171500-a3-ubuntu22.04-py3.12
+      image: swr.cn-north-12.myhuaweicloud.com/atlas_inference/cann:9.3.0_${{ matrix.pool == 'a2' && '20261222201300-910b' || '20261217171500-a3' }}-ubuntu22.04-py3.12
       env:
         VLLM_LOGGING_LEVEL: ERROR
         VLLM_USE_MODELSCOPE: True
@@ -450,6 +454,7 @@ jobs:
         shell: bash -el {0}
     env:
       FLOW_SHA: ${{ inputs.flow_sha }}
+      CONTROL_POOL: ${{ matrix.pool }}
       CHECK_STATIC_IMPORTS: ${{ inputs.static_imports }}
       # Pin the entire reviewed Flow tree for both modes.
       FLOW_TREE: 9acf04f8b696826873d853792fc7de07325db40b
@@ -468,7 +473,7 @@ jobs:
       MAIN2MAIN_WORKSPACE: /tmp/tag-validation-${{ github.run_id }}-${{ github.run_attempt }}/workspace
       MAIN2MAIN_CASES_FILE: .github/workflows/configs/main2main_tests.json
       # a3 dual-die chips require die-pair-aligned allocation.
-      MAIN2MAIN_PAIR_ALIGNED_DEVICES: '1'
+      MAIN2MAIN_PAIR_ALIGNED_DEVICES: ${{ matrix.pool == 'a2' && '0' || '1' }}
       MAIN2MAIN_TEST_TIMEOUT: '3600'
 
     steps:
@@ -662,7 +667,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -u
-          npu-smi info || true
+          npu-smi info
+          if [[ "$CONTROL_POOL" == a2 ]]; then
+            npu-smi info | grep -Ei '910B|A2'
+          fi
           if [ -d /usr/local/Ascend/ascend-toolkit/latest ]; then
             cat /usr/local/Ascend/ascend-toolkit/latest/"$(uname -i)"-linux/ascend_toolkit_install.info || true
           fi
@@ -717,10 +725,9 @@ jobs:
       - name: Install vllm-project/vllm-ascend
         working-directory: ${{ github.workspace }}
         env:
-          # a3 SoC values for the on-runner compile; do not derive from the runner name.
-          SOC_VERSION: ascend910_9391
-          MAX_JOBS: '184'
+          MAX_JOBS: ${{ matrix.pool == 'a2' && '23' || '184' }}
         run: |
+          if [[ "$CONTROL_POOL" == a3 ]]; then export SOC_VERSION=ascend910_9391; fi
           pip install uc-manager
           uv pip install -r requirements-dev.txt
           uv pip install 'mooncake-transfer-engine-npu===0.3.14.post1'
@@ -746,9 +753,8 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
-          # Match the exact mirror pin used by selected/upstream A3 tests.
-          uv pip install --no-deps flash-linear-attention-npu-a3==26.11.0.dev20261210
-          uv pip install --no-deps flashinfer-ascend-a3===0.1.0b4
+          uv pip install --no-deps "flash-linear-attention-npu-${CONTROL_POOL}==26.11.0.dev20261210"
+          uv pip install --no-deps "flashinfer-ascend-${CONTROL_POOL}===0.1.0b4"
           # Fail the job here rather than letting the flow rediscover a
           # missing kernel op as an "adaptation failure" hours later.
           python3 -c "import fla_npu.ops.ascendc"
@@ -986,7 +992,7 @@ jobs:
 
       - name: ${{ inputs.static_imports && 'Control - static checks only' || 'Control - static checks and dual-version CPU UT' }}
         id: control_static
-        if: ${{ inputs.control && steps.control_ready.outcome == 'success' }}
+        if: ${{ inputs.control && matrix.pool == 'a3' && steps.control_ready.outcome == 'success' }}
         run: |
           set -euo pipefail
           cd "${MAIN2MAIN_WORKSPACE%/*}"
@@ -994,14 +1000,14 @@ jobs:
           python3 -u tag_control.py static > control-static.log 2>&1
 
       - name: Save control CPU diagnostics before hardware testing
-        if: ${{ !cancelled() && inputs.control && steps.control_ready.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.control && matrix.pool == 'a3' && steps.control_ready.outcome == 'success' }}
         run: |
           set -euo pipefail
           root="${MAIN2MAIN_WORKSPACE%/*}"
           python3 "$root/tag_diagnostics.py" "$root" "$GITHUB_WORKSPACE/tag-cpu-diagnostics"
 
       - name: Upload control CPU checkpoint
-        if: ${{ !cancelled() && inputs.control && steps.control_ready.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.control && matrix.pool == 'a3' && steps.control_ready.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
           name: tag-cpu-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1009,18 +1015,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: ${{ inputs.static_imports && 'Control - main encoder and pipeline tests' || 'Control - main E2E (48 selectors)' }}
+      - name: ${{ inputs.static_imports && 'Control - main encoder and pipeline tests' || matrix.pool == 'a2' && 'Control - main A2 (8 selectors)' || 'Control - main A3 (40 selectors)' }}
         id: control_main
         if: ${{ !cancelled() && inputs.control && steps.control_ready.outcome == 'success' }}
         run: |
           set -euo pipefail
           cd "${MAIN2MAIN_WORKSPACE%/*}"
           export PATH="$HOME/.opencode/bin:/opt/nodejs/bin:$PATH"
-          python3 -u tag_control.py main > control-main.log 2>&1
+          python3 -u tag_control.py main 2>&1 | tee control-main.log | \
+            grep --line-buffered -E '^\[control\]|\[tests/e2e/[^]]+\] (started|done|finished)'
 
       - name: ${{ inputs.static_imports && 'Control - v0.36.0 import check only' || 'Control - v0.36.0 smoke (8 selectors)' }}
         id: control_release
-        if: ${{ !cancelled() && inputs.control && steps.control_ready.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.control && matrix.pool == 'a3' && steps.control_ready.outcome == 'success' }}
         run: |
           set -euo pipefail
           cd "${MAIN2MAIN_WORKSPACE%/*}"
@@ -1044,7 +1051,7 @@ jobs:
           out="$GITHUB_WORKSPACE/tag-diagnostics-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -m 700 "$out"
           {
-            echo "Tag validation $MODE, run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT, $STATUS"
+            echo "Tag validation $MODE ($CONTROL_POOL), run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT, $STATUS"
             echo "Workflow $GITHUB_SHA, plugin $PLUGIN_SHA, main $MAIN_PIN, tag $TARGET_TAG ($TARGET_SHA)"
             if [[ "$FLOW_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "Flow $FLOW_SHA"; fi
             echo "Adaptation $FLOW_RESULT, evidence $EVIDENCE_RESULT"
@@ -1059,7 +1066,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: tag-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          name: tag-${{ matrix.pool == 'a2' && 'a2-' || '' }}diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: tag-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}/
           if-no-files-found: error
           retention-days: 7

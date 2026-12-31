@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from collections import Counter
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -18,6 +19,19 @@ PR_HEAD = "0d740252405d5b3c2f70ff669f07bc1163c3bd35"
 TREE = "864e197ed919a7b91c49d73374789df324c8c7fc"
 MAIN = "a2bf3a188a584643c9e5ef558afa33badbae3959"
 TARGET = "770a0d5eab903ce8c34f7fd24334cb190dabae94"
+
+# The single-card model cache on the A2 pool covers these exact PR selectors.
+ONE_CARD = "tests/e2e/pull_request/one_card/"
+A2_CASES = {
+    ONE_CARD + "lora/test_olmoe_lora.py": 1,
+    ONE_CARD + "lora/test_qwen3_multi_loras.py": 2,
+    ONE_CARD + "model_runner_v2/test_llama3_1_8b_eagle.py::test_eagle_spec_decoding": 3,
+    ONE_CARD + "pooling/test_classification.py": 1,
+    ONE_CARD + "test_qwen3_8b_w8a8.py": 1,
+    ONE_CARD + "test_mla_precision.py": 11,
+    ONE_CARD + "test_sfa_v1_precision.py": 66,
+    ONE_CARD + "test_vlm.py": 4,
+}
 
 
 def git(repo, *args):
@@ -89,7 +103,15 @@ def static(workspace, upstream, focused):
         )
     require(passed and result["all_passed"] and not result["reduced"], f"Failed checks {result['failed_checks']}")
     require(
-        {lane["lane"] for lane in lanes} == {"main", "release"} and not any(lane.get("problem") for lane in lanes),
+        [lane["lane"] for lane in lanes] == ["main", "release"]
+        and all(
+            lane.get("workers") == 8
+            and lane.get("targets") == 931
+            and lane.get("exit") == 0
+            and not lane.get("problem")
+            and not lane.get("not_run")
+            for lane in lanes
+        ),
         "Missing full dual-version UT evidence",
     )
     missing = [check["name"] for check in checks if check.get("skipped")]
@@ -118,6 +140,29 @@ print(json.dumps([vllm.__file__, vllm_ascend.__file__, vllm.__version__, vllm_ve
     )
 
 
+def split_main(cases, pool):
+    require(pool in ("a2", "a3"), "Missing or invalid hardware pool")
+    require(len(cases) == len(set(cases)) == 48 and A2_CASES.keys() <= set(cases), "Unexpected main selection")
+    return [case for case in cases if (case in A2_CASES) == (pool == "a2")]
+
+
+def verify_a2_reports(workspace):
+    reports = []
+    for path in (workspace.parent / "progress").glob("pytest-main-*.log"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if " a2-result " in line:
+                reports.append(line.split(" a2-result ", 1)[1].split(" ", 1))
+    nodes = [node for _, node in reports]
+    expected = {case.split("::")[0]: count for case, count in A2_CASES.items()}
+    require(
+        len(nodes) == len(set(nodes)) and Counter(node.split("::")[0] for node in nodes) == expected,
+        f"Incorrect A2 coverage: {len(nodes)} reports",
+    )
+    skipped = [node for status, node in reports if status != "passed"]
+    require(skipped == [ONE_CARD + "test_vlm.py::test_multimodal_vl[hunyuan-vl]"], f"Unexpected non-passes: {skipped}")
+    print("[control] A2 88 passed, Hunyuan-VL skipped")
+
+
 def hardware(workspace, upstream, lane, focused):
     release = lane == "release"
     tree = workspace / "new" if release else upstream
@@ -127,6 +172,9 @@ def hardware(workspace, upstream, lane, focused):
     if release:
         os.environ["VLLM_VERSION"] = "0.36.0"
     check_runtime(plugin, tree, release)
+    pool = os.environ["CONTROL_POOL"]
+    if not release and not focused:
+        cases = split_main(cases, pool)
     if focused:
         if release:
             print("[control] Target imports checked only, no release smoke")
@@ -137,9 +185,25 @@ def hardware(workspace, upstream, lane, focused):
         ]
         require(set(selected).issubset(cases), "Incorrect focused E2E selectors")
         cases = selected
-    free, total = detect_free_npu_chips()
-    require(free and total, "No free NPU")
-    os.environ.setdefault("ASCEND_RT_VISIBLE_DEVICES", ",".join(map(str, free)))
+    if pool == "a2":
+        require(not focused and not release, "Only the main single-card suites run on A2")
+        # A2 npu-smi has no Phy-ID column. Verify the single device exposed to
+        # the container via the runtime instead of using its host card number.
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import torch, torch_npu; assert torch.npu.device_count() == 1; print(torch.npu.get_device_name(0))",
+            ],
+            cwd=plugin,
+            timeout=120,
+            check=True,
+        )
+        os.environ["ASCEND_RT_VISIBLE_DEVICES"] = "0"
+    else:
+        free, total = detect_free_npu_chips()
+        require(free and total, "No free NPU")
+        os.environ.setdefault("ASCEND_RT_VISIBLE_DEVICES", ",".join(map(str, free)))
     result = run_tests(
         vllm_path=str(upstream),
         vllm_commit=MAIN,
@@ -153,12 +217,18 @@ def hardware(workspace, upstream, lane, focused):
         use_vllm_source=not release,
     )
     suites = result.get("suite_results", {})
-    failed = [name for name in cases if suites.get(name, {}).get("ci_result") not in ("passed", "precision_pass")]
+    failed = [
+        name
+        for name in cases
+        if suites.get(name, {}).get("ci_result") != "passed" or suites[name].get("run_suite_exit_code") != 0
+    ]
     print(f"[control] {lane} expected={len(cases)} reported={len(suites)} failed or missing={len(failed)}")
     require(
         result.get("can_commit") and set(suites) == set(cases) and not result.get("device_skipped") and not failed,
         f"{lane} failed or missing suites: {failed}",
     )
+    if pool == "a2":
+        verify_a2_reports(workspace)
 
 
 def main(stage):

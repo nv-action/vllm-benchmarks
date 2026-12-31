@@ -50,6 +50,8 @@ class Progress:
         self.record("starting", nodeid)
 
     def pytest_runtest_logreport(self, report):
+        if os.getenv("CONTROL_POOL") == "a2" and (report.when == "call" or report.skipped):
+            self.record("a2-result", report.outcome, report.nodeid)
         if report.failed:
             self.failure(report.when, report)
 
