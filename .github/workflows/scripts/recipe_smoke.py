@@ -472,9 +472,59 @@ def build_probe_spec(identity: dict[str, Any], render: dict[str, Any]) -> tuple[
     return spec, runner, chip
 
 
+def _run_url(repo: str) -> str:
+    run_id = _env("GITHUB_RUN_ID")
+    return f"{_env('GITHUB_SERVER_URL') or 'https://github.com'}/{repo}/actions/runs/{run_id}" if run_id else ""
+
+
+def _recipe_alert(
+    repo: str,
+    pr_number: int,
+    level: str,
+    title: str,
+    request: dict[str, Any],
+    *,
+    handler: bool = False,
+    run_url: str = "",
+    error: str = "",
+    note: str = "",
+) -> str:
+    """Render only the visible part. The command and smoke run have different IDs."""
+    root = f"{_env('GITHUB_SERVER_URL') or 'https://github.com'}/{repo}"
+    lines = ["***", f"> [!{level}]", f"> **🤖 vLLM Ascend Bot** · `/ci recipe` {title}"]
+    if head := request.get("head_sha"):
+        lines.append(f"> - **Commit**: `{head}`")
+    scope = "single-node Recipe smoke"
+    if model := request.get("recipe_id"):
+        scope += f" · `{model}`"
+    if request.get("hardware") and request.get("variant"):
+        scope += f" · `{request['hardware']}` / `{request['variant']}`"
+    lines.append(f"> - **Scopes**: {scope}")
+    if request.get("preview_repo") and request.get("preview_pr") and request.get("preview_commit"):
+        preview = f"{request['preview_repo']}#{request['preview_pr']}"
+        lines.append(f"> - **Preview**: `{preview}` at `{request['preview_commit']}`")
+    if request_id := request.get("request_id"):
+        lines.append(f"> - **Request**: `{request_id}`")
+    if error:
+        # Diagnostics may include user input. Keep them inside one inline code span.
+        message = " ".join(error.splitlines())
+        fence = "`" * (1 + max(map(len, re.findall(r"`+", message)), default=0))
+        lines.append(f"> - **Reason**: {fence} {message} {fence}")
+    if note:
+        lines.append(f"> - **Status**: {note}")
+    progress = [f"[PR checks]({root}/pull/{pr_number}/checks)"]
+    if handler:
+        run_url = _run_url(repo)
+    if re.fullmatch(rf"{re.escape(root)}/actions/runs/[1-9][0-9]*", run_url):
+        label = "View command run" if handler else "View workflow run"
+        progress.insert(0, f"[{label}]({run_url})")
+    lines.append("> - **Progress**: " + " · ".join(progress))
+    return "\n".join(lines)
+
+
 def state_comment_body(meta: dict[str, Any], visible: str) -> str:
     meta_line = json.dumps(meta, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    return "\n".join([STATE_MARKER, f"{STATE_META_PREFIX}{meta_line}{STATE_META_SUFFIX}", visible.rstrip()])
+    return "\n".join([STATE_MARKER, f"{STATE_META_PREFIX}{meta_line}{STATE_META_SUFFIX}", "", visible.rstrip()])
 
 
 def _write_state(
@@ -510,7 +560,15 @@ def _register(repo: str, token: str, pull: dict[str, Any], request_id: str, comm
         print("Ignoring stale /ci recipe comment. Re-comment to test a new head.")
         return False
     meta["request"] = {"request_id": request_id, "comment_id": comment_id, "head_sha": head, "state": "queued"}
-    visible = f"### /ci recipe smoke: ⏳ queued\n- Request `{request_id}` · head `{head}` · pending `{RECIPE_LABEL}`."
+    visible = _recipe_alert(
+        repo,
+        pr_number,
+        "NOTE",
+        "queued",
+        meta["request"],
+        handler=True,
+        note=f"Pending verification under `{RECIPE_LABEL}`.",
+    )
     _write_state(repo, pr_number, token, meta, visible, state_id)
     labels.add_label(repo, token, pr_number, RECIPE_LABEL)
     # repository_dispatch requires contents:write, unlike the state comment.
@@ -533,6 +591,8 @@ def cmd_handle(flags: dict[str, str]) -> int:
     actor, payload_repo, args = flags.get("actor", ""), flags.get("payload-repo", ""), flags.get("args", "").strip()
     if payload_repo != repo or pr_number <= 0 or comment_id <= 0:
         raise RecipeSmokeError("Dispatch payload does not match this repository/PR/comment.")
+    rejection = "rejected"
+    request: dict[str, Any] = {}
     try:
         comment = _gh_ok("GET", f"/repos/{repo}/issues/comments/{comment_id}", token)
         user = comment.get("user") or {}
@@ -546,6 +606,7 @@ def cmd_handle(flags: dict[str, str]) -> int:
         ) != args:
             raise RecipeSmokeError("Live /ci recipe command does not match the dispatch payload.")
         pull = _fetch_pull(repo, pr_number, token)
+        request["head_sha"] = pull["head"]["sha"]
         if (user.get("login") or "").lower() != ((pull.get("user") or {}).get("login") or "").lower():
             permission = _gh("GET", f"/repos/{repo}/collaborators/{user['login']}/permission", token)[1] or {}
             role, legacy = (
@@ -553,17 +614,20 @@ def cmd_handle(flags: dict[str, str]) -> int:
                 str(permission.get("permission") or "").lower(),
             )
             if role not in ("triage", "write", "maintain", "admin") and legacy not in ("write", "admin"):
+                rejection = "permission denied"
                 raise RecipeSmokeError("Only the PR author or users with triage+ permission can trigger `/ci recipe`.")
         # Validate arguments and the preview URL before writing state, labels
         # or dispatching Recipe-Smoke, so an invalid request has no side effects.
-        _validate_request_args(args, _source(), repo)
+        parsed = _validate_request_args(args, _source(), repo)
     except RecipeSmokeError as error:
         with contextlib.suppress(RecipeSmokeError):
-            _comment(repo, pr_number, comment_id, token, f"`/ci recipe` rejected: {error}", "confused")
+            body = _recipe_alert(repo, pr_number, "CAUTION", rejection, request, handler=True, error=str(error))
+            _comment(repo, pr_number, comment_id, token, body, "confused")
         raise
     request_id = f"comment-{comment_id}"
     if not _register(repo, token, pull, request_id, comment_id):
         return 0
+    request.update(request_id=request_id, recipe_id=parsed["recipe"])
     inputs = {
         "pr_number": str(pr_number),
         "head_sha": pull["head"]["sha"],
@@ -583,12 +647,26 @@ def cmd_handle(flags: dict[str, str]) -> int:
             record_result(
                 repo, token, pr_number, request_id, comment_id, "failure", error=f"workflow dispatch HTTP {status}"
             )
-        body = f"`/ci recipe` dispatch failed (HTTP {status}); `{RECIPE_LABEL}` stays blocking."
+        body = _recipe_alert(
+            repo,
+            pr_number,
+            "CAUTION",
+            "dispatch failed",
+            request,
+            handler=True,
+            error=f"workflow dispatch HTTP {status}",
+            note=f"`{RECIPE_LABEL}` remains set.",
+        )
         _comment(repo, pr_number, comment_id, token, body, "confused")
         return 1
-    body = (
-        f"`/ci recipe` queued request `{request_id}` for commit `{pull['head']['sha'][:12]}`; "
-        f"`{RECIPE_LABEL}` stays pending."
+    body = _recipe_alert(
+        repo,
+        pr_number,
+        "NOTE",
+        "accepted",
+        request,
+        handler=True,
+        note="Recipe-Smoke queued. Follow the bot state comment for the smoke run.",
     )
     _comment(repo, pr_number, comment_id, token, body, "rocket")
     return 0
@@ -681,10 +759,7 @@ def cmd_resolve(flags: dict[str, str]) -> int:
             for key, value in outputs.items():
                 handle.write(f"{key}={value}\n")
     meta["request"] = {**identity, "state": "prepared"}
-    visible = (
-        f"### /ci recipe smoke: ⏳ prepared\n- Request `{request_id}` · head `{head_sha}` · "
-        f"Recipe `{hf_id}` (`{hardware}` / `{variant}`), preview {preview_repo}#{preview_pr} commit `{preview_commit}`"
-    )
+    visible = _recipe_alert(repo, pr_number, "NOTE", "prepared", meta["request"], run_url=_run_url(repo))
     _write_state(repo, pr_number, token, meta, visible, state_id)
     print(f"Resolved {hf_id} ({hardware}/{variant}) preview PR #{preview_pr} commit={preview_commit[:12]} -> {runner}.")
     return 0
@@ -723,10 +798,7 @@ def record_result(
     live_head = _fetch_pull(repo, pr_number, token)["head"]["sha"].lower()
     if live_head != head:
         request.update({"state": "stale", "error": f"PR head advanced to {live_head[:12]}; retrigger /ci recipe."})
-        visible = (
-            f"### /ci recipe smoke: ⚠️ stale request\n- Request `{request_id}` tested `{head[:12]}`, "
-            f"PR head `{live_head[:12]}`."
-        )
+        visible = _recipe_alert(repo, pr_number, "WARNING", "stale", request, run_url=run_url, error=request["error"])
         _write_state(repo, pr_number, token, meta, visible, state_id)
         return 0
     if result != "success" and not error:
@@ -749,21 +821,17 @@ def record_result(
         scopes[scope]["error"] = error
     request.update({"state": result, "error": error, "run_url": run_url})
     failed = sorted(k for k, v in meta["scopes"].items() if isinstance(v, dict) and v.get("status") == "failure")
-    state_word = "✅ passed" if result == "success" else "❌ failed"
-    detail = (
-        f"- Request `{request_id}` · head `{head}` · Recipe `{fields['hf_id'] or 'unknown'}` "
-        f"(`{fields['hardware'] or 'unknown'}` / `{fields['variant'] or 'unknown'}`)"
-    )
-    if fields["preview_repo"]:
-        detail += f" · preview `{fields['preview_repo']}#{fields['preview_pr']}`"
     if result != "success":
-        detail += f" · failure: {error or 'unknown'}; `{RECIPE_LABEL}` blocks until a later run passes"
+        level, title = "CAUTION", "failed"
+    elif failed:
+        level, title = "WARNING", "passed for this scope"
+    else:
+        level, title = "TIP", "passed"
+    note = "Check `ci-gate` for the merge verdict."
     if failed:
-        detail += f" · unresolved: {', '.join(failed)}"
-    visible = (
-        f"### /ci recipe smoke: {state_word}\n{detail}\n"
-        f"- Bound to preview commit `{fields['preview_commit'] or 'unknown'}`; `nightly-failure` is independent."
-    )
+        unresolved = ", ".join(f"`{key}`" for key in failed)
+        note = f"`{RECIPE_LABEL}` remains set. Unresolved scopes: {unresolved}."
+    visible = _recipe_alert(repo, pr_number, level, title, request, run_url=run_url, error=error, note=note)
     _write_state(repo, pr_number, token, meta, visible, state_id)
     print(f"Recorded /ci recipe result {result} for request {request_id} scope={scope}.")
     return 0
@@ -786,7 +854,7 @@ def _record_prepare_failure(error: str) -> None:
     with contextlib.suppress(
         RecipeSmokeError, RuntimeError, ValueError, KeyError, TypeError, http.client.HTTPException, OSError
     ):
-        record_result(repo, token, pr_number, request_id, comment_id, "failure", error=error)
+        record_result(repo, token, pr_number, request_id, comment_id, "failure", run_url=_run_url(repo), error=error)
 
 
 def cmd_report(flags: dict[str, str]) -> int:
