@@ -5,11 +5,13 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 from main2main_flow import flow
 from main2main_flow.scripts.utils.final_quality_gate import run_final_quality_gate
 from main2main_flow.scripts.utils.run_tests import detect_free_npu_chips, run_tests
+from main2main_flow.scripts.utils.utils import tag_test_pythonpath
 
 BASE = "9017cfb2355e240aba719be6dc9534a1cc9c1eaf"
 PR_HEAD = "0d740252405d5b3c2f70ff669f07bc1163c3bd35"
@@ -56,8 +58,9 @@ def verify(workspace, upstream):
     require((pins / "vllm-main-verified.commit").read_text().strip() == MAIN, "Wrong main pin")
 
 
-def static(workspace, upstream):
+def static(workspace, upstream, focused):
     gate = workspace / "quality_gate"
+    required = {"format", "mypy", "mypy-tests-imports", "vllm-imports", "security-shapes"}
     passed, _ = run_final_quality_gate(
         ascend_path=workspace / "plugin",
         vllm_path=upstream,
@@ -66,11 +69,18 @@ def static(workspace, upstream):
         vllm_release_path=workspace / "new",
         release_upgrade=True,
         verified_commit=TARGET,
+        scope={"checks": sorted(required), "fresh_mypy": True} if focused else None,
     )
     result = json.loads((gate / "quality_gate.json").read_text())
     checks = result["checks"]
     for check in checks:
         print(f"[control] {check['name']} passed={check['passed']} skipped={check.get('skipped')}")
+    if focused:
+        completed = {c["name"] for c in checks if c["passed"] and not c.get("skipped")}
+        require(
+            passed and result["reduced"] and completed == required, f"Static checks missing: {required - completed}"
+        )
+        return
     lanes = next(c for c in checks if c["name"] == "ut").get("lanes", [])
     for lane in lanes:
         print(
@@ -89,14 +99,16 @@ def static(workspace, upstream):
 def check_runtime(plugin, tree, release):
     # Probe in a fresh process exactly where the test interpreter will look.
     code = """
-import json, sys, vllm
+import importlib.util, json, sys, vllm
 print(f"[control] imported {vllm.__file__} version={vllm.__version__}", file=sys.stderr)
 import vllm_ascend
 from vllm_ascend.utils import vllm_version_is
-print(json.dumps([vllm.__file__, vllm_ascend.__file__, vllm.__version__, vllm_version_is('0.36.0')]))
+tool = importlib.util.find_spec("tools.send_mm_request")
+print(json.dumps([vllm.__file__, vllm_ascend.__file__, vllm.__version__, vllm_version_is('0.36.0'), tool.origin]))
 """
     raw = subprocess.check_output([sys.executable, "-c", code], cwd=plugin, text=True, timeout=120)
-    upstream, ascend, version, is_target = json.loads(raw.strip().splitlines()[-1])
+    upstream, ascend, version, is_target, tool = json.loads(raw.strip().splitlines()[-1])
+    require(Path(tool).resolve() == plugin / "tools/send_mm_request.py", "Wrong E2E tools package")
     print(f"[control] probe upstream={upstream} plugin={ascend} version={version} target={is_target}")
     require(Path(upstream).resolve().is_relative_to(tree / "vllm"), "Wrong vLLM source")
     require(Path(ascend).resolve().is_relative_to(plugin / "vllm_ascend"), "Wrong plugin source")
@@ -106,7 +118,7 @@ print(json.dumps([vllm.__file__, vllm_ascend.__file__, vllm.__version__, vllm_ve
     )
 
 
-def hardware(workspace, upstream, lane):
+def hardware(workspace, upstream, lane, focused):
     release = lane == "release"
     tree = workspace / "new" if release else upstream
     plugin = workspace / "plugin"
@@ -114,8 +126,17 @@ def hardware(workspace, upstream, lane):
     require(len(set(cases)) == len(cases) == (8 if release else 48), f"Unexpected {lane} coverage")
     if release:
         os.environ["VLLM_VERSION"] = "0.36.0"
-        os.environ["PYTHONPATH"] = str(tree) + os.pathsep + os.environ["PYTHONPATH"]
     check_runtime(plugin, tree, release)
+    if focused:
+        if release:
+            print("[control] Target imports checked only, no release smoke")
+            return
+        selected = [
+            "tests/e2e/pull_request/two_card/test_disaggregated_encoder.py",
+            "tests/e2e/pull_request/four_card/test_pipeline_parallel.py",
+        ]
+        require(set(selected).issubset(cases), "Incorrect focused E2E selectors")
+        cases = selected
     free, total = detect_free_npu_chips()
     require(free and total, "No free NPU")
     os.environ.setdefault("ASCEND_RT_VISIBLE_DEVICES", ",".join(map(str, free)))
@@ -157,16 +178,21 @@ def main(stage):
     verify(workspace, upstream)
     os.environ.pop("VLLM_VERSION", None)
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    os.environ["PYTHONPATH"] = os.pathsep.join(
-        [str(workspace / "plugin"), str(upstream), os.getenv("PYTHONPATH", "")]
-    ).rstrip(os.pathsep)
+    focused = os.environ.get("CHECK_STATIC_IMPORTS") == "true"
     try:
-        if stage == "static":
-            static(workspace, upstream)
-        elif stage in ("main", "release"):
-            hardware(workspace, upstream, stage)
-        else:
-            require(stage == "prepare", "Unknown control stage")
+        with ExitStack() as stack:
+            os.environ["PYTHONPATH"] = tag_test_pythonpath(
+                stack,
+                workspace / "plugin",
+                workspace / "new" if stage == "release" else upstream,
+                os.getenv("PYTHONPATH", ""),
+            )
+            if stage == "static":
+                static(workspace, upstream, focused)
+            elif stage in ("main", "release"):
+                hardware(workspace, upstream, stage, focused)
+            else:
+                require(stage == "prepare", "Unknown control stage")
     finally:
         verify(workspace, upstream)
     print(f"[control] {stage} passed, source verified")
